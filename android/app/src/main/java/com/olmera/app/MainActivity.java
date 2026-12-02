@@ -1,4 +1,4 @@
-package com.medicare.app;
+package com.olmera.app;
 
 import com.getcapacitor.BridgeActivity;
 
