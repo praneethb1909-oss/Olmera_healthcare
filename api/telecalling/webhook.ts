@@ -65,7 +65,7 @@ export default async function handler(req: any, res: any): Promise<void> {
     if (params.CallDuration) {
       updateFields.durationSeconds = Number(params.CallDuration);
     }
-    await recycleVirtualNumber(db, callData.virtualNumberMasked);
+    await recycleVirtualNumber(db, callData.virtualNumberId);
   }
 
   await callRef.set(updateFields, { merge: true });

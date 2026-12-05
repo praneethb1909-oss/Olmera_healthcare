@@ -70,7 +70,7 @@ function getMasterKek(): Buffer {
 
 export function encryptPhoneNumber(
   plainE164: string,
-  keyId = `kms-${Date.now().toString(36)}`
+  keyId = `kms-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('base64url')}`
 ): EncryptedPhonePayload {
   const kek = getMasterKek();
   const dek = crypto.randomBytes(32);

@@ -129,23 +129,53 @@ export class NoAvailableVirtualNumbersError extends Error {
   }
 }
 
+/**
+ * Opaque, deterministic document ID for a pool number. The doc ID is a one-way hash so
+ * the raw bridge number never has to be persisted on client-readable documents
+ * (e.g. `telephony_calls`) just to reference its lease.
+ */
+function virtualNumberDocId(e164: string): string {
+  return `vn_${crypto.createHash('sha256').update(e164).digest('hex').slice(0, 24)}`;
+}
+
 export async function allocateVirtualNumber(
   db: ReturnType<typeof getFirestore>,
   appointmentId: string,
   windowEndMs: number
-): Promise<{ virtualNumber: string; virtualNumberMasked: string }> {
+): Promise<{ virtualNumber: string; virtualNumberMasked: string; virtualNumberId: string }> {
   const pool = getConfiguredVirtualNumberPool();
   const poolCol = db.collection('telephony_virtual_numbers');
-  const now = Date.now();
 
-  // Recycle any expired virtual number leases first
-  const activeSnap = await poolCol.where('inUse', '==', true).get();
-  const busyNumbers = new Set<string>();
+  // Atomically reserve a pool number. Every candidate document is read (by ID) inside the
+  // transaction so concurrent allocations conflict and retry instead of racing to lease
+  // the same virtual number — previously a non-transactional read-then-write.
+  const available = await db.runTransaction(async tx => {
+    const now = Date.now();
+    const busyNumbers = new Set<string>();
+    const expiredNumbers: string[] = [];
 
-  for (const docSnap of activeSnap.docs) {
-    const data = docSnap.data();
-    if (Number(data.leaseExpiresAt || 0) <= now) {
-      await docSnap.ref.set(
+    for (const num of pool) {
+      const snap = await tx.get(poolCol.doc(virtualNumberDocId(num)));
+      if (!snap.exists) continue;
+      const data = snap.data() || {};
+      if (data.inUse === true) {
+        if (Number(data.leaseExpiresAt || 0) <= now) {
+          expiredNumbers.push(num);
+        } else {
+          busyNumbers.add(num);
+        }
+      }
+    }
+
+    const next = pool.find(num => !busyNumbers.has(num));
+    if (!next) {
+      throw new NoAvailableVirtualNumbersError();
+    }
+
+    // All reads are complete — release expired leases, then reserve the number.
+    for (const num of expiredNumbers) {
+      tx.set(
+        poolCol.doc(virtualNumberDocId(num)),
         {
           inUse: false,
           appointmentId: null,
@@ -154,49 +184,45 @@ export async function allocateVirtualNumber(
         },
         { merge: true }
       );
-    } else {
-      busyNumbers.add(docSnap.id);
     }
-  }
 
-  const available = pool.find(num => !busyNumbers.has(num));
-  if (!available) {
-    throw new NoAvailableVirtualNumbersError();
-  }
-  await poolCol.doc(available).set({
-    virtualNumber: available,
-    virtualNumberMasked: maskPhoneNumber(available),
-    inUse: true,
-    appointmentId,
-    leaseExpiresAt: windowEndMs,
-    allocatedAt: new Date(now).toISOString(),
+    tx.set(poolCol.doc(virtualNumberDocId(next)), {
+      virtualNumber: next,
+      virtualNumberMasked: maskPhoneNumber(next),
+      inUse: true,
+      appointmentId,
+      leaseExpiresAt: windowEndMs,
+      allocatedAt: new Date(now).toISOString(),
+    });
+
+    return next;
   });
 
   return {
     virtualNumber: available,
     virtualNumberMasked: maskPhoneNumber(available),
+    virtualNumberId: virtualNumberDocId(available),
   };
 }
 
 export async function recycleVirtualNumber(
   db: ReturnType<typeof getFirestore>,
-  virtualNumberMaskedOrId?: string
+  virtualNumberId?: string
 ): Promise<void> {
-  if (!virtualNumberMaskedOrId) return;
+  // Address the exact lease document by ID. The masked value (`+91 ••••••3210`) is not
+  // unique — several pool numbers share the same last four digits — so querying by it
+  // could release an unrelated, still-active number.
+  if (!virtualNumberId) return;
   try {
-    const poolCol = db.collection('telephony_virtual_numbers');
-    const snap = await poolCol.where('virtualNumberMasked', '==', virtualNumberMaskedOrId).get();
-    for (const d of snap.docs) {
-      await d.ref.set(
-        {
-          inUse: false,
-          appointmentId: null,
-          callId: null,
-          recycledAt: new Date().toISOString(),
-        },
-        { merge: true }
-      );
-    }
+    await db.collection('telephony_virtual_numbers').doc(virtualNumberId).set(
+      {
+        inUse: false,
+        appointmentId: null,
+        callId: null,
+        recycledAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
   } catch (err) {
     console.error('[TelephonyPool] Failed to recycle virtual number:', err);
   }
@@ -362,6 +388,7 @@ export default async function handler(req: any, res: any): Promise<void> {
     const callId = `call_${crypto.randomBytes(8).toString('hex')}`;
     let virtualNumber: string;
     let virtualNumberMasked: string;
+    let virtualNumberId: string;
     try {
       const allocation = await allocateVirtualNumber(
         db,
@@ -370,6 +397,7 @@ export default async function handler(req: any, res: any): Promise<void> {
       );
       virtualNumber = allocation.virtualNumber;
       virtualNumberMasked = allocation.virtualNumberMasked;
+      virtualNumberId = allocation.virtualNumberId;
     } catch (err) {
       if (err instanceof NoAvailableVirtualNumbersError) {
         sendRedactedJson(res, 503, { error: err.message });
@@ -400,6 +428,7 @@ export default async function handler(req: any, res: any): Promise<void> {
       doctor_id: appt.doctor_id,
       initiatedByRole: callerRole,
       virtualNumberMasked,
+      virtualNumberId,
       status: bridgeResult.status as CanonicalCallStatus,
       provider: bridgeResult.provider,
       providerCallSid: bridgeResult.providerCallSid,
@@ -467,7 +496,7 @@ export default async function handler(req: any, res: any): Promise<void> {
           Math.round((Date.now() - new Date(callData.startedAt).getTime()) / 1000)
         );
       }
-      await recycleVirtualNumber(db, callData.virtualNumberMasked);
+      await recycleVirtualNumber(db, callData.virtualNumberId);
     }
 
     await callRef.set(updateFields, { merge: true });

@@ -175,20 +175,24 @@ function runVirtualPoolLoadTest(): void {
   }
   assert.equal(activeLeases.size, 0, 'All virtual numbers must be recycled after terminal events');
 
-  // Exhausted pool must throw NoAvailableVirtualNumbersError rather than overwriting an active lease
+  // Exhausted pool must throw NoAvailableVirtualNumbersError rather than overwriting an active lease.
+  // Allocation reads every candidate lease document (by ID) inside a transaction, so the mock
+  // exposes doc() + runTransaction() with a transactional get()/set() surface.
   const futureLease = Date.now() + 60_000;
   const mockDbExhausted = {
     collection: () => ({
-      where: () => ({
+      doc: () => ({
         get: async () => ({
-          docs: pool.map(num => ({
-            id: num,
-            data: () => ({ inUse: true, leaseExpiresAt: futureLease }),
-            ref: { set: async () => {} },
-          })),
+          exists: true,
+          data: () => ({ inUse: true, leaseExpiresAt: futureLease }),
         }),
       }),
     }),
+    runTransaction: async (fn: (tx: any) => Promise<any>) =>
+      fn({
+        get: async (ref: any) => ref.get(),
+        set: () => {},
+      }),
   } as any;
 
   // Verify async pool exhaustion and KMS metadata error propagation
