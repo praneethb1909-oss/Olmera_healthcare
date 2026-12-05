@@ -3,6 +3,9 @@
  * Handles prescription medicine ordering, home delivery tracking, and network pharmacy counter pickup.
  */
 
+import { generateSixDigitOtp } from '../auth/otpService';
+import { generateRandomHex } from '../security/securityControls';
+
 export type FulfillmentType = 'home_delivery' | 'pharmacy_pickup';
 
 export type OrderStatus = 
@@ -180,8 +183,8 @@ export class PharmacyOrderService {
     const totalAmount = subtotal + deliveryFee + tax;
 
     const orders = this.getStore();
-    const orderId = `ord-${Math.floor(10000 + Math.random() * 90000)}`;
-    const sixDigitOtp = Math.floor(100000 + Math.random() * 900000).toString();
+    const orderId = `ord-${generateRandomHex(4)}`;
+    const sixDigitOtp = generateSixDigitOtp();
 
     let pickupPharmacy: PharmacyOrder['pickupPharmacy'];
     if (isPickup) {

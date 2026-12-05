@@ -17,13 +17,25 @@ service cloud.firestore {
     }
 
     function isDoctor() {
-      return isSignedIn() &&
-        exists(/databases/$(database)/documents/doctors/$(request.auth.uid));
+      return isSignedIn() && (
+        request.auth.token.role == 'doctor' ||
+        exists(/databases/$(database)/documents/doctors/$(request.auth.uid))
+      );
     }
 
     function isSeniorDoctor() {
-      return isDoctor() &&
-        get(/databases/$(database)/documents/doctors/$(request.auth.uid)).data.hierarchyRole == 'senior_consultant';
+      return isDoctor() && (
+        request.auth.token.hierarchyRole == 'senior_consultant' ||
+        get(/databases/$(database)/documents/doctors/$(request.auth.uid)).data.hierarchyRole == 'senior_consultant'
+      );
+    }
+
+    function sameHospital(targetHospitalId) {
+      return isDoctor() && (
+        ('hospital_id' in request.auth.token && request.auth.token.hospital_id == targetHospitalId) ||
+        (!('hospital_id' in request.auth.token) &&
+          get(/databases/$(database)/documents/doctors/$(request.auth.uid)).data.hospital_id == targetHospitalId)
+      );
     }
 
     // Public catalog collections (read-only metadata, no patient PII)
@@ -51,11 +63,15 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // Patient records - strictly isolated to patient owner, treating doctor, or admin
+    // Patient records - strictly isolated to patient owner, same-hospital doctor, or admin
     match /patients/{patientId} {
-      allow read: if isOwner(patientId) || isDoctor() || isAdmin();
+      allow read: if isOwner(patientId) || isAdmin() || (
+        isDoctor() && 'hospital_id' in resource.data && sameHospital(resource.data.hospital_id)
+      );
       allow create: if isOwner(patientId) || isAdmin();
-      allow update: if isOwner(patientId) || isDoctor() || isAdmin();
+      allow update: if isOwner(patientId) || isAdmin() || (
+        isDoctor() && 'hospital_id' in resource.data && sameHospital(resource.data.hospital_id)
+      );
       allow delete: if isAdmin();
     }
 
@@ -69,7 +85,7 @@ service cloud.firestore {
       allow create: if isSignedIn() && request.resource.data.patient_id == request.auth.uid;
       allow update: if isSignedIn() && (
         resource.data.patient_id == request.auth.uid ||
-        isDoctor() ||
+        (isDoctor() && resource.data.doctor_id == request.auth.uid && 'hospital_id' in resource.data && sameHospital(resource.data.hospital_id)) ||
         isAdmin()
       );
       allow delete: if isAdmin();
@@ -125,6 +141,59 @@ service cloud.firestore {
       allow read: if isAdmin();
       allow create: if isSignedIn();
       allow update, delete: if false;
+    }
+
+    // Doctor-only AI clinical summaries (never readable by patients, isolated by doctor & hospital)
+    match /clinical_summaries/{summaryId} {
+      allow read: if isAdmin() || (
+        isDoctor() &&
+        resource.data.doctor_id == request.auth.uid &&
+        sameHospital(resource.data.hospital_id)
+      );
+      allow create, update: if isDoctor() &&
+        request.resource.data.doctor_id == request.auth.uid &&
+        sameHospital(request.resource.data.hospital_id) &&
+        request.resource.data.visible_to_patient == false;
+      allow delete: if false;
+    }
+
+    // Per-hospital AI configuration (read by same-hospital doctors/admins, written by admins)
+    match /hospital_ai_config/{hospitalId} {
+      allow read: if isAdmin() || sameHospital(hospitalId);
+      allow write: if isAdmin();
+    }
+
+    // Isolated Telephony KMS & Encrypted Phone Vault (Backend Admin SDK ONLY)
+    match /telephony_kms_keys/{keyId} {
+      allow read, write: if false;
+    }
+
+    match /telephony_private_contacts/{uid} {
+      allow read, write: if false;
+    }
+
+    match /telephony_otp_challenges/{uid} {
+      allow read, write: if false;
+    }
+
+    match /telephony_virtual_numbers/{virtualNumber} {
+      allow read, write: if false;
+    }
+
+    // Real-time masked call status sync (participants read only; writes via Admin SDK only)
+    match /telephony_calls/{callId} {
+      allow read: if isSignedIn() && (
+        resource.data.patient_id == request.auth.uid ||
+        (isDoctor() && resource.data.doctor_id == request.auth.uid) ||
+        isAdmin()
+      );
+      allow write: if false;
+    }
+
+    // Immutable anonymized telephony audit logs (Admin read only)
+    match /telephony_audit_logs/{logId} {
+      allow read: if isAdmin();
+      allow write: if false;
     }
 
     // Deny all unmatched collections by default

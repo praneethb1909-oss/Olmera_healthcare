@@ -5,7 +5,7 @@
  * or promotional discounts by computing totals from the authoritative catalog.
  */
 
-import { isOriginAllowed, checkPersistentRateLimit } from '../llm';
+import { isOriginAllowed, checkPersistentRateLimit } from '../llm.js';
 
 const AUTHORITATIVE_FEES: Record<string, number> = {
   general_consultation: 1200,
@@ -19,6 +19,26 @@ const AUTHORITATIVE_COUPONS: Record<string, number> = {
   CAREFIRST: 0.15,
   SENIORCARE: 0.2,
 };
+
+export function validatePaymentMethodForBookingType(
+  serviceKey: string,
+  bookingType: string,
+  paymentMethod: string
+): { valid: boolean; error?: string } {
+  const isTeleconsultation =
+    serviceKey === 'telemedicine_visit' ||
+    bookingType === 'tele-consultation' ||
+    bookingType === 'teleconsultation' ||
+    bookingType === 'telehealth';
+
+  if (isTeleconsultation && paymentMethod === 'pay_at_hospital') {
+    return {
+      valid: false,
+      error: 'Pay at Hospital is not available for Tele-consultation bookings. Please select an online payment method.',
+    };
+  }
+  return { valid: true };
+}
 
 export default async function handler(req: any, res: any) {
   // CORS — same logic as /api/auth/rate-limit and /api/llm
@@ -90,8 +110,18 @@ export default async function handler(req: any, res: any) {
   try {
     const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body || {};
     const serviceKey = typeof body.serviceKey === 'string' ? body.serviceKey : 'general_consultation';
+    const bookingType = typeof body.bookingType === 'string' ? body.bookingType.trim().toLowerCase() : '';
+    const paymentMethod = typeof body.paymentMethod === 'string' ? body.paymentMethod.trim().toLowerCase() : '';
     const couponCode = typeof body.couponCode === 'string' ? body.couponCode.trim().toUpperCase() : '';
     const claimedBase = Number(body.claimedBaseAmount);
+
+    const methodValidation = validatePaymentMethodForBookingType(serviceKey, bookingType, paymentMethod);
+    if (!methodValidation.valid) {
+      return res.status(400).json({
+        valid: false,
+        error: methodValidation.error,
+      });
+    }
 
     const baseAmount = AUTHORITATIVE_FEES[serviceKey] ?? 1200;
     if (Number.isFinite(claimedBase) && claimedBase !== baseAmount) {

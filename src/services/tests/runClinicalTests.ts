@@ -23,6 +23,17 @@ import { followUpService } from '../clinical/followUpService';
 import { fhirService } from '../clinical/fhirService';
 import { partnerService } from '../clinical/partnerService';
 import { doctorManagementService } from '../clinical/doctorManagementService';
+import {
+  authorizeDoctorPatientAccess,
+  buildStructuredPatientUserMessage,
+  buildThinInputSummary,
+  validateClinicalSummaryOutput,
+  resolveHospitalLlmCredentials,
+  parseFirestoreHospitalAiConfig,
+  encryptHospitalApiKey,
+  decryptHospitalApiKey,
+  SUMMARY_REQUIRED_FOOTER,
+} from '../../../api/ai/summarize';
 
 let passed = 0;
 let failed = 0;
@@ -347,6 +358,99 @@ async function runTestSuite() {
     assert(toggled.success && toggled.doctor?.status === 'deactivated', 'Senior Doctor deactivated Junior Doctor account');
     const blockedLogin = doctorManagementService.authenticateDoctorLogin('kavya.menon@olmera.health', 'kavya2026');
     assert(blockedLogin.success === false, 'Deactivated Junior Doctor blocked from logging in');
+  }
+
+  // 10. AI-Assisted Clinical Summary Endpoint & Safety Rules (Part B5)
+  console.log('\n\x1b[36m[10/10] Testing AI-Assisted Clinical Summary Safety & Tenant Isolation...\x1b[0m');
+  {
+    // Missing fields -> None recorded / Missing / Unclear
+    const thinCheck = buildStructuredPatientUserMessage({
+      patientId: 'pt-thin-1',
+      intake: { age: 42, sex: 'Female' },
+    });
+    assert(thinCheck.isTooThin === true, 'Very thin input flagged as too thin to summarize safely');
+    const thinSummary = buildThinInputSummary({ patientId: 'pt-thin-1', intake: { age: 42, sex: 'Female' } });
+    assert(
+      thinSummary.includes('too thin to summarize safely') &&
+        thinSummary.includes('None recorded') &&
+        thinSummary.includes(SUMMARY_REQUIRED_FOOTER) &&
+        validateClinicalSummaryOutput(thinSummary),
+      'Thin/missing fields return structured summary with None recorded, Missing / Unclear, and required footer'
+    );
+
+    // Contradictory inputs preserved with source labels and validated
+    const contradictoryMsg = buildStructuredPatientUserMessage({
+      patientId: 'pt-contra-1',
+      intake: { age: 58, sex: 'Male', chiefComplaint: 'Chest tightness', symptoms: 'No fever reported', duration: '2 days', date: '12 Mar' },
+      vitals: [{ date: '12 Mar', temp: '101.4 F', bp: '140/90' }],
+    });
+    assert(!contradictoryMsg.isTooThin && contradictoryMsg.userMessage.includes('[Intake form 12 Mar]') && contradictoryMsg.userMessage.includes('[Vitals 12 Mar]'), 'Contradictory inputs formatted with source-labeled sections');
+    assert(!validateClinicalSummaryOutput('Unstructured diagnosis text'), 'Malformed output missing exact headings rejected by validator');
+
+    // Cross-hospital and unassigned doctor rejected
+    const crossHosp = authorizeDoctorPatientAccess({
+      authenticated: true,
+      role: 'doctor',
+      doctorId: 'doc-1',
+      doctorHospitalId: 'hosp-1',
+      patientHospitalId: 'hosp-2',
+      isAssignedToPatient: true,
+    });
+    assert(!crossHosp.allowed && crossHosp.status === 403, 'Doctor from another hospital rejected with 403');
+
+    const unassignedDoc = authorizeDoctorPatientAccess({
+      authenticated: true,
+      role: 'doctor',
+      doctorId: 'doc-1',
+      doctorHospitalId: 'hosp-1',
+      patientHospitalId: 'hosp-1',
+      isAssignedToPatient: false,
+    });
+    assert(!unassignedDoc.allowed && unassignedDoc.status === 403, 'Unassigned doctor rejected with 403');
+
+    // Key encryption & plan gate (no key leaked)
+    const testSecret = 'test-encryption-secret-min-16-chars';
+    const encrypted = encryptHospitalApiKey('sk-test-secret-key-12345', testSecret);
+    assert(!encrypted.includes('sk-test-secret-key-12345'), 'Encrypted hospital LLM key does not expose plaintext');
+    assert(decryptHospitalApiKey(encrypted, testSecret) === 'sk-test-secret-key-12345', 'Encrypted hospital LLM key decrypts in memory');
+
+    const disabledPlan = resolveHospitalLlmCredentials(
+      { hospitalId: 'hosp-basic', plan: 'basic', allowPlatformKey: false, monthlyTokenBudget: 10000 },
+      { nvidia: 'platform-secret-key' },
+      testSecret
+    );
+    assert(!disabledPlan.enabled && disabledPlan.error === 'AI not enabled for this hospital', 'Hospital without key or plan allowance receives clear AI-not-enabled error without leaking platform key');
+
+    // Missing doctor hospital affiliation rejected (no fallback to hosp-1)
+    const missingHospAffil = authorizeDoctorPatientAccess({
+      authenticated: true,
+      role: 'doctor',
+      doctorId: 'doc-1',
+      doctorHospitalId: '',
+      patientHospitalId: 'hosp-1',
+      isAssignedToPatient: true,
+    });
+    assert(!missingHospAffil.allowed && missingHospAffil.status === 403, 'Doctor missing hospital_id affiliation rejected with 403');
+
+    // Per-hospital Firestore AI config parsing overrides env defaults
+    const parsedHospCfg = parseFirestoreHospitalAiConfig('hosp-2', {
+      plan: { stringValue: 'enterprise' },
+      allowPlatformKey: { booleanValue: false },
+      provider: { stringValue: 'openai' },
+      model: { stringValue: 'gpt-4o-mini' },
+      encryptedApiKey: { stringValue: encrypted },
+      monthlyTokenBudget: { integerValue: '250000' },
+    });
+    assert(
+      parsedHospCfg.hospitalId === 'hosp-2' &&
+        parsedHospCfg.plan === 'enterprise' &&
+        parsedHospCfg.allowPlatformKey === false &&
+        parsedHospCfg.provider === 'openai' &&
+        parsedHospCfg.model === 'gpt-4o-mini' &&
+        parsedHospCfg.encryptedApiKey === encrypted &&
+        parsedHospCfg.monthlyTokenBudget === 250000,
+      'Per-hospital Firestore AI config parsed with custom key, plan, provider, model, and budget'
+    );
   }
 
   // Summary

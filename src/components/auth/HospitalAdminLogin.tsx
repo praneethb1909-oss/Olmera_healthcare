@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { 
   Building2, ShieldCheck, Lock, Mail, Key, ArrowRight, ArrowLeft, 
   Eye, EyeOff, ShieldAlert, CheckCircle2, XCircle, Clock, 
@@ -54,7 +54,7 @@ export function HospitalAdminLogin({ onSuccess, onBackToPublic }: HospitalAdminL
     });
   }, []);
 
-  const refreshAdminOtp = (clearInput = false) => {
+  const refreshAdminOtp = useCallback((clearInput = false) => {
     const idKey = staffIdentifier.trim().toLowerCase();
     if (!idKey) return;
     const issued = issueLoginOtp(idKey, OTP_VALIDITY_SECONDS);
@@ -65,7 +65,7 @@ export function HospitalAdminLogin({ onSuccess, onBackToPublic }: HospitalAdminL
       setSecurityToken('');
       setOtpRefreshedNotice(true);
     }
-  };
+  }, [staffIdentifier]);
 
   useEffect(() => {
     if (!requiresMfaStep || !otpExpiresAt) return;
@@ -77,7 +77,7 @@ export function HospitalAdminLogin({ onSuccess, onBackToPublic }: HospitalAdminL
       }
     }, 250);
     return () => window.clearInterval(timer);
-  }, [requiresMfaStep, otpExpiresAt, staffIdentifier]);
+  }, [requiresMfaStep, otpExpiresAt, refreshAdminOtp]);
 
   const passwordEvaluation = validateHospitalPassword(password);
   const selectedHospital = hospitals.find(h => h.id === selectedHospitalId);

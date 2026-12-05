@@ -209,7 +209,7 @@ export function ServicesAndContactPage() {
 
             <div className="space-y-3.5">
               <a
-                href="mailto:care@olmera.health"
+                href="mailto:support@olmerahealthcare.com"
                 className="flex items-center gap-4 p-5 bg-[var(--color-surface)] rounded-2xl border border-[var(--color-line)] shadow-sm hover:border-[var(--color-primary)] transition-all group"
               >
                 <div className="w-11 h-11 bg-[var(--color-mist)] rounded-xl flex items-center justify-center text-[var(--color-primary)] group-hover:scale-105 transition-transform shrink-0">
@@ -217,7 +217,7 @@ export function ServicesAndContactPage() {
                 </div>
                 <div>
                   <p className="text-[10px] font-semibold text-[var(--color-muted)] uppercase tracking-widest">Email Support</p>
-                  <p className="text-sm font-semibold text-[var(--color-ink)]">care@olmera.health</p>
+                  <p className="text-sm font-semibold text-[var(--color-ink)]">support@olmerahealthcare.com</p>
                 </div>
               </a>
 

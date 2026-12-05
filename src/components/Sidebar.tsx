@@ -9,6 +9,11 @@ import { useAuth } from '../contexts/AuthContext';
 import { OlmeraWordmark } from './brand/OlmeraWordmark';
 import logoMarkLight from '../../brand/assets/logo-mark-light-on-dark.svg';
 import logoMarkDark from '../../brand/assets/logo-mark-dark-on-light.svg';
+import {
+  THEME_CHANGE_EVENT,
+  applyThemeMode,
+  getInitialDarkMode,
+} from '../utils/theme';
 
 interface SidebarProps {
   isOpen: boolean;
@@ -20,30 +25,24 @@ interface SidebarProps {
 
 export function Sidebar({ isOpen, setIsOpen, currentView, setView, role }: SidebarProps) {
   const { signOut } = useAuth();
-  const [isDarkMode, setIsDarkMode] = useState(() => {
-    if (typeof document !== 'undefined') {
-      return document.documentElement.classList.contains('dark');
-    }
-    return false;
-  });
+  const [isDarkMode, setIsDarkMode] = useState(() => getInitialDarkMode());
 
   useEffect(() => {
-    if (typeof document !== 'undefined') {
-      setIsDarkMode(document.documentElement.classList.contains('dark'));
-    }
+    const onThemeChange = (e: Event) => {
+      const detail = (e as CustomEvent<{ isDark: boolean }>).detail;
+      if (typeof detail?.isDark === 'boolean') {
+        setIsDarkMode(detail.isDark);
+      } else {
+        setIsDarkMode(document.documentElement.classList.contains('dark'));
+      }
+    };
+    window.addEventListener(THEME_CHANGE_EVENT, onThemeChange);
+    return () => window.removeEventListener(THEME_CHANGE_EVENT, onThemeChange);
   }, []);
 
   const toggleDarkMode = () => {
     const nextDark = !document.documentElement.classList.contains('dark');
-    if (nextDark) {
-      document.documentElement.classList.add('dark');
-      document.body.classList.add('dark');
-      localStorage.setItem('olmera_theme', 'dark');
-    } else {
-      document.documentElement.classList.remove('dark');
-      document.body.classList.remove('dark');
-      localStorage.setItem('olmera_theme', 'light');
-    }
+    applyThemeMode(nextDark);
     setIsDarkMode(nextDark);
   };
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { 
   Cpu, Zap, Shield, AlertTriangle, CheckCircle2, RefreshCw, 
   Play, Plus, Trash2, Edit2, Sliders, DollarSign, Activity, 
@@ -41,18 +41,18 @@ export function LLMRouterDashboard() {
     enabled: true
   });
 
-  const refreshAll = () => {
+  const refreshAll = useCallback(() => {
     setKeys([...router.getKeys()]);
     setMetrics([...router.getMetrics()]);
     setHealth({ ...router.getSystemHealth() });
     setStrategy(router.getActiveStrategy());
-  };
+  }, [router]);
 
   useEffect(() => {
     refreshAll();
     const interval = setInterval(refreshAll, 3000);
     return () => clearInterval(interval);
-  }, []);
+  }, [refreshAll]);
 
   const handleStrategyChange = (newStrategy: RoutingStrategy) => {
     router.setStrategy(newStrategy);

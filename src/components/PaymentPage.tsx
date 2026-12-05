@@ -25,7 +25,9 @@ interface ServerVerifiedPricing {
 async function verifyPricingWithServer(
   serviceKey: string,
   claimedBaseAmount: number,
-  couponCode?: string
+  couponCode?: string,
+  bookingType?: string,
+  paymentMethod?: string
 ): Promise<ServerVerifiedPricing> {
   const csrfToken = getOrCreateCsrfToken();
   if (!validateCsrfToken(csrfToken)) {
@@ -34,6 +36,7 @@ async function verifyPricingWithServer(
 
   const response = await fetch('/api/payments/verify', {
     method: 'POST',
+    credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
       'X-CSRF-Token': csrfToken,
@@ -41,6 +44,8 @@ async function verifyPricingWithServer(
     body: JSON.stringify({
       serviceKey,
       claimedBaseAmount,
+      ...(bookingType ? { bookingType } : {}),
+      ...(paymentMethod ? { paymentMethod } : {}),
       ...(couponCode ? { couponCode } : {}),
     }),
   });
@@ -55,11 +60,19 @@ async function verifyPricingWithServer(
 interface PaymentPageProps {
   amount: number;
   appointmentId?: string;
+  bookingType?: 'In-person' | 'Tele-consultation';
   onSuccess: () => void;
   onCancel: () => void;
 }
 
-export function PaymentPage({ amount, appointmentId, onSuccess, onCancel }: PaymentPageProps) {
+export function PaymentPage({ amount, appointmentId, bookingType, onSuccess, onCancel }: PaymentPageProps) {
+  const effectiveBookingType =
+    bookingType ||
+    (typeof sessionStorage !== 'undefined' &&
+    sessionStorage.getItem('olmera_pending_booking_type') === 'Tele-consultation'
+      ? 'Tele-consultation'
+      : 'In-person');
+  const isTeleconsultation = effectiveBookingType === 'Tele-consultation';
   const { user } = useAuth();
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
@@ -131,6 +144,12 @@ export function PaymentPage({ amount, appointmentId, onSuccess, onCancel }: Paym
   const handlePayment = async (e: React.FormEvent) => {
     e.preventDefault();
 
+    if (isTeleconsultation && paymentMethod === 'pay_at_hospital') {
+      alert('Pay at Hospital is not available for Tele-consultation bookings. Please select Card, UPI, or Net Banking.');
+      setPaymentMethod('card');
+      return;
+    }
+
     if (paymentMethod === 'card') {
       if (cardDetails.number.length !== 16) {
         alert('Card number must be exactly 16 digits');
@@ -150,9 +169,11 @@ export function PaymentPage({ amount, appointmentId, onSuccess, onCancel }: Paym
     
     try {
       const verifiedPricing = await verifyPricingWithServer(
-        'general_consultation',
+        isTeleconsultation ? 'telemedicine_visit' : 'general_consultation',
         amount,
-        discount > 0 ? coupon.trim().toUpperCase() : undefined
+        discount > 0 ? coupon.trim().toUpperCase() : undefined,
+        effectiveBookingType,
+        paymentMethod
       );
 
       // 1) Save transaction to Firestore using exclusively server-returned totalDue
@@ -319,13 +340,20 @@ export function PaymentPage({ amount, appointmentId, onSuccess, onCancel }: Paym
               <CreditCard size={20} className="text-blue-600" />
               Payment Method
             </h3>
+            {isTeleconsultation && (
+              <div className="mb-4 p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs font-medium text-emerald-800 dark:text-emerald-300">
+                Tele-consultation requires online payment. Pay at Hospital is unavailable for remote visits.
+              </div>
+            )}
             
             <div className="grid grid-cols-1 gap-3">
               {[
                 { id: 'card', label: 'Credit / Debit Card', icon: CreditCard },
                 { id: 'upi', label: 'UPI (GPay, PhonePe, etc.)', icon: ShieldCheck },
                 { id: 'netbanking', label: 'Net Banking', icon: ArrowRight },
-                { id: 'pay_at_hospital', label: 'Pay at Hospital', icon: Building2 },
+                ...(!isTeleconsultation
+                  ? [{ id: 'pay_at_hospital', label: 'Pay at Hospital', icon: Building2 }]
+                  : []),
               ].map((method) => (
                 <button
                   key={method.id}

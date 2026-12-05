@@ -217,9 +217,9 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
     <div className="min-h-screen bg-[var(--color-bg)] text-[var(--color-ink)] font-ui transition-colors duration-300">
       
       {/* 1. TOP EMERGENCY & HELPLINE STRIP - Deep Fern Brand Header */}
-      <aside aria-label="Emergency Notices and Helpline" className="bg-[#0E4F4A] text-white text-[11px] border-b border-[#0A3C38] font-ui relative overflow-hidden h-9 flex items-center select-none">
+      <aside aria-label="Emergency Notices and Helpline" className="bg-[var(--color-primary)] text-white text-[11px] border-b border-[var(--color-primary-hover)] font-ui relative overflow-hidden h-9 flex items-center select-none">
         <div className="w-full max-w-[1536px] mx-auto flex items-center justify-between gap-3 px-3 sm:px-4">
-          <div className="flex items-center gap-2 shrink-0 z-10 bg-[#0E4F4A] pr-2.5 py-1">
+          <div className="flex items-center gap-2 shrink-0 z-10 bg-[var(--color-primary)] pr-2.5 py-1">
             <span className="w-2 h-2 rounded-full bg-[#FF7A59]"></span>
             <span className="font-semibold uppercase tracking-wider text-[10px] text-[#CFE3DD] hidden sm:inline">
               Emergency Response
@@ -228,8 +228,8 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
           </div>
 
           <div className="overflow-hidden flex-1 relative py-1">
-            <div className="absolute left-0 top-0 bottom-0 w-8 bg-gradient-to-r from-[#0E4F4A] to-transparent z-10 pointer-events-none" />
-            <div className="absolute right-0 top-0 bottom-0 w-8 bg-gradient-to-l from-[#0E4F4A] to-transparent z-10 pointer-events-none" />
+            <div className="absolute left-0 top-0 bottom-0 w-8 bg-gradient-to-r from-[var(--color-primary)] to-transparent z-10 pointer-events-none" />
+            <div className="absolute right-0 top-0 bottom-0 w-8 bg-gradient-to-l from-[var(--color-primary)] to-transparent z-10 pointer-events-none" />
 
             <div className="flex w-max animate-marquee items-center text-[#F2EFE8]">
               <div className="flex items-center gap-7 shrink-0 pr-7">
@@ -282,12 +282,12 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
             </div>
           </div>
 
-          <div className="flex items-center shrink-0 z-10 bg-[#0E4F4A] pl-2.5 py-1">
+          <div className="flex items-center shrink-0 z-10 bg-[var(--color-primary)] pl-2.5 py-1">
             <button
               onClick={() => setSosActive(!sosActive)}
               aria-expanded={sosActive}
               aria-label={sosActive ? 'Close emergency assistance drawer' : 'Open emergency assistance drawer'}
-              className="bg-[#0A3C38] hover:bg-[#072B28] text-white px-3 py-1 rounded-full font-semibold uppercase tracking-wider text-[10px] transition-colors min-h-[28px] inline-flex items-center border border-white/20"
+              className="bg-[var(--color-primary-hover)] hover:opacity-90 text-white px-3 py-1 rounded-full font-semibold uppercase tracking-wider text-[10px] transition-colors min-h-[28px] inline-flex items-center border border-white/20"
             >
               {sosActive ? 'Close SOS' : 'Emergency Assistance'}
             </button>
@@ -356,16 +356,16 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
 
       {/* 2. PUBLIC HEADER & NAVIGATION */}
       <header className="sticky top-0 z-40 bg-[var(--color-surface)]/95 backdrop-blur-md border-b border-[var(--color-line)] transition-colors">
-        <div className="w-full max-w-[1536px] mx-auto px-4 sm:px-6 lg:px-8 h-20 flex items-center justify-between">
+        <div className="w-full max-w-[1536px] mx-auto px-4 sm:px-6 lg:px-8 h-20 flex items-center justify-between gap-6">
           
           <div 
-            className="flex items-center gap-3 cursor-pointer" 
+            className="flex items-center gap-3 cursor-pointer shrink-0" 
             onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
           >
-            <OlmeraWordmark className="h-8 w-auto" />
+            <OlmeraWordmark className="h-9 w-auto" />
           </div>
 
-          <nav className="hidden lg:flex items-center gap-8 text-sm font-medium text-[var(--color-muted)]" aria-label="Primary navigation">
+          <nav className="hidden lg:flex items-center gap-5 xl:gap-8 text-sm font-medium text-[var(--color-muted)] whitespace-nowrap" aria-label="Primary navigation">
             <a href="#specialties" className="hover:text-[var(--color-primary)] transition-colors">
               Specialties
             </a>
@@ -499,21 +499,15 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
         <div className="w-full max-w-[1536px] mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
             
-            {/* Left Column: Value Proposition & Concrete Metrics */}
+            {/* Left Column: Value Proposition */}
             <div className="lg:col-span-7 space-y-6 text-center lg:text-left">
-              
-              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[var(--color-mist)]/60 border border-[var(--color-line)] text-[var(--color-primary)] dark:text-[#CFE3DD] text-xs font-semibold">
-                <span className="w-2 h-2 rounded-full bg-[var(--color-primary)] dark:bg-[#CFE3DD]"></span>
-                <span>Connecting Healthcare across Rajam, Vizag & Srikakulam</span>
-              </div>
 
-              <h1 className="font-display text-4xl sm:text-5xl lg:text-6xl text-[var(--color-ink)] leading-[1.12]">
-                Care, quietly <br className="hidden sm:inline" />
-                <span className="text-[var(--color-primary)] dark:text-[#CFE3DD] italic">connected.</span>
+              <h1 className="font-display text-4xl sm:text-5xl lg:text-[3.25rem] text-[var(--color-ink)] leading-[1.12]">
+                Hospital appointments and medical records for Rajam, Visakhapatnam, and Srikakulam.
               </h1>
 
               <p className="text-base sm:text-lg text-[var(--color-muted)] max-w-2xl mx-auto lg:mx-0 leading-relaxed font-ui font-normal">
-                Olmera connects 4 accredited hospitals, 120+ clinical specialists, and diagnostic labs into one unified record. Book verified consultations, review lab results within two hours, and coordinate family care without paperwork.
+                Book verified specialist consultations across 4 accredited hospitals and keep lab reports in one encrypted vault.
               </p>
 
               <div className="flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-3.5 pt-2">
@@ -531,26 +525,6 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
                 </button>
               </div>
 
-              {/* Trust Indicators */}
-              <div className="pt-6 border-t border-[var(--color-line)] grid grid-cols-2 sm:grid-cols-4 gap-4 text-left">
-                <div className="p-3.5 rounded-2xl bg-[var(--color-surface)] border border-[var(--color-line)]">
-                  <p className="font-display text-2xl sm:text-3xl font-semibold text-[var(--color-primary)] dark:text-[#CFE3DD]">120+</p>
-                  <p className="text-[11px] text-[var(--color-muted)] font-semibold uppercase tracking-wider mt-0.5 font-ui">Specialists</p>
-                </div>
-                <div className="p-3.5 rounded-2xl bg-[var(--color-surface)] border border-[var(--color-line)]">
-                  <p className="font-display text-2xl sm:text-3xl font-semibold text-[var(--color-ink)]">1,000</p>
-                  <p className="text-[11px] text-[var(--color-muted)] font-semibold uppercase tracking-wider mt-0.5 font-ui">Hospital Beds</p>
-                </div>
-                <div className="p-3.5 rounded-2xl bg-[var(--color-surface)] border border-[var(--color-line)]">
-                  <p className="font-display text-2xl sm:text-3xl font-semibold text-[var(--color-ink)]">11.4m</p>
-                  <p className="text-[11px] text-[var(--color-muted)] font-semibold uppercase tracking-wider mt-0.5 font-ui">Avg. Triage</p>
-                </div>
-                <div className="p-3.5 rounded-2xl bg-[var(--color-surface)] border border-[var(--color-line)]">
-                  <p className="font-display text-2xl sm:text-3xl font-semibold text-[var(--color-primary)] dark:text-[#CFE3DD]">99.4%</p>
-                  <p className="text-[11px] text-[var(--color-muted)] font-semibold uppercase tracking-wider mt-0.5 font-ui">Record Sync</p>
-                </div>
-              </div>
-
             </div>
 
             {/* Right Column: Search Gateway & Asymmetric Portal Switcher */}
@@ -563,9 +537,7 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
                     <h2 className="font-display text-lg font-semibold text-[var(--color-ink)]">Find Care Nearby</h2>
                     <p className="text-xs text-[var(--color-muted)]">Verified clinical practitioners in Andhra Pradesh</p>
                   </div>
-                  <span className="p-2.5 bg-[var(--color-mist)] text-[var(--color-primary)] rounded-xl">
-                    <OlmeraSearchIcon size={18} />
-                  </span>
+                  <OlmeraSearchIcon size={18} className="text-[var(--color-primary)] shrink-0" />
                 </div>
 
                 <div className="space-y-3.5">
@@ -623,9 +595,7 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
                   className="w-full p-4 rounded-2xl bg-[var(--color-surface)] border border-[var(--color-line)] hover:border-[var(--color-primary)] transition-all flex items-center justify-between text-left group min-h-[56px]"
                 >
                   <div className="flex items-center gap-3">
-                    <span className="w-9 h-9 rounded-xl bg-[var(--color-mist)] text-[var(--color-primary)] flex items-center justify-center">
-                      <OlmeraConsultIcon size={18} />
-                    </span>
+                    <OlmeraConsultIcon size={18} className="text-[var(--color-primary)] shrink-0" />
                     <div>
                       <p className="font-semibold text-xs text-[var(--color-ink)] font-ui">Patient Health Vault</p>
                       <p className="text-[11px] text-[var(--color-muted)] font-ui">Appointments, prescriptions & lab reports</p>
@@ -669,18 +639,10 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
       <section id="specialties" className="py-20 bg-[var(--color-surface)] border-y border-[var(--color-line)]">
         <div className="w-full max-w-[1536px] mx-auto px-4 sm:px-6 lg:px-8">
           
-          <div className="flex flex-col md:flex-row md:items-end justify-between mb-12 gap-4">
-            <div>
-              <span className="text-xs font-semibold text-[var(--color-primary)] dark:text-[#CFE3DD] uppercase tracking-wider block mb-2 font-ui">
-                Comprehensive Departments
-              </span>
-              <h2 className="font-display text-3xl sm:text-4xl text-[var(--color-ink)]">
-                Centers of Clinical Excellence
-              </h2>
-              <p className="text-sm text-[var(--color-muted)] mt-2 max-w-xl font-ui">
-                Accredited specialized healthcare departments — featuring dedicated medical diagnostics and specialized care pathways.
-              </p>
-            </div>
+          <div className="flex flex-col md:flex-row md:items-end justify-between mb-10 gap-4">
+            <h2 className="font-display text-3xl sm:text-4xl text-[var(--color-ink)]">
+              Clinical Departments
+            </h2>
 
             <button
               onClick={() => onNavigateToView ? onNavigateToView('services-contact') : onOpenAuth('patient')}
@@ -692,30 +654,13 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
             {specialties.map((spec) => {
-              const IconComp = spec.icon;
               return (
                 <div
                   key={spec.id}
                   onClick={() => onNavigateToView ? onNavigateToView('doctors', { department: spec.id }) : onOpenAuth('patient')}
                   className="card overflow-hidden bg-[var(--color-surface)] border border-[var(--color-line)] hover:shadow-lg hover:-translate-y-0.5 transition-all duration-300 cursor-pointer group flex flex-col justify-between"
-                  style={{ borderTop: `3px solid ${spec.accent}` }}
                 >
-                  <div className="p-6">
-                    <div className="flex items-center justify-between mb-4">
-                      <div 
-                        className="w-11 h-11 rounded-2xl flex items-center justify-center transition-transform group-hover:scale-105"
-                        style={{ backgroundColor: spec.accentBg, color: spec.accent }}
-                      >
-                        <IconComp size={20} />
-                      </div>
-                      <span 
-                        className="text-[10px] font-bold px-2.5 py-0.5 rounded-full uppercase tracking-wider font-ui"
-                        style={{ backgroundColor: spec.accentBg, color: spec.accent }}
-                      >
-                        {spec.doctors} Doctors
-                      </span>
-                    </div>
-
+                  <div className="p-5">
                     <div className="relative h-36 rounded-xl overflow-hidden mb-4 bg-[var(--color-surface-subtle)]">
                       <img 
                         src={spec.image} 
@@ -741,8 +686,8 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
                     </p>
                   </div>
 
-                  <div className="p-4 pt-0 border-t border-[var(--color-line)]/50 flex items-center justify-between text-xs font-semibold text-[var(--color-muted)] group-hover:text-[var(--color-primary)] transition-colors font-ui">
-                    <span>Accredited Faculty</span>
+                  <div className="p-4 pt-3 border-t border-[var(--color-line)]/50 flex items-center justify-between text-xs font-semibold text-[var(--color-muted)] group-hover:text-[var(--color-primary)] transition-colors font-ui">
+                    <span>{spec.doctors} specialists</span>
                     <span className="flex items-center gap-1">Consult <OlmeraChevronRightIcon size={13} /></span>
                   </div>
                 </div>
@@ -753,75 +698,55 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
         </div>
       </section>
 
-      {/* 5. REGIONAL HOSPITAL NETWORK */}
+      {/* 5. REGIONAL HOSPITAL NETWORK - Structured Directory List */}
       <section id="hospitals" className="py-20 bg-[var(--color-bg)]">
         <div className="w-full max-w-[1536px] mx-auto px-4 sm:px-6 lg:px-8">
           
-          <div className="text-center max-w-2xl mx-auto mb-14 space-y-2">
-            <span className="text-xs font-semibold text-[var(--color-primary)] dark:text-[#CFE3DD] uppercase tracking-wider block font-ui">
-              Integrated Facilities
-            </span>
+          <div className="flex flex-col md:flex-row md:items-end justify-between mb-10 gap-4">
             <h2 className="font-display text-3xl sm:text-4xl text-[var(--color-ink)]">
-              Accredited Regional Centers
+              Regional Centers
             </h2>
-            <p className="text-sm text-[var(--color-muted)] font-ui">
-              Olmera unites premier healthcare institutes across Visakhapatnam, Rajam, and Srikakulam with synchronized records.
+            <p className="text-xs text-[var(--color-muted)] font-ui">
+              4 accredited hospitals across Visakhapatnam, Rajam, and Srikakulam.
             </p>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+          <div className="rounded-2xl border border-[var(--color-line)] bg-[var(--color-surface)] divide-y divide-[var(--color-line)] overflow-hidden">
             {networkHospitals.map((hosp, idx) => (
-              <div 
+              <div
                 key={idx}
-                className="card bg-[var(--color-surface)] border border-[var(--color-line)] overflow-hidden flex flex-col justify-between hover:shadow-lg hover:-translate-y-0.5 transition-all duration-300 group"
+                className="p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5 hover:bg-[var(--color-surface-subtle)]/50 transition-colors"
               >
-                <div>
-                  <div className="relative h-48 overflow-hidden bg-[var(--color-surface-subtle)]">
-                    <img 
-                      src={hosp.image}
-                      srcSet={hosp.srcSet}
-                      sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 25vw"
-                      alt={hosp.alt}
-                      loading="lazy"
-                      width={800}
-                      height={500}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700" 
-                    />
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/55 via-transparent to-transparent"></div>
-                    <div className="absolute top-3 right-3 bg-[#10201E]/80 text-white text-[10px] font-semibold px-2.5 py-1 rounded-full font-ui">
-                      {hosp.city}
+                <div className="flex flex-col sm:flex-row sm:items-center gap-4 min-w-0">
+                  <img
+                    src={hosp.image}
+                    srcSet={hosp.srcSet}
+                    sizes="(max-width: 640px) 100vw, 128px"
+                    alt={hosp.alt}
+                    loading="lazy"
+                    width={160}
+                    height={100}
+                    className="w-full sm:w-32 h-24 sm:h-20 object-cover rounded-xl bg-[var(--color-surface-subtle)] shrink-0"
+                  />
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-ui">
+                      <span className="font-semibold text-[var(--color-primary)] dark:text-[#CFE3DD]">{hosp.city}</span>
+                      <span className="text-[var(--color-muted)]">•</span>
+                      <span className="text-[var(--color-muted)]">{hosp.badge}</span>
                     </div>
-                  </div>
-
-                  <div className="p-5 space-y-2.5">
-                    <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-primary)] dark:text-[#CFE3DD] font-ui">
-                      {hosp.badge}
-                    </span>
-                    <h3 className="font-display text-base font-semibold text-[var(--color-ink)] leading-snug">
+                    <h3 className="font-display text-lg font-semibold text-[var(--color-ink)] leading-snug">
                       {hosp.name}
                     </h3>
-                    <p className="text-xs text-[var(--color-muted)] flex items-center gap-1.5 font-ui">
-                      <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-primary)]"></span>
-                      <span>Accredited Regional Medical Center</span>
+                    <p className="text-xs text-[var(--color-muted)] font-ui">
+                      {hosp.beds} • {hosp.icu}
                     </p>
-
-                    <div className="bg-[var(--color-surface-subtle)] p-3 rounded-xl space-y-1.5 text-xs font-ui">
-                      <div className="flex justify-between">
-                        <span className="text-[var(--color-muted)]">Capacity:</span>
-                        <span className="font-semibold text-[var(--color-ink)]">{hosp.beds}</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-[var(--color-muted)]">Status:</span>
-                        <span className="font-semibold text-[var(--color-primary)] dark:text-[#CFE3DD]">{hosp.icu}</span>
-                      </div>
-                    </div>
                   </div>
                 </div>
 
-                <div className="p-5 pt-0">
+                <div className="shrink-0">
                   <button
                     onClick={() => onNavigateToView ? onNavigateToView('hospitals') : onOpenAuth('patient')}
-                    className="w-full btn-outline py-2.5 text-xs font-semibold flex items-center justify-center gap-1.5 min-h-[44px]"
+                    className="w-full lg:w-auto btn-outline px-5 py-2.5 text-xs font-semibold flex items-center justify-center gap-1.5 min-h-[44px]"
                   >
                     View Facility & Doctors <OlmeraArrowRightIcon size={13} />
                   </button>
@@ -859,7 +784,7 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
                   <span className="text-xs font-mono font-semibold text-[var(--color-ink)]">HL7 FHIR R4</span>
                 </div>
                 <p className="text-sm font-display font-semibold text-[var(--color-ink)]">
-                  99.4% same-day synchronization between diagnostic labs and specialist clinics.
+                  Same-day synchronization between diagnostic labs and specialist clinics.
                 </p>
                 <p className="text-xs text-[var(--color-muted)] leading-relaxed">
                   Every prescription issued by a Junior Resident requires supervising Senior Consultant approval before reaching your Patient Health Vault.
@@ -889,9 +814,6 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
                   </div>
 
                   <div className="w-full sm:w-1/2 space-y-3">
-                    <span className="px-3 py-1 bg-[var(--color-mist)] text-[var(--color-primary)] border border-[var(--color-line)] rounded-full text-[10px] font-semibold uppercase tracking-wider inline-block font-ui">
-                      Privacy Charter & Security
-                    </span>
                     <h3 className="font-display text-xl sm:text-2xl text-[var(--color-ink)] font-semibold">
                       Your medical records are strictly protected.
                     </h3>
@@ -941,11 +863,8 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
           
           <div className="flex flex-col md:flex-row md:items-end justify-between mb-12 gap-4">
             <div className="space-y-2 max-w-xl">
-              <span className="text-xs font-semibold text-[var(--color-primary)] dark:text-[#CFE3DD] uppercase tracking-wider block font-ui">
-                Patient Voices
-              </span>
               <h2 className="font-display text-3xl sm:text-4xl text-[var(--color-ink)]">
-                Quiet Clarity in Healthcare
+                Patient Voices
               </h2>
             </div>
             <p className="text-xs text-[var(--color-muted)] font-ui">
@@ -1052,18 +971,7 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
               <div className="text-xs space-y-1.5 pt-1">
                 <p>Care Concierge: <span className="font-semibold text-[var(--color-ink)]">Available via Authenticated Portal</span></p>
                 <p>Emergency Ambulance: <a href="tel:108" className="font-semibold text-[var(--color-primary)] dark:text-[#CFE3DD] hover:underline">Dial 108 (24/7 Toll-Free)</a></p>
-                <p>Clinical Inquiries: <a href="mailto:care@olmera.health" className="hover:underline text-[var(--color-ink)]">care@olmera.health</a></p>
-                <p>
-                  Open Source:{' '}
-                  <a
-                    href="https://github.com/praneethb1909-oss/Olmera_healthcare"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="hover:underline font-semibold text-[var(--color-ink)]"
-                  >
-                    GitHub Repository
-                  </a>
-                </p>
+                <p>Clinical Inquiries: <a href="mailto:support@olmerahealthcare.com" className="hover:underline text-[var(--color-ink)]">support@olmerahealthcare.com</a></p>
               </div>
             </div>
 

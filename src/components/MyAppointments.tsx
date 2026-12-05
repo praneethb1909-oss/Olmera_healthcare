@@ -11,6 +11,7 @@ import { MedicalBackground } from './MedicalBackground';
 import { MedicareWaveLoader } from './common/MedicareWaveLoader';
 import { maskPhone } from '../utils/masking';
 import { AppointmentNavigationModal } from './location/AppointmentNavigationModal';
+import { SecureTelecallPanel } from './telecalling/SecureTelecallPanel';
 
 interface Appointment {
   id: string;
@@ -308,6 +309,22 @@ export function MyAppointments() {
                       </button>
                     </div>
                   </div>
+
+                  {role === 'patient' && apt.status === 'confirmed' && (
+                    <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800">
+                      <SecureTelecallPanel
+                        appointment={{
+                          id: apt.id,
+                          status: apt.status,
+                          date: apt.appointment_date,
+                          time: apt.appointment_time,
+                          doctorName: (apt as any).doctor_name || (apt as any).doctor?.name,
+                          hospitalName: apt.hospital?.name,
+                        }}
+                        role="patient"
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

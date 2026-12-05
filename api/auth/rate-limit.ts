@@ -6,7 +6,7 @@
  * limits by clearing browser storage.
  */
 
-import { isOriginAllowed, checkPersistentRateLimit } from '../llm';
+import { isOriginAllowed, checkPersistentRateLimit } from '../llm.js';
 
 type AuthAction = 'login' | 'otp' | 'password_reset';
 

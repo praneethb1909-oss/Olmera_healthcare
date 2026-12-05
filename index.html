@@ -9,7 +9,7 @@
     <link rel="manifest" href="/manifest.json" />
     <link rel="canonical" href="https://olmera.health/" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#0E4F4A" />
+    <meta name="theme-color" content="#0C544D" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     
@@ -35,11 +35,11 @@
     <meta name="twitter:image" content="https://olmera.health/og.png" />
     <meta name="twitter:image:alt" content="Olmera Healthcare – Care, quietly connected." />
 
-    <!-- Web Fonts: Fraunces (Display) & Instrument Sans (UI) -->
+    <!-- Web Fonts: Newsreader (Display), Cormorant Garamond Italic (Wordmark) & Instrument Sans (UI) -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Instrument+Sans:wght@400;500;600&display=swap" />
-    <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+    <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@1,600&family=Newsreader:opsz,wght@6..72,500;6..72,600&family=Instrument+Sans:wght@400;500;600&display=swap" />
+    <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@1,600&family=Newsreader:opsz,wght@6..72,500;6..72,600&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
 
     <!-- JSON-LD Structured Data: MedicalOrganization -->
     <script type="application/ld+json">
@@ -93,28 +93,8 @@
       }
     </script>
 
-    <!-- Theme Initialization Script -->
-    <script>
-      (function() {
-        try {
-          var savedTheme = localStorage.getItem('olmera_theme');
-          var systemDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-          var isDark = savedTheme === 'dark' || (!savedTheme && systemDark);
-
-          document.documentElement.classList.toggle('dark', isDark);
-
-          var applyBodyTheme = function() {
-            if (document.body) document.body.classList.toggle('dark', isDark);
-          };
-
-          if (document.readyState === 'loading') {
-            document.addEventListener('DOMContentLoaded', applyBodyTheme);
-          } else {
-            applyBodyTheme();
-          }
-        } catch (e) {}
-      })();
-    </script>
+    <!-- Theme Initialization Script (externalized for strict CSP without unsafe-inline) -->
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <!-- Accessibility: Skip to Main Content Link -->
@@ -165,7 +145,7 @@
 
           <section style="margin-bottom: 2rem;">
             <h2 style="color: #0E4F4A; font-size: 1.5rem;">Contact & Inquiries</h2>
-            <p><strong>Clinical Inquiries:</strong> <a href="mailto:care@olmera.health" style="color: #0E4F4A;">care@olmera.health</a></p>
+            <p><strong>Clinical Inquiries:</strong> <a href="mailto:support@olmerahealthcare.com" style="color: #0E4F4A;">support@olmerahealthcare.com</a></p>
             <p><strong>Emergency Ambulance:</strong> Dial 108 (Toll-Free, 24/7 across Andhra Pradesh)</p>
             <p><strong>Regional Service Area:</strong> Rajam, Visakhapatnam, and Srikakulam districts, Andhra Pradesh, India.</p>
           </section>

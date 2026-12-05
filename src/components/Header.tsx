@@ -1,6 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { Bell, Search, Settings, Menu, Sun, Moon, Compass, User as UserIcon } from 'lucide-react';
 import { OlmeraWordmark } from './brand/OlmeraWordmark';
+import {
+  THEME_CHANGE_EVENT,
+  applyThemeMode,
+  getInitialDarkMode,
+} from '../utils/theme';
 
 interface HeaderProps {
   role: 'admin' | 'doctor' | 'patient';
@@ -10,29 +15,28 @@ interface HeaderProps {
 }
 
 export function Header({ role, user, onToggleSidebar, setView }: HeaderProps) {
-  const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
-    if (typeof window !== 'undefined') {
-      const savedTheme = localStorage.getItem('olmera-theme');
-      if (savedTheme) return savedTheme === 'dark';
-      return document.documentElement.classList.contains('dark');
-    }
-    return false;
-  });
+  const [isDarkMode, setIsDarkMode] = useState<boolean>(() => getInitialDarkMode());
 
   const [searchQuery, setSearchQuery] = useState('');
 
   useEffect(() => {
-    if (isDarkMode) {
-      document.documentElement.classList.add('dark');
-      localStorage.setItem('olmera-theme', 'dark');
-    } else {
-      document.documentElement.classList.remove('dark');
-      localStorage.setItem('olmera-theme', 'light');
-    }
-  }, [isDarkMode]);
+    applyThemeMode(getInitialDarkMode());
+    const onThemeChange = (e: Event) => {
+      const detail = (e as CustomEvent<{ isDark: boolean }>).detail;
+      if (typeof detail?.isDark === 'boolean') {
+        setIsDarkMode(detail.isDark);
+      } else {
+        setIsDarkMode(document.documentElement.classList.contains('dark'));
+      }
+    };
+    window.addEventListener(THEME_CHANGE_EVENT, onThemeChange);
+    return () => window.removeEventListener(THEME_CHANGE_EVENT, onThemeChange);
+  }, []);
 
   const toggleDarkMode = () => {
-    setIsDarkMode(prev => !prev);
+    const nextDark = !document.documentElement.classList.contains('dark');
+    applyThemeMode(nextDark);
+    setIsDarkMode(nextDark);
   };
 
   const getRoleLabel = () => {

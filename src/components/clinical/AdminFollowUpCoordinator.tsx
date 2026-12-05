@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { 
   AlertTriangle, Calendar, CheckCircle2, Clock, Send, 
   User, RefreshCw, Filter, ShieldAlert, Sparkles, MessageSquare, Phone
@@ -18,20 +18,19 @@ export function AdminFollowUpCoordinator() {
   const [isSending, setIsSending] = useState(false);
   const [successToast, setSuccessToast] = useState<string | null>(null);
 
-  const reloadCases = () => {
+  const reloadCases = useCallback(() => {
     const list = followUpService.getFollowUpCases();
     setCases(list);
-    if (!selectedCase && list.length > 0) {
-      setSelectedCase(list[0]);
-    } else if (selectedCase) {
-      const refreshed = list.find(c => c.id === selectedCase.id);
-      if (refreshed) setSelectedCase(refreshed);
-    }
-  };
+    setSelectedCase(prev => {
+      if (!prev && list.length > 0) return list[0];
+      if (prev) return list.find(c => c.id === prev.id) || prev;
+      return prev;
+    });
+  }, []);
 
   useEffect(() => {
     reloadCases();
-  }, []);
+  }, [reloadCases]);
 
   const overdueCount = followUpService.getOverdueCases().length;
   const highRiskCount = cases.filter(c => c.riskScore >= 70).length;

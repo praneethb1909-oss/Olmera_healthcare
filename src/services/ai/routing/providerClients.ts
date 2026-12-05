@@ -6,6 +6,8 @@
  */
 
 import { LLMKeyConfig } from './types';
+import { auth } from '../../../lib/firebase';
+import { getOrCreateCsrfToken } from '../../security/securityControls';
 
 export interface ProviderCallResult {
   text: string;
@@ -40,35 +42,24 @@ export async function executeProviderCall(
 ): Promise<ProviderCallResult> {
   const startTime = Date.now();
 
-  // Detect placeholder/testing keys to run offline simulation
-  const isDemoKey = 
-    !keyConfig.apiKey || 
-    keyConfig.apiKey.includes('your_') || 
-    keyConfig.apiKey.includes('placeholder') || 
+  // Detect placeholder/testing keys or Node test environment to run offline simulation
+  const isDemoKey =
+    typeof window === 'undefined' ||
+    !keyConfig.apiKey ||
+    keyConfig.apiKey.includes('your_') ||
+    keyConfig.apiKey.includes('placeholder') ||
     keyConfig.apiKey.includes('DemoLocal');
 
   if (isDemoKey) {
     return simulateOfflineResponse(keyConfig, prompt, startTime);
   }
 
-  switch (keyConfig.provider) {
-    case 'gemini':
-      return callGoogleGemini(keyConfig, prompt, systemInstruction, temperature, maxTokens, startTime);
-    case 'anthropic':
-      return callAnthropicClaude(keyConfig, prompt, systemInstruction, temperature, maxTokens, startTime);
-    case 'nvidia':
-    case 'openai':
-    case 'custom':
-      return callOpenAICompatible(keyConfig, prompt, systemInstruction, temperature, maxTokens, startTime);
-    default:
-      throw new ProviderAPIError(`Unsupported provider: ${keyConfig.provider}`, 400);
-  }
+  // All browser LLM calls route exclusively through the server-side /api/llm proxy
+  // so provider API keys are never exposed to or used by the browser.
+  return callServerLlmProxy(keyConfig, prompt, systemInstruction, temperature, maxTokens, startTime);
 }
 
-// -----------------------------------------------------------------------------
-// Google Gemini REST Adapter
-// -----------------------------------------------------------------------------
-async function callGoogleGemini(
+async function callServerLlmProxy(
   key: LLMKeyConfig,
   prompt: string,
   systemInstruction: string | undefined,
@@ -76,168 +67,36 @@ async function callGoogleGemini(
   maxTokens: number,
   startTime: number
 ): Promise<ProviderCallResult> {
-  const modelName = key.model || 'gemini-1.5-flash';
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${key.apiKey}`;
+  const csrfToken = getOrCreateCsrfToken();
+  const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
 
-  const body: any = {
-    contents: [
-      {
-        parts: [{ text: prompt }]
-      }
-    ],
-    generationConfig: {
-      temperature,
-      maxOutputTokens: maxTokens
-    }
-  };
-
-  if (systemInstruction) {
-    body.systemInstruction = {
-      parts: [{ text: systemInstruction }]
-    };
-  }
-
-  const res = await fetch(url, {
+  const res = await fetch('/api/llm', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  });
-
-  const latencyMs = Date.now() - startTime;
-
-  if (!res.ok) {
-    const errorData = await res.json().catch(() => ({}));
-    const message = errorData?.error?.message || `Gemini API returned status ${res.status}`;
-    throw new ProviderAPIError(message, res.status);
-  }
-
-  const data = await res.json();
-  const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-  const promptTokens = data?.usageMetadata?.promptTokenCount || Math.ceil(prompt.length / 4);
-  const completionTokens = data?.usageMetadata?.candidatesTokenCount || Math.ceil(text.length / 4);
-
-  return { text, promptTokens, completionTokens, latencyMs };
-}
-
-// -----------------------------------------------------------------------------
-// Anthropic Claude Messages Adapter
-// -----------------------------------------------------------------------------
-async function callAnthropicClaude(
-  key: LLMKeyConfig,
-  prompt: string,
-  systemInstruction: string | undefined,
-  temperature: number,
-  maxTokens: number,
-  startTime: number
-): Promise<ProviderCallResult> {
-  const url = key.baseUrl || 'https://api.anthropic.com/v1/messages';
-  const model = key.model || 'claude-3-5-sonnet-20241022';
-
-  const body: any = {
-    model,
-    max_tokens: maxTokens,
-    temperature,
-    messages: [{ role: 'user', content: prompt }]
-  };
-
-  if (systemInstruction) {
-    body.system = systemInstruction;
-  }
-
-  const res = await fetch(url, {
-    method: 'POST',
+    credentials: 'same-origin',
     headers: {
-      'x-api-key': key.apiKey,
-      'anthropic-version': '2023-06-01',
-      'content-type': 'application/json',
-      'dangerously-allow-browser': 'true' // Client-side direct call
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': csrfToken,
+      ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
     },
-    body: JSON.stringify(body)
+    body: JSON.stringify({
+      provider: key.provider === 'custom' ? 'nvidia' : key.provider,
+      model: key.model,
+      prompt,
+      systemInstruction,
+      temperature,
+      maxTokens,
+    }),
   });
 
   const latencyMs = Date.now() - startTime;
-
+  const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    const msg = err?.error?.message || `Anthropic API error: ${res.status}`;
-    throw new ProviderAPIError(msg, res.status);
+    throw new ProviderAPIError(data?.error || `Server LLM proxy error (${res.status})`, res.status);
   }
 
-  const data = await res.json();
-  const text = data?.content?.[0]?.text || '';
-  const promptTokens = data?.usage?.input_tokens || Math.ceil(prompt.length / 4);
-  const completionTokens = data?.usage?.output_tokens || Math.ceil(text.length / 4);
-
-  return { text, promptTokens, completionTokens, latencyMs };
-}
-
-// -----------------------------------------------------------------------------
-// OpenAI / NVIDIA NIM / Custom Endpoint Adapter
-// -----------------------------------------------------------------------------
-async function callOpenAICompatible(
-  key: LLMKeyConfig,
-  prompt: string,
-  systemInstruction: string | undefined,
-  temperature: number = 0.5,
-  maxTokens: number = 1024,
-  startTime: number = Date.now()
-): Promise<ProviderCallResult> {
-  const isNvidia = key.provider === 'nvidia' || key.apiKey.startsWith('nvapi-');
-  const baseUrl = key.baseUrl || (isNvidia ? 'https://integrate.api.nvidia.com/v1' : 'https://api.openai.com/v1');
-  const url = `${baseUrl.replace(/\/$/, '')}/chat/completions`;
-  const model = key.model || (isNvidia ? 'mistralai/mistral-large-4-1t-a52b' : 'gpt-4o-mini');
-
-  const messages: any[] = [];
-  if (systemInstruction) {
-    messages.push({ role: 'system', content: systemInstruction });
-  }
-  messages.push({ role: 'user', content: prompt });
-
-  const makeRequest = async (targetModel: string) => {
-    return await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${key.apiKey}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        model: targetModel,
-        messages,
-        temperature,
-        max_tokens: maxTokens
-      })
-    });
-  };
-
-  let res = await makeRequest(model);
-
-  // If NVIDIA model returns 404 for a custom alias (e.g. NVIDIABuild-Autogen-42), retry with active catalog model
-  if (!res.ok && res.status === 404 && isNvidia && model !== 'mistralai/mistral-large-4-1t-a52b') {
-    console.warn(`Model "${model}" returned 404, falling back to "mistralai/mistral-large-4-1t-a52b"...`);
-    res = await makeRequest('mistralai/mistral-large-4-1t-a52b');
-  }
-
-  const latencyMs = Date.now() - startTime;
-
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    const msg = err?.error?.message || `${isNvidia ? 'NVIDIA NIM' : 'OpenAI-compatible'} API error: ${res.status}`;
-    throw new ProviderAPIError(msg, res.status);
-  }
-
-  const data = await res.json();
-  const choice = data?.choices?.[0];
-  const msgObj = choice?.message;
-  let text = msgObj?.content || '';
-
-  // For reasoning models (e.g. Mistral Large on NVIDIA NIM), content might be in reasoning_content if max_tokens was tight
-  if (!text && msgObj?.reasoning_content) {
-    text = msgObj.reasoning_content;
-  }
-
-  const promptTokens = data?.usage?.prompt_tokens || Math.ceil(prompt.length / 4);
-  const completionTokens = data?.usage?.completion_tokens || Math.ceil(text.length / 4);
-
+  const text = String(data?.text || '');
+  const promptTokens = Math.ceil(prompt.length / 4);
+  const completionTokens = Math.ceil(text.length / 4);
   return { text, promptTokens, completionTokens, latencyMs };
 }
 

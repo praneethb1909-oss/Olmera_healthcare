@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { 
   Pill, Truck, CheckCircle2, Clock, ShieldCheck, 
   MapPin, RefreshCw, KeyRound, AlertCircle, ShoppingBag 
@@ -18,20 +18,19 @@ export function PharmacyPartnerPortal() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [otpError, setOtpError] = useState<string | null>(null);
 
-  const reloadOrders = () => {
+  const reloadOrders = useCallback(() => {
     const list = pharmacyOrderService.getOrders();
     setOrders(list);
-    if (!selectedOrder && list.length > 0) {
-      setSelectedOrder(list[0]);
-    } else if (selectedOrder) {
-      const refreshed = list.find(o => o.id === selectedOrder.id);
-      if (refreshed) setSelectedOrder(refreshed);
-    }
-  };
+    setSelectedOrder(prev => {
+      if (!prev && list.length > 0) return list[0];
+      if (prev) return list.find(o => o.id === prev.id) || prev;
+      return prev;
+    });
+  }, []);
 
   useEffect(() => {
     reloadOrders();
-  }, []);
+  }, [reloadOrders]);
 
   const handleVerifyPickupOtp = () => {
     if (!selectedOrder) return;

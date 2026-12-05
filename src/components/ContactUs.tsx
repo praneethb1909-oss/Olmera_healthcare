@@ -25,13 +25,13 @@ export function ContactUs() {
           </div>
 
           <div className="space-y-4">
-            <a href="mailto:care@olmera.health" className="flex items-center gap-4 p-6 bg-white dark:bg-slate-800 rounded-3xl border border-slate-100 dark:border-slate-700 shadow-sm hover:border-blue-200 transition-all group">
+            <a href="mailto:support@olmerahealthcare.com" className="flex items-center gap-4 p-6 bg-white dark:bg-slate-800 rounded-3xl border border-slate-100 dark:border-slate-700 shadow-sm hover:border-blue-200 transition-all group">
               <div className="w-12 h-12 bg-blue-50 dark:bg-blue-900/20 rounded-2xl flex items-center justify-center text-blue-600 group-hover:scale-110 transition-transform">
                 <Mail size={24} />
               </div>
               <div>
                 <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Email Support</p>
-                <p className="text-sm font-bold text-slate-900 dark:text-white">care@olmera.health</p>
+                <p className="text-sm font-bold text-slate-900 dark:text-white">support@olmerahealthcare.com</p>
               </div>
             </a>
 

@@ -11,6 +11,12 @@ import { Chat } from './Chat';
 import { MedicalBackground } from './MedicalBackground';
 import { MedicareWaveLoader } from './common/MedicareWaveLoader';
 import { DoctorHierarchyConsole } from './clinical/DoctorHierarchyConsole';
+import { DoctorPhoneVerificationModal } from './telecalling/DoctorPhoneVerificationModal';
+import { SecureTelecallPanel } from './telecalling/SecureTelecallPanel';
+import {
+  fetchDoctorPhoneStatus,
+  startDoctorPhoneReverification,
+} from '../services/telecalling/telecallingClient';
 
 interface Appointment {
   id: string;
@@ -33,6 +39,10 @@ export function DoctorPortal() {
   const [selectedAppointment, setSelectedAppointment] = useState<string | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [phoneVerified, setPhoneVerified] = useState<boolean>(true);
+  const [maskedDoctorPhone, setMaskedDoctorPhone] = useState<string | null>(null);
+  const [showPhoneModal, setShowPhoneModal] = useState(false);
+  const [isReverifyingPhone, setIsReverifyingPhone] = useState(false);
 
   // Stats
   const [stats, setStats] = useState({
@@ -44,6 +54,18 @@ export function DoctorPortal() {
   const loadDoctorInfo = useCallback(async () => {
     if (!user) return;
     try {
+      fetchDoctorPhoneStatus()
+        .then(status => {
+          setPhoneVerified(status.verified);
+          setMaskedDoctorPhone(status.maskedPhone);
+          if (!status.verified) {
+            setIsReverifyingPhone(false);
+            setShowPhoneModal(true);
+          }
+        })
+        .catch(() => {
+          // Non-blocking in offline/local preview mode
+        });
       const byUserId = await getDocs(query(
         collection(db, 'doctors'),
         where('user_id', '==', user.uid),
@@ -182,7 +204,7 @@ export function DoctorPortal() {
     } finally {
       setLoading(false);
     }
-  }, [user, hospitalId]);
+  }, [user]);
 
   useEffect(() => {
     loadDoctorInfo();
@@ -259,6 +281,24 @@ export function DoctorPortal() {
         </div>
         
         <div className="flex items-center gap-4">
+          <button
+            type="button"
+            onClick={async () => {
+              if (phoneVerified) {
+                await startDoctorPhoneReverification().catch(() => {});
+                setIsReverifyingPhone(true);
+              }
+              setShowPhoneModal(true);
+            }}
+            className="px-3.5 py-2 bg-white dark:bg-slate-800 rounded-2xl border border-slate-100 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[var(--color-primary)] transition-all shadow-sm flex items-center gap-2"
+          >
+            <ShieldCheck size={15} className={phoneVerified ? 'text-emerald-600' : 'text-amber-600'} />
+            <span>
+              {phoneVerified && maskedDoctorPhone
+                ? `Calling Line: ${maskedDoctorPhone} (Update)`
+                : 'Verify Mobile for Calling'}
+            </span>
+          </button>
           <button 
             onClick={() => (window as any).setView('doctor-notifications')}
             className="p-3 bg-white dark:bg-slate-800 rounded-2xl border border-slate-100 dark:border-slate-700 text-slate-400 hover:text-blue-600 transition-all shadow-sm relative group"
@@ -355,6 +395,20 @@ export function DoctorPortal() {
                                Consult
                              </button>
                           </div>
+                       </div>
+                       <div className="mt-3">
+                         <SecureTelecallPanel
+                           appointment={{
+                             id: apt.id,
+                             status: apt.status,
+                             date: apt.appointment_date,
+                             time: apt.appointment_time,
+                             patientName: apt.patient.full_name,
+                           }}
+                           role="doctor"
+                           doctorPhoneVerified={phoneVerified}
+                           onRequireDoctorVerification={() => setShowPhoneModal(true)}
+                         />
                        </div>
                     </div>
                   ))
@@ -485,6 +539,21 @@ export function DoctorPortal() {
           }}
         />
       )}
+
+      <DoctorPhoneVerificationModal
+        isOpen={showPhoneModal}
+        isReverification={isReverifyingPhone}
+        existingMaskedPhone={maskedDoctorPhone}
+        mandatory={!phoneVerified}
+        onVerified={masked => {
+          setPhoneVerified(true);
+          setMaskedDoctorPhone(masked);
+          setShowPhoneModal(false);
+        }}
+        onClose={() => {
+          if (phoneVerified) setShowPhoneModal(false);
+        }}
+      />
     </div>
   );
 }

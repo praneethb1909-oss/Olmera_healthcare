@@ -9,6 +9,10 @@ function localApiMiddlewarePlugin(): Plugin {
         '/api/auth/rate-limit': '/api/auth/rate-limit.ts',
         '/api/payments/verify': '/api/payments/verify.ts',
         '/api/llm': '/api/llm.ts',
+        '/api/ai/summarize': '/api/ai/summarize.ts',
+        '/api/telecalling/doctor-phone': '/api/telecalling/doctor-phone.ts',
+        '/api/telecalling/calls': '/api/telecalling/calls.ts',
+        '/api/telecalling/webhook': '/api/telecalling/webhook.ts',
       };
       const modulePath = routeMap[urlPath];
       if (!modulePath) return next();
@@ -36,10 +40,10 @@ function localApiMiddlewarePlugin(): Plugin {
 
         const mod = await loadMod(modulePath);
         await mod.default(req, wrappedRes);
-      } catch (err) {
+      } catch (err: any) {
         res.statusCode = 500;
         res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify({ error: 'Local API middleware error.' }));
+        res.end(JSON.stringify({ error: err?.message || 'Local API middleware error.' }));
         console.error('Local API error:', err);
       }
     });

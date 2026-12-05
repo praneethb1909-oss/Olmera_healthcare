@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { 
   ArrowRight, ArrowLeft, Eye, EyeOff, Fingerprint, Globe, Key, Lock, Mail, 
@@ -48,13 +48,7 @@ export function Auth({ onBack, initialRole = 'patient', onSwitchToHospitalAdmin 
   const [loading, setLoading] = useState(false);
   const { signIn, signUp, loginAsDemo, signInHospitalAdmin } = useAuth();
 
-  useEffect(() => {
-    if (!isLogin && role !== 'patient') {
-      loadHospitals();
-    }
-  }, [isLogin, role]);
-
-  const loadHospitals = async () => {
+  const loadHospitals = useCallback(async () => {
     try {
       const q = query(collection(db, 'hospitals'), orderBy('name'));
       const querySnapshot = await getDocs(q);
@@ -74,9 +68,15 @@ export function Auth({ onBack, initialRole = 'patient', onSwitchToHospitalAdmin 
         setHospitalId(fallback[0].id);
       }
     }
-  };
+  }, [hospitalId]);
 
-  const generateRandomOtp = (clearInputs = false) => {
+  useEffect(() => {
+    if (!isLogin && role !== 'patient') {
+      loadHospitals();
+    }
+  }, [isLogin, role, loadHospitals]);
+
+  const generateRandomOtp = useCallback((clearInputs = false) => {
     const idKey = email.trim().toLowerCase() || 'pending-user';
     const issued = issueLoginOtp(idKey, OTP_VALIDITY_SECONDS);
     setGeneratedOtp(issued.code);
@@ -86,7 +86,7 @@ export function Auth({ onBack, initialRole = 'patient', onSwitchToHospitalAdmin 
       setOtp(['', '', '', '', '', '']);
     }
     return issued.code;
-  };
+  }, [email]);
 
   useEffect(() => {
     if (authStep !== 'otp' || !otpExpiresAt) return;
@@ -98,7 +98,7 @@ export function Auth({ onBack, initialRole = 'patient', onSwitchToHospitalAdmin 
       }
     }, 250);
     return () => window.clearInterval(timer);
-  }, [authStep, otpExpiresAt, email]);
+  }, [authStep, otpExpiresAt, generateRandomOtp]);
 
   const handleInitialSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -189,8 +189,8 @@ export function Auth({ onBack, initialRole = 'patient', onSwitchToHospitalAdmin 
         return;
       }
 
-      // Check individual Senior / Junior Doctor login credentials when signing in as doctor
-      if (isLogin && role === 'doctor') {
+      // Local-only Junior/Senior Doctor fallback when Firebase is not configured
+      if (isLogin && role === 'doctor' && !isFirebaseConfigured) {
         const registeredDoc = doctorManagementService.getDoctorByEmail(email);
         if (registeredDoc) {
           const authRes = doctorManagementService.authenticateDoctorLogin(email, password);
@@ -221,14 +221,6 @@ export function Auth({ onBack, initialRole = 'patient', onSwitchToHospitalAdmin 
         if (error) throw error;
       }
     } catch (err: any) {
-      if (err.code === 'auth/api-key-not-valid' || err.code === 'auth/invalid-api-key' || err.message?.includes('api-key-not-valid')) {
-        loginAsDemo(
-          role === 'doctor' ? 'doctor' : role === 'admin' ? 'admin' : 'patient',
-          email,
-          fullName || email.split('@')[0]
-        );
-        return;
-      }
       let friendlyError = toSafeUserError(err, 'Authentication failed. Please check your credentials.');
       if (err.code === 'auth/invalid-credential' || err.code === 'auth/wrong-password' || err.code === 'auth/user-not-found') {
         friendlyError = 'Invalid credentials. Please verify your email and password.';
@@ -583,14 +575,22 @@ export function Auth({ onBack, initialRole = 'patient', onSwitchToHospitalAdmin 
       <div className="w-full lg:w-1/2 bg-[var(--color-primary)] text-white p-8 lg:p-16 flex flex-col justify-between relative order-2 lg:order-1 min-h-[460px] lg:min-h-screen">
         <div className="relative z-10 space-y-12 max-w-lg">
           {/* Logo Mark & Wordmark */}
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
             <img 
               src={logoMarkLight} 
-              alt="Olmera" 
+              alt="Olmera Healthcare" 
               className="h-10 w-10" 
             />
-            <span className="font-display text-2xl font-semibold tracking-tight text-[#F4EFE6]">
-              olmera
+            <span className="inline-flex flex-col justify-center leading-none">
+              <span
+                className="text-3xl font-semibold italic tracking-tight text-[#F4EFE6] leading-[0.95]"
+                style={{ fontFamily: 'var(--font-wordmark)' }}
+              >
+                Olmera
+              </span>
+              <span className="text-[10px] font-semibold uppercase tracking-[0.24em] text-[#CFE3DD] font-ui leading-none">
+                Healthcare
+              </span>
             </span>
           </div>
 

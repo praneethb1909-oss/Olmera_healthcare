@@ -1,10 +1,19 @@
 import React, { useState, useEffect } from 'react';
 import {
   Settings, Bell, Shield, Clock, Video, Save, CheckCircle2,
-  AlertTriangle, Key, Moon, Sun, Lock, Stethoscope, Smartphone
+  AlertTriangle, Key, Moon, Sun, Lock, Stethoscope, Smartphone, Plus, Trash2, MapPin
 } from 'lucide-react';
+import { doc, setDoc } from 'firebase/firestore';
+import { db } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { doctorManagementService, DoctorAccount } from '../../services/clinical/doctorManagementService';
+import {
+  ConsultationSlotType,
+  DEFAULT_HOSPITAL_LOCATIONS,
+  DoctorSlotWindow,
+  validateSlotWindows,
+} from '../../services/clinical/slotManagement';
+import { applyThemeMode, getInitialDarkMode } from '../../utils/theme';
 
 type SettingsTab = 'preferences' | 'security' | 'notifications';
 
@@ -18,7 +27,27 @@ interface DoctorPreferences {
   juniorSubmissionAlerts: boolean;
   urgentTelemetryAlerts: boolean;
   requireOtpOnLogin: boolean;
+  slotWindows: DoctorSlotWindow[];
 }
+
+const DEFAULT_SLOT_WINDOWS: DoctorSlotWindow[] = [
+  {
+    id: 'win-morning-opd',
+    slotType: 'In-person',
+    startTime: '10:00',
+    endTime: '12:00',
+    durationMinutes: 20,
+    locationName: DEFAULT_HOSPITAL_LOCATIONS[0],
+  },
+  {
+    id: 'win-afternoon-tele',
+    slotType: 'Tele-consultation',
+    startTime: '16:00',
+    endTime: '18:00',
+    durationMinutes: 15,
+    locationName: 'Tele-consultation (Remote PSTN / Video)',
+  },
+];
 
 const DEFAULT_PREFS: DoctorPreferences = {
   workingHours: '09:00 AM – 06:00 PM',
@@ -30,6 +59,7 @@ const DEFAULT_PREFS: DoctorPreferences = {
   juniorSubmissionAlerts: true,
   urgentTelemetryAlerts: true,
   requireOtpOnLogin: true,
+  slotWindows: DEFAULT_SLOT_WINDOWS,
 };
 
 export function DoctorSettingsPage() {
@@ -39,12 +69,8 @@ export function DoctorSettingsPage() {
     doctorManagementService.resolveActiveDoctor(user?.email, user?.uid)
   );
   const [prefs, setPrefs] = useState<DoctorPreferences>(DEFAULT_PREFS);
-  const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
-    if (typeof window !== 'undefined') {
-      return document.documentElement.classList.contains('dark');
-    }
-    return false;
-  });
+  const [customDurationMode, setCustomDurationMode] = useState(false);
+  const [isDarkMode, setIsDarkMode] = useState<boolean>(() => getInitialDarkMode());
 
   // Password / Access Code change
   const [currentPassword, setCurrentPassword] = useState('');
@@ -70,24 +96,68 @@ export function DoctorSettingsPage() {
     setTimeout(() => setBanner(null), 5000);
   };
 
-  const handleSavePreferences = (e?: React.FormEvent) => {
+  const handleSavePreferences = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    const validation = validateSlotWindows(prefs.slotWindows);
+    if (!validation.valid) {
+      showToast('error', validation.error || 'Please fix overlapping or invalid slot windows.');
+      return;
+    }
+
     localStorage.setItem(`olmera_doctor_settings_${activeDoctor.id}`, JSON.stringify(prefs));
-    showToast('success', 'Clinical practice and notification preferences saved.');
+
+    const targetUid = user?.uid || activeDoctor.id;
+    if (targetUid) {
+      await setDoc(
+        doc(db, 'doctors', targetUid),
+        {
+          slot_duration_minutes: prefs.consultationDurationMins,
+          slot_windows: prefs.slotWindows,
+          telehealth_enabled: prefs.telehealthEnabled,
+          updated_at: new Date().toISOString(),
+        },
+        { merge: true }
+      ).catch(err => {
+        console.warn('[DoctorSettings] Firestore sync warning:', err);
+      });
+    }
+
+    showToast('success', 'Consultation slot durations, multi-location windows, and preferences saved.');
   };
 
   const handleToggleTheme = () => {
     const nextDark = !isDarkMode;
     setIsDarkMode(nextDark);
-    if (nextDark) {
-      document.documentElement.classList.add('dark');
-      document.body.classList.add('dark');
-      localStorage.setItem('olmera-theme', 'dark');
-    } else {
-      document.documentElement.classList.remove('dark');
-      document.body.classList.remove('dark');
-      localStorage.setItem('olmera-theme', 'light');
-    }
+    applyThemeMode(nextDark);
+  };
+
+  const addSlotWindow = (slotType: ConsultationSlotType) => {
+    const next: DoctorSlotWindow = {
+      id: `win-${Date.now().toString(36)}`,
+      slotType,
+      startTime: slotType === 'In-person' ? '11:30' : '18:00',
+      endTime: slotType === 'In-person' ? '13:00' : '19:30',
+      durationMinutes: prefs.consultationDurationMins || 20,
+      locationName:
+        slotType === 'Tele-consultation'
+          ? 'Tele-consultation (Remote PSTN / Video)'
+          : DEFAULT_HOSPITAL_LOCATIONS[0],
+    };
+    setPrefs(prev => ({ ...prev, slotWindows: [...prev.slotWindows, next] }));
+  };
+
+  const updateSlotWindow = (id: string, patch: Partial<DoctorSlotWindow>) => {
+    setPrefs(prev => ({
+      ...prev,
+      slotWindows: prev.slotWindows.map(w => (w.id === id ? { ...w, ...patch } : w)),
+    }));
+  };
+
+  const removeSlotWindow = (id: string) => {
+    setPrefs(prev => ({
+      ...prev,
+      slotWindows: prev.slotWindows.filter(w => w.id !== id),
+    }));
   };
 
   const handleUpdatePassword = (e: React.FormEvent) => {
@@ -216,16 +286,180 @@ export function DoctorSettingsPage() {
               <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-muted)] block mb-1.5">
                 Default Consultation Slot Duration
               </label>
-              <select
-                value={prefs.consultationDurationMins}
-                onChange={(e) => setPrefs({ ...prefs, consultationDurationMins: Number(e.target.value) })}
-                className="w-full p-3 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface-subtle)] text-sm"
-              >
-                <option value={15}>15 Minutes (Rapid Triage)</option>
-                <option value={20}>20 Minutes (Standard OPD)</option>
-                <option value={30}>30 Minutes (Comprehensive Review)</option>
-                <option value={45}>45 Minutes (Complex Specialist)</option>
-              </select>
+              <div className="flex gap-2">
+                <select
+                  value={customDurationMode || ![10, 15, 20, 30, 45, 60].includes(prefs.consultationDurationMins) ? 'custom' : prefs.consultationDurationMins}
+                  onChange={(e) => {
+                    if (e.target.value === 'custom') {
+                      setCustomDurationMode(true);
+                    } else {
+                      setCustomDurationMode(false);
+                      setPrefs({ ...prefs, consultationDurationMins: Number(e.target.value) });
+                    }
+                  }}
+                  className="flex-1 p-3 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface-subtle)] text-sm"
+                >
+                  <option value={10}>10 Minutes (Quick Check-In)</option>
+                  <option value={15}>15 Minutes (Rapid Triage)</option>
+                  <option value={20}>20 Minutes (Standard OPD)</option>
+                  <option value={30}>30 Minutes (Comprehensive Review)</option>
+                  <option value={45}>45 Minutes (Complex Specialist)</option>
+                  <option value={60}>60 Minutes (Extended Evaluation)</option>
+                  <option value="custom">Custom Duration (min)</option>
+                </select>
+                {(customDurationMode || ![10, 15, 20, 30, 45, 60].includes(prefs.consultationDurationMins)) && (
+                  <input
+                    type="number"
+                    min={5}
+                    max={120}
+                    value={prefs.consultationDurationMins}
+                    onChange={(e) => setPrefs({ ...prefs, consultationDurationMins: Math.max(5, Math.min(120, Number(e.target.value) || 10)) })}
+                    className="w-24 p-3 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface-subtle)] text-sm font-semibold text-center"
+                    aria-label="Custom slot duration in minutes"
+                  />
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Multi-Window, Dual-Type & Multi-Location Availability Builder */}
+          <div className="space-y-4 pt-4 border-t border-[var(--color-line)]">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-[var(--color-ink)]">
+                  Availability Windows & Hospital Locations
+                </h3>
+                <p className="text-xs text-[var(--color-muted)]">
+                  Configure non-contiguous windows (e.g. 10:00–11:00 &amp; 11:30–13:00), separate In-person vs Tele-consultation timings, and hospital locations.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => addSlotWindow('In-person')}
+                  className="btn-outline px-3 py-2 text-xs font-semibold flex items-center gap-1.5"
+                >
+                  <Plus size={13} /> In-Hospital Window
+                </button>
+                <button
+                  type="button"
+                  onClick={() => addSlotWindow('Tele-consultation')}
+                  className="btn-outline px-3 py-2 text-xs font-semibold flex items-center gap-1.5"
+                >
+                  <Plus size={13} /> Telecalling Window
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              {prefs.slotWindows.map((win) => (
+                <div
+                  key={win.id}
+                  className="p-4 rounded-2xl bg-[var(--color-surface-subtle)] border border-[var(--color-line)] space-y-3"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+                    <div>
+                      <label className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-muted)] block mb-1">
+                        Slot Type
+                      </label>
+                      <select
+                        value={win.slotType}
+                        onChange={(e) => {
+                          const nextType = e.target.value as ConsultationSlotType;
+                          updateSlotWindow(win.id, {
+                            slotType: nextType,
+                            locationName:
+                              nextType === 'Tele-consultation'
+                                ? 'Tele-consultation (Remote PSTN / Video)'
+                                : DEFAULT_HOSPITAL_LOCATIONS[0],
+                          });
+                        }}
+                        className="w-full p-2.5 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] text-xs font-semibold"
+                      >
+                        <option value="In-person">In-person (Hospital)</option>
+                        <option value="Tele-consultation">Tele-consultation (Telecalling)</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-muted)] block mb-1">
+                        Start Time
+                      </label>
+                      <input
+                        type="time"
+                        value={win.startTime}
+                        onChange={(e) => updateSlotWindow(win.id, { startTime: e.target.value })}
+                        className="w-full p-2.5 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] text-xs font-semibold"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-muted)] block mb-1">
+                        End Time
+                      </label>
+                      <input
+                        type="time"
+                        value={win.endTime}
+                        onChange={(e) => updateSlotWindow(win.id, { endTime: e.target.value })}
+                        className="w-full p-2.5 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] text-xs font-semibold"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-muted)] block mb-1">
+                        Slot Duration (min)
+                      </label>
+                      <input
+                        type="number"
+                        min={5}
+                        max={120}
+                        value={win.durationMinutes}
+                        onChange={(e) =>
+                          updateSlotWindow(win.id, {
+                            durationMinutes: Math.max(5, Math.min(120, Number(e.target.value) || 15)),
+                          })
+                        }
+                        className="w-full p-2.5 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] text-xs font-semibold"
+                      />
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <div className="flex-1 min-w-0">
+                        <label className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-muted)] flex items-center gap-1 mb-1">
+                          <MapPin size={10} /> Location
+                        </label>
+                        {win.slotType === 'Tele-consultation' ? (
+                          <input
+                            type="text"
+                            value={win.locationName}
+                            readOnly
+                            className="w-full p-2.5 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] text-xs text-[var(--color-muted)]"
+                          />
+                        ) : (
+                          <select
+                            value={win.locationName}
+                            onChange={(e) => updateSlotWindow(win.id, { locationName: e.target.value })}
+                            className="w-full p-2.5 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] text-xs font-semibold"
+                          >
+                            {DEFAULT_HOSPITAL_LOCATIONS.map(loc => (
+                              <option key={loc} value={loc}>{loc}</option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => removeSlotWindow(win.id)}
+                        disabled={prefs.slotWindows.length <= 1}
+                        className="p-2.5 rounded-xl border border-[var(--color-line)] text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-40 mt-4"
+                        title="Remove availability window"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
 

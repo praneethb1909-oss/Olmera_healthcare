@@ -77,9 +77,7 @@ export function OlmeraInteractiveMap({
   const [dimensions, setDimensions] = useState({ width: 800, height: 480 });
 
   useEffect(() => {
-    if (center) {
-      setMapCenter(center);
-    }
+    setMapCenter({ latitude: center.latitude, longitude: center.longitude });
   }, [center.latitude, center.longitude]);
 
   // Update container dimensions on resize

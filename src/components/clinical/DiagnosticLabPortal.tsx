@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { 
   TestTube2, CheckCircle2, Clock, UploadCloud, Plus, 
   FileCheck, AlertCircle, RefreshCw, User, Sparkles
@@ -24,20 +24,19 @@ export function DiagnosticLabPortal() {
     { name: 'Serum Creatinine', value: '0.9', unit: 'mg/dL', referenceRange: '0.6 - 1.2', status: 'normal' }
   ]);
 
-  const reloadData = () => {
+  const reloadData = useCallback(() => {
     const list = partnerService.getRequisitions();
     setRequisitions(list);
-    if (!selectedReq && list.length > 0) {
-      setSelectedReq(list[0]);
-    } else if (selectedReq) {
-      const refreshed = list.find(r => r.id === selectedReq.id);
-      if (refreshed) setSelectedReq(refreshed);
-    }
-  };
+    setSelectedReq(prev => {
+      if (!prev && list.length > 0) return list[0];
+      if (prev) return list.find(r => r.id === prev.id) || prev;
+      return prev;
+    });
+  }, []);
 
   useEffect(() => {
     reloadData();
-  }, []);
+  }, [reloadData]);
 
   const handleUpdateStatus = (status: DiagnosticRequisition['status']) => {
     if (!selectedReq) return;
@@ -250,7 +249,7 @@ export function DiagnosticLabPortal() {
                           value={bm.value}
                           onChange={e => handleBiomarkerChange(idx, 'value', e.target.value)}
                           placeholder="Observed"
-                          className="w-full p-2 text-xs rounded-lg border border-[var(--color-line)] bg-[var(--color-bg)] text-[var(--color-ink)] font-bold text-[var(--color-primary)]"
+                          className="w-full p-2 text-xs rounded-lg border border-[var(--color-line)] bg-[var(--color-bg)] font-bold text-[var(--color-primary)]"
                         />
                       </div>
                       <div className="col-span-2">

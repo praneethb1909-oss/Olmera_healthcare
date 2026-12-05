@@ -60,7 +60,7 @@ import {
 } from '../security/securityControls';
 import { auditLogger } from '../auth/auditLogger';
 import { doctorManagementService } from '../clinical/doctorManagementService';
-import { isOriginAllowed, checkPersistentRateLimit, PersistentRateLimitStore, validateDoubleSubmitCsrf } from '../../../api/llm';
+import { isOriginAllowed, checkPersistentRateLimit, PersistentRateLimitStore, validateDoubleSubmitCsrf, verifyFirebaseIdTokenLocally } from '../../../api/llm';
 
 let passed = 0;
 let failed = 0;
@@ -242,6 +242,22 @@ async function runSecuritySuite() {
       'Issue 3: Firestore appointments read rule requires (isDoctor() && resource.data.doctor_id == request.auth.uid)'
     );
 
+    const patientsMatch = rulesContent.match(/match \/patients\/\{patientId\}\s*\{[\s\S]*?\}/);
+    const patientsBlock = patientsMatch ? patientsMatch[0] : '';
+    assert(
+      !patientsBlock.includes("!('hospital_id' in resource.data)") &&
+        patientsBlock.includes("'hospital_id' in resource.data && sameHospital(resource.data.hospital_id)"),
+      'Firestore patients rule requires hospital_id and sameHospital() for doctor read/update'
+    );
+
+    const apptUpdateMatch = rulesContent.match(/match \/appointments\/\{appointmentId\}[\s\S]*?allow update:[\s\S]*?;/);
+    const apptUpdateRule = apptUpdateMatch ? apptUpdateMatch[0] : '';
+    assert(
+      apptUpdateRule.includes("resource.data.doctor_id == request.auth.uid") &&
+        apptUpdateRule.includes("sameHospital(resource.data.hospital_id)"),
+      'Firestore appointments update rule requires doctor_id match and sameHospital()'
+    );
+
     const txMatch = rulesContent.match(/match \/transactions\/\{txId\}\s*\{[\s\S]*?allow create:[\s\S]*?;/);
     const txCreateRule = txMatch ? txMatch[0] : '';
     assert(
@@ -294,6 +310,10 @@ async function runSecuritySuite() {
         headers: { 'x-csrf-token': validCsrf, cookie: `other=1; olmera_csrf=${validCsrf}` },
       }).valid === true,
       'Matching CSRF header and olmera_csrf cookie accepted'
+    );
+    assert(
+      (await verifyFirebaseIdTokenLocally('not-a-valid-jwt')) === null,
+      'Malformed Firebase ID token rejected locally via verifyFirebaseIdTokenLocally'
     );
   }
 

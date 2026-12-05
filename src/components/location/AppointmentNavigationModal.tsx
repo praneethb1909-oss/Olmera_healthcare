@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { 
   X, Navigation, MapPin, Building2, Calendar, Clock, CheckCircle2, 
   AlertCircle, ShieldCheck, ChevronRight, Compass, Car, Footprints
@@ -40,15 +40,7 @@ export function AppointmentNavigationModal({
   const [checkInResult, setCheckInResult] = useState<ArrivalCheckInResult | null>(null);
   const [isCheckingIn, setIsCheckingIn] = useState(false);
 
-  useEffect(() => {
-    if (isOpen) {
-      loadLocationAndRoute();
-      const existing = appointmentNavigationService.getCheckInForAppointment(appointmentId);
-      if (existing) setCheckInResult(existing);
-    }
-  }, [isOpen, appointmentId, travelMode]);
-
-  const loadLocationAndRoute = async () => {
+  const loadLocationAndRoute = useCallback(async () => {
     setIsLocating(true);
     try {
       const loc = await locationService.getCurrentLocation({ timeoutMs: 6000 });
@@ -72,7 +64,15 @@ export function AppointmentNavigationModal({
     } finally {
       setIsLocating(false);
     }
-  };
+  }, [hospitalId, hospitalName, travelMode]);
+
+  useEffect(() => {
+    if (isOpen) {
+      loadLocationAndRoute();
+      const existing = appointmentNavigationService.getCheckInForAppointment(appointmentId);
+      if (existing) setCheckInResult(existing);
+    }
+  }, [isOpen, appointmentId, loadLocationAndRoute]);
 
   const handlePerformCheckIn = (manualOverride = false) => {
     if (!userLocation) return;

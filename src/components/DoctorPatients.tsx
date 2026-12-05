@@ -19,6 +19,13 @@ import {
   PatientHistorySummary, 
   ClinicalDocumentDraft 
 } from '../services/ai/patientSummarizer';
+import {
+  gatherPatientRecordsForSummary,
+  requestClinicalSummary,
+  approveAndSaveClinicalSummary,
+  discardClinicalSummary,
+} from '../services/ai/clinicalSummaryClient';
+import { ClinicalSummaryPanel } from './clinical/ClinicalSummaryPanel';
 
 interface Patient {
   id: string;
@@ -41,6 +48,14 @@ export function DoctorPatients() {
   const [activeSummary, setActiveSummary] = useState<PatientHistorySummary | null>(null);
   const [activeDocDraft, setActiveDocDraft] = useState<ClinicalDocumentDraft | null>(null);
   const [selectedPatientForDoc, setSelectedPatientForDoc] = useState<Patient | null>(null);
+  const [aiPanelPatient, setAiPanelPatient] = useState<Patient | null>(null);
+  const [aiPanelSummary, setAiPanelSummary] = useState<string | null>(null);
+  const [aiPanelLoading, setAiPanelLoading] = useState(false);
+  const [aiPanelSaving, setAiPanelSaving] = useState(false);
+  const [aiPanelError, setAiPanelError] = useState<string | null>(null);
+  const [aiPanelSaved, setAiPanelSaved] = useState(false);
+  const [doctorId, setDoctorId] = useState<string>('');
+  const [doctorHospitalId, setDoctorHospitalId] = useState<string>('hosp-1');
   const [doctorName, setDoctorName] = useState<string>(() => {
     if (user?.displayName) {
       return user.displayName.startsWith('Dr.') ? user.displayName : `Dr. ${user.displayName}`;
@@ -70,8 +85,10 @@ export function DoctorPatients() {
       ));
       if (!byUserId.empty) {
         doctorId = byUserId.docs[0].id;
+        setDoctorId(doctorId);
         const dData = byUserId.docs[0].data();
         if (dData.name) setDoctorName(dData.name);
+        if (dData.hospital_id) setDoctorHospitalId(String(dData.hospital_id));
       }
 
       const patientDetails: Patient[] = [];
@@ -245,13 +262,36 @@ export function DoctorPatients() {
                     <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Engagements</span>
                     <span className="text-sm font-black text-slate-900 dark:text-white">{patient.total_appointments} Consultations</span>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setAiPanelPatient(patient);
+                        setAiPanelSummary(null);
+                        setAiPanelError(null);
+                        setAiPanelSaved(false);
+                        setAiPanelLoading(true);
+                        const records = await gatherPatientRecordsForSummary(patient);
+                        const res = await requestClinicalSummary(records);
+                        setAiPanelLoading(false);
+                        if (!res.success) {
+                          setAiPanelError(res.error || 'Unable to summarize records.');
+                        } else {
+                          setAiPanelSummary(res.summary || '');
+                        }
+                      }}
+                      className="flex items-center gap-1.5 px-3 py-2 min-h-[44px] bg-[var(--color-surface)] border border-[var(--color-primary)] text-[var(--color-primary)] rounded-xl text-xs font-semibold hover:bg-[var(--color-primary)] hover:text-white transition-all shadow-sm"
+                      title="Summarize patient records with AI review panel"
+                    >
+                      <FileCheck size={14} />
+                      <span>Summarize records</span>
+                    </button>
                     <button
                       onClick={() => {
                         const summary = generatePatientPreConsultSummary(patient);
                         setActiveSummary(summary);
                       }}
-                      className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--color-primary)] text-white rounded-xl text-xs font-semibold hover:opacity-90 transition-all shadow-sm active:scale-95"
+                      className="flex items-center gap-1.5 px-3 py-2 min-h-[44px] bg-[var(--color-primary)] text-white rounded-xl text-xs font-semibold hover:opacity-90 transition-all shadow-sm active:scale-95"
                       title="Generate 1-Page AI Pre-Consultation Summary"
                     >
                       <Sparkles size={14} className="text-[var(--color-mist)]" />
@@ -686,6 +726,66 @@ export function DoctorPatients() {
             </div>
           </div>
         </div>
+      )}
+
+      {aiPanelPatient && (
+        <ClinicalSummaryPanel
+          patientName={aiPanelPatient.full_name}
+          summary={aiPanelSummary}
+          loading={aiPanelLoading}
+          saving={aiPanelSaving}
+          error={aiPanelError}
+          savedConfirmation={aiPanelSaved}
+          onApproveAndSave={async () => {
+            if (!aiPanelSummary) return;
+            setAiPanelSaving(true);
+            const saveRes = await approveAndSaveClinicalSummary({
+              patientId: aiPanelPatient.id,
+              doctorId: doctorId || user?.uid || 'doc-unknown',
+              doctorEmail: user?.email || 'doctor@olmera.health',
+              hospitalId: doctorHospitalId,
+              summaryText: aiPanelSummary,
+            });
+            setAiPanelSaving(false);
+            if (!saveRes.success) {
+              setAiPanelError(saveRes.error || 'Failed to save summary.');
+            } else {
+              setAiPanelSaved(true);
+            }
+          }}
+          onDiscard={async () => {
+            await discardClinicalSummary({
+              patientId: aiPanelPatient.id,
+              doctorId: doctorId || user?.uid || 'doc-unknown',
+              doctorEmail: user?.email || 'doctor@olmera.health',
+              hospitalId: doctorHospitalId,
+            });
+            setAiPanelPatient(null);
+            setAiPanelSummary(null);
+            setAiPanelError(null);
+            setAiPanelSaved(false);
+          }}
+          onRegenerate={async () => {
+            setAiPanelSummary(null);
+            setAiPanelError(null);
+            setAiPanelSaved(false);
+            setAiPanelLoading(true);
+            const records = await gatherPatientRecordsForSummary(aiPanelPatient);
+            const res = await requestClinicalSummary(records);
+            setAiPanelLoading(false);
+            if (!res.success) {
+              setAiPanelError(res.error || 'Unable to regenerate summary.');
+            } else {
+              setAiPanelSummary(res.summary || '');
+            }
+          }}
+          onClose={() => {
+            setAiPanelPatient(null);
+            setAiPanelSummary(null);
+            setAiPanelError(null);
+            setAiPanelSaved(false);
+          }}
+        />
       )}
     </div>
   );

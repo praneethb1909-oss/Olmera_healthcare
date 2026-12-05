@@ -4,12 +4,18 @@
  * Keeps all AI provider API keys strictly server-side in process.env.
  * Enforces explicit CORS allowlist (no wildcard/regex patterns), persistent
  * distributed rate limiting (Upstash/Vercel KV Redis or Firestore), CSRF header
- * checks, input validation, and sanitized error responses.
+ * checks, local Firebase Admin JWT verification, input validation, and sanitized errors.
  */
+
+import { getApps, getApp, initializeApp, cert } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
 
 const PRODUCTION_ORIGINS = [
   'https://olmera.health',
   'https://www.olmera.health',
+  'https://olmerahealthcare.com',
+  'https://www.olmerahealthcare.com',
+  'https://olmera-healthcare.vercel.app',
   'http://localhost:5173',
   'http://localhost:4173',
 ];
@@ -243,6 +249,51 @@ export function validateDoubleSubmitCsrf(req: any): { valid: boolean; error?: st
   return { valid: true };
 }
 
+function getFirebaseAdminAuth() {
+  const projectId = process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID;
+  if (!projectId || projectId === 'your-project-id') {
+    throw new Error('Firebase projectId not configured.');
+  }
+
+  const app = getApps().length > 0
+    ? getApp()
+    : (() => {
+        const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+        if (serviceAccountJson) {
+          return initializeApp({ credential: cert(JSON.parse(serviceAccountJson)), projectId });
+        }
+        const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
+        const privateKey = process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n');
+        if (clientEmail && privateKey) {
+          return initializeApp({ credential: cert({ projectId, clientEmail, privateKey }), projectId });
+        }
+        if (process.env.NODE_ENV === 'production' || process.env.VERCEL === '1') {
+          throw new Error(
+            'Firebase Admin service account credentials (FIREBASE_SERVICE_ACCOUNT_JSON or FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY) are required in production.'
+          );
+        }
+        return initializeApp({ projectId });
+      })();
+
+  return getAuth(app);
+}
+
+/**
+ * Verifies a Firebase ID token locally via Firebase Admin SDK (`verifyIdToken()`),
+ * validating cryptographic JWT signature, issuer, audience, and expiry without
+ * making a per-request `/accounts:lookup` round-trip to Google servers.
+ */
+export async function verifyFirebaseIdTokenLocally(
+  idToken: string
+): Promise<{ uid: string; email?: string } | null> {
+  if (!idToken || typeof idToken !== 'string' || idToken.split('.').length !== 3) {
+    return null;
+  }
+  const decoded = await getFirebaseAdminAuth().verifyIdToken(idToken);
+  if (!decoded?.uid) return null;
+  return { uid: decoded.uid, email: decoded.email };
+}
+
 export default async function handler(req: any, res: any) {
   const origin = typeof req.headers?.origin === 'string' ? req.headers.origin : '';
   const originPermitted = isOriginAllowed(origin);
@@ -256,7 +307,7 @@ export default async function handler(req: any, res: any) {
     res.setHeader('Vary', 'Origin');
   }
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-CSRF-Token');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-CSRF-Token');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'no-store');
 
@@ -272,6 +323,25 @@ export default async function handler(req: any, res: any) {
   const csrfCheck = validateDoubleSubmitCsrf(req);
   if (!csrfCheck.valid) {
     return res.status(403).json({ error: csrfCheck.error || 'Missing or invalid CSRF token.' });
+  }
+
+  // Require authenticated Firebase ID token (verified cryptographically via Firebase Admin verifyIdToken)
+  const firebaseApiKey = process.env.VITE_FIREBASE_API_KEY;
+  if (firebaseApiKey && !firebaseApiKey.includes('Demo') && !firebaseApiKey.includes('placeholder')) {
+    const authHeader = String(req.headers?.authorization || '');
+    const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!idToken) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
+    try {
+      const verified = await verifyFirebaseIdTokenLocally(idToken);
+      if (!verified) {
+        return res.status(401).json({ error: 'Invalid or expired authentication token.' });
+      }
+    } catch (err: any) {
+      console.error('[api/llm] Firebase ID token verification failed:', err?.code || err?.message || err);
+      return res.status(401).json({ error: 'Invalid or expired authentication token.' });
+    }
   }
 
   // Persistent Distributed Rate Limiting

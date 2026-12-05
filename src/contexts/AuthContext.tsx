@@ -272,13 +272,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return { error: null };
     } catch (error: any) {
       console.error('Signin error:', error);
-      if (error?.code === 'auth/api-key-not-valid' || error?.code === 'auth/invalid-api-key') {
-        let inferredRole: 'admin' | 'doctor' | 'patient' = 'patient';
-        if (email.includes('admin')) inferredRole = 'admin';
-        else if (email.includes('doctor') || email.includes('suresh')) inferredRole = 'doctor';
-        setDemoSession(inferredRole, email);
-        return { error: null };
-      }
       return { error: error as Error };
     }
   };
@@ -292,9 +285,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     sessionStorage.removeItem('olmera_demo_name');
     sessionStorage.removeItem('olmera_demo_hospital_id');
     sessionStorage.removeItem('olmera_hospital_admin_session');
+    sessionStorage.removeItem('olmera_csrf_token');
+    sessionStorage.removeItem('olmera_reset_tokens_v1');
     sessionStorage.removeItem('medicare_demo_role');
     sessionStorage.removeItem('medicare_demo_email');
     sessionStorage.removeItem('medicare_demo_name');
+
+    // Purge cached PHI & clinical state from localStorage while preserving UI theme preference
+    try {
+      const preservedThemeKeys = new Set(['olmera_theme', 'olmera-theme']);
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const k = localStorage.key(i);
+        if (k && (k.startsWith('olmera_') || k.startsWith('medicare_')) && !preservedThemeKeys.has(k)) {
+          localStorage.removeItem(k);
+        }
+      }
+    } catch {
+      // ignore storage cleanup errors
+    }
+
     setUser(null);
     setRole(null);
     setHospitalId(null);
@@ -324,6 +333,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function useAuth() {
   const context = useContext(AuthContext);
   if (context === undefined) {

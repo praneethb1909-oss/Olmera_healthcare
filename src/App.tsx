@@ -1,44 +1,46 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { StatusBar, Style } from '@capacitor/status-bar';
 import { App as CapApp } from '@capacitor/app';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
-import { Auth } from './components/Auth';
-import { Dashboard } from './components/Dashboard';
-import { DepartmentList } from './components/DepartmentList';
-import { DoctorList } from './components/DoctorList';
-import { BookingForm } from './components/BookingForm';
-import { HospitalList } from './components/HospitalList';
-import { DoctorPortal } from './components/DoctorPortal';
-import { DoctorPatients } from './components/DoctorPatients';
-import { CaseNotes } from './components/CaseNotes';
-import { AdminPortal } from './components/AdminPortal';
-import { DashboardLayout } from './components/DashboardLayout';
-import { PaymentPage } from './components/PaymentPage';
-import { ProfilePage } from './components/ProfilePage';
-import { MedicalReportPage } from './components/MedicalReportPage';
-import { MyAppointments } from './components/MyAppointments';
-import { PrescriptionsPage } from './components/PrescriptionsPage';
-import { SmartMedicationSchedule } from './components/SmartMedicationSchedule';
-import { BillingPage } from './components/BillingPage';
-import { FindDoctorPage } from './components/FindDoctorPage';
-import { SupportChatPage } from './components/SupportChatPage';
-import { NotificationsPage } from './components/NotificationsPage';
-import { SettingsPage } from './components/SettingsPage';
-import { TelemedicineUI } from './components/TelemedicineUI';
-import { AboutUs } from './components/AboutUs';
-import { ServicesAndContactPage } from './components/ServicesAndContactPage';
-import { DoctorProfilePage } from './components/doctor/DoctorProfilePage';
-import { DoctorSettingsPage } from './components/doctor/DoctorSettingsPage';
 import { LandingPage } from './components/LandingPage';
 import { MedicareWaveLoader } from './components/common/MedicareWaveLoader';
-import { HospitalAdminLogin } from './components/auth/HospitalAdminLogin';
-import { SessionTimeoutModal } from './components/auth/SessionTimeoutModal';
 import { sessionManager } from './services/auth/sessionManager';
-import { DiagnosticLabPortal } from './components/clinical/DiagnosticLabPortal';
-import { PharmacyPartnerPortal } from './components/clinical/PharmacyPartnerPortal';
-import { NearbyHealthcareDiscovery } from './components/location/NearbyHealthcareDiscovery';
 import { Activity } from 'lucide-react';
+
+// Lazy-loaded routes and role portals to keep initial public bundle fast
+const Auth = lazy(() => import('./components/Auth').then(m => ({ default: m.Auth })));
+const Dashboard = lazy(() => import('./components/Dashboard').then(m => ({ default: m.Dashboard })));
+const DepartmentList = lazy(() => import('./components/DepartmentList').then(m => ({ default: m.DepartmentList })));
+const DoctorList = lazy(() => import('./components/DoctorList').then(m => ({ default: m.DoctorList })));
+const BookingForm = lazy(() => import('./components/BookingForm').then(m => ({ default: m.BookingForm })));
+const HospitalList = lazy(() => import('./components/HospitalList').then(m => ({ default: m.HospitalList })));
+const DoctorPortal = lazy(() => import('./components/DoctorPortal').then(m => ({ default: m.DoctorPortal })));
+const DoctorPatients = lazy(() => import('./components/DoctorPatients').then(m => ({ default: m.DoctorPatients })));
+const CaseNotes = lazy(() => import('./components/CaseNotes').then(m => ({ default: m.CaseNotes })));
+const AdminPortal = lazy(() => import('./components/AdminPortal').then(m => ({ default: m.AdminPortal })));
+const DashboardLayout = lazy(() => import('./components/DashboardLayout').then(m => ({ default: m.DashboardLayout })));
+const PaymentPage = lazy(() => import('./components/PaymentPage').then(m => ({ default: m.PaymentPage })));
+const ProfilePage = lazy(() => import('./components/ProfilePage').then(m => ({ default: m.ProfilePage })));
+const MedicalReportPage = lazy(() => import('./components/MedicalReportPage').then(m => ({ default: m.MedicalReportPage })));
+const MyAppointments = lazy(() => import('./components/MyAppointments').then(m => ({ default: m.MyAppointments })));
+const PrescriptionsPage = lazy(() => import('./components/PrescriptionsPage').then(m => ({ default: m.PrescriptionsPage })));
+const SmartMedicationSchedule = lazy(() => import('./components/SmartMedicationSchedule').then(m => ({ default: m.SmartMedicationSchedule })));
+const BillingPage = lazy(() => import('./components/BillingPage').then(m => ({ default: m.BillingPage })));
+const FindDoctorPage = lazy(() => import('./components/FindDoctorPage').then(m => ({ default: m.FindDoctorPage })));
+const SupportChatPage = lazy(() => import('./components/SupportChatPage').then(m => ({ default: m.SupportChatPage })));
+const NotificationsPage = lazy(() => import('./components/NotificationsPage').then(m => ({ default: m.NotificationsPage })));
+const SettingsPage = lazy(() => import('./components/SettingsPage').then(m => ({ default: m.SettingsPage })));
+const TelemedicineUI = lazy(() => import('./components/TelemedicineUI').then(m => ({ default: m.TelemedicineUI })));
+const AboutUs = lazy(() => import('./components/AboutUs').then(m => ({ default: m.AboutUs })));
+const ServicesAndContactPage = lazy(() => import('./components/ServicesAndContactPage').then(m => ({ default: m.ServicesAndContactPage })));
+const DoctorProfilePage = lazy(() => import('./components/doctor/DoctorProfilePage').then(m => ({ default: m.DoctorProfilePage })));
+const DoctorSettingsPage = lazy(() => import('./components/doctor/DoctorSettingsPage').then(m => ({ default: m.DoctorSettingsPage })));
+const HospitalAdminLogin = lazy(() => import('./components/auth/HospitalAdminLogin').then(m => ({ default: m.HospitalAdminLogin })));
+const SessionTimeoutModal = lazy(() => import('./components/auth/SessionTimeoutModal').then(m => ({ default: m.SessionTimeoutModal })));
+const DiagnosticLabPortal = lazy(() => import('./components/clinical/DiagnosticLabPortal').then(m => ({ default: m.DiagnosticLabPortal })));
+const PharmacyPartnerPortal = lazy(() => import('./components/clinical/PharmacyPartnerPortal').then(m => ({ default: m.PharmacyPartnerPortal })));
+const NearbyHealthcareDiscovery = lazy(() => import('./components/location/NearbyHealthcareDiscovery').then(m => ({ default: m.NearbyHealthcareDiscovery })));
 
 type View = 
   // Shared Views
@@ -65,6 +67,8 @@ interface ViewState {
   selectedHospital?: string;
   selectedDepartment?: string;
   selectedDoctor?: string;
+  bookingType?: 'In-person' | 'Tele-consultation';
+  bookingFee?: number;
 }
 
 function PlaceholderView({ title }: { title: string }) {
@@ -82,19 +86,22 @@ function PlaceholderView({ title }: { title: string }) {
   );
 }
 
-function resolvePublicViewFromPath(): 'landing' | 'auth' | 'doctors' | 'hospitals' | 'services-contact' | 'services' | 'about-us' | 'contact-us' {
+type PublicView = 'landing' | 'auth' | 'doctors' | 'hospitals' | 'services-contact' | 'services' | 'about-us' | 'contact-us' | 'not-found';
+
+function resolvePublicViewFromPath(): PublicView {
   if (typeof window === 'undefined') return 'landing';
   const path = window.location.pathname.toLowerCase();
+  if (path === '/' || path === '') return 'landing';
   if (path === '/services-contact' || path === '/services' || path.startsWith('/services/') || path === '/contact-us' || path === '/contact' || path.startsWith('/contact')) return 'services-contact';
   if (path === '/doctors' || path.startsWith('/doctors/')) return 'doctors';
   if (path === '/hospitals' || path.startsWith('/hospitals/')) return 'hospitals';
   if (path === '/about-us' || path === '/about' || path.startsWith('/about')) return 'about-us';
   if (path === '/privacy') return 'about-us';
   if (path === '/auth' || path === '/login' || path === '/admin-login') return 'auth';
-  return 'landing';
+  return 'not-found';
 }
 
-function getPathForPublicView(view: 'landing' | 'auth' | 'doctors' | 'hospitals' | 'services-contact' | 'services' | 'about-us' | 'contact-us'): string {
+function getPathForPublicView(view: PublicView): string {
   switch (view) {
     case 'services-contact': return '/services-contact';
     case 'services': return '/services';
@@ -110,13 +117,13 @@ function getPathForPublicView(view: 'landing' | 'auth' | 'doctors' | 'hospitals'
 
 function AppContent() {
   const { user, loading, role, loginAsDemo, signOut, signInHospitalAdmin } = useAuth();
-  const [publicView, setPublicView] = useState<'landing' | 'auth' | 'doctors' | 'hospitals' | 'services-contact' | 'services' | 'about-us' | 'contact-us'>(resolvePublicViewFromPath);
+  const [publicView, setPublicView] = useState<PublicView>(resolvePublicViewFromPath);
   const [authRole, setAuthRole] = useState<'patient' | 'doctor' | 'admin'>('patient');
   const [viewState, setViewState] = useState<ViewState>({ 
     current: 'dashboard' 
   });
 
-  const navigateToPublicView = useCallback((view: 'landing' | 'auth' | 'doctors' | 'hospitals' | 'services-contact' | 'services' | 'about-us' | 'contact-us', updateHistory = true) => {
+  const navigateToPublicView = useCallback((view: PublicView, updateHistory = true) => {
     setPublicView(view);
     if (updateHistory && typeof window !== 'undefined') {
       const targetPath = getPathForPublicView(view);
@@ -310,6 +317,26 @@ function AppContent() {
       );
     }
 
+    if (publicView === 'not-found') {
+      return (
+        <div className="min-h-screen bg-[var(--color-bg)] flex items-center justify-center p-6">
+          <main id="main-content" className="card max-w-md w-full p-8 text-center space-y-4">
+            <p className="text-xs font-semibold uppercase tracking-widest text-[var(--color-primary)]">404</p>
+            <h1 className="font-display text-3xl text-[var(--color-ink)]">Page not found</h1>
+            <p className="text-sm text-[var(--color-muted)]">
+              The page you requested could not be found. Return to the Olmera homepage to browse doctors, hospitals, or services.
+            </p>
+            <button
+              onClick={() => navigateToPublicView('landing')}
+              className="btn-primary min-h-[44px] px-6"
+            >
+              Return to Olmera Home
+            </button>
+          </main>
+        </div>
+      );
+    }
+
     return (
       <LandingPage 
         onOpenAuth={(selectedRole) => {
@@ -387,11 +414,25 @@ function AppContent() {
           <BookingForm
             doctorId={viewState.selectedDoctor}
             onBack={() => setView('doctors')}
-            onSuccess={() => setView('payment')}
+            onSuccess={(info) =>
+              setViewState(prev => ({
+                ...prev,
+                current: 'payment',
+                bookingType: info?.appointmentType || 'In-person',
+                bookingFee: info?.fee || 1200,
+              }))
+            }
           />
         ) : null;
       case 'payment':
-        return <PaymentPage amount={1200} onSuccess={() => setView('dashboard')} onCancel={() => setView('dashboard')} />;
+        return (
+          <PaymentPage
+            amount={viewState.bookingFee || 1200}
+            bookingType={viewState.bookingType || 'In-person'}
+            onSuccess={() => setView('dashboard')}
+            onCancel={() => setView('dashboard')}
+          />
+        );
       case 'patient-appointments': return <MyAppointments />;
       case 'patient-records': return <MedicalReportPage pageLabel="Centralized Digital Health Records" />;
       case 'patient-medical-reports': return <MedicalReportPage pageLabel="Lab & Diagnostic Reports" />;
@@ -438,7 +479,17 @@ function AppContent() {
 function App() {
   return (
     <AuthProvider>
-      <AppContent />
+      <Suspense
+        fallback={
+          <MedicareWaveLoader
+            variant="fullscreen"
+            text="Loading Olmera"
+            subtitle="Preparing clinical workspace..."
+          />
+        }
+      >
+        <AppContent />
+      </Suspense>
     </AuthProvider>
   );
 }

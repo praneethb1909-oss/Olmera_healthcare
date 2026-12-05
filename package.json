@@ -4,7 +4,10 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "test": "tsx src/services/tests/runClinicalTests.ts && tsx src/services/tests/runLocationTests.ts && tsx src/services/tests/runSecurityTests.ts && tsx src/services/tests/runMasterAdminTests.ts && tsx src/services/tests/runMobileAndE2EETests.ts",
+    "test": "tsx src/services/tests/runClinicalTests.ts && tsx src/services/tests/runLocationTests.ts && tsx src/services/tests/runSecurityTests.ts && tsx src/services/tests/runMasterAdminTests.ts && tsx src/services/tests/runMobileAndE2EETests.ts && tsx src/services/tests/runTelecallingTests.ts && tsx src/services/tests/runSlotManagementTests.ts && tsx src/services/tests/runPrescriptionTests.ts",
+    "test:prescriptions": "tsx src/services/tests/runPrescriptionTests.ts",
+    "test:slots": "tsx src/services/tests/runSlotManagementTests.ts",
+    "test:telecalling": "tsx src/services/tests/runTelecallingTests.ts",
     "test:mobile": "tsx src/services/tests/runMobileAndE2EETests.ts",
     "test:master-admin": "tsx src/services/tests/runMasterAdminTests.ts",
     "test:security": "tsx src/services/tests/runSecurityTests.ts",

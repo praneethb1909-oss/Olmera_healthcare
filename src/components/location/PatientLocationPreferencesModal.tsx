@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { 
   X, MapPin, Home, Briefcase, Building2, Pill, Plus, Trash2, 
   ShieldCheck, Check, Crosshair, Navigation, AlertCircle
@@ -31,17 +31,17 @@ export function PatientLocationPreferencesModal({
   const [isAcquiringCurrentGps, setIsAcquiringCurrentGps] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
+  const loadSaved = useCallback(() => {
+    const list = locationService.getSavedLocations(userId);
+    setSavedLocations(list);
+  }, [userId]);
+
   useEffect(() => {
     if (isOpen) {
       loadSaved();
       setPrivacySettings(locationService.getPrivacySettings());
     }
-  }, [isOpen, userId]);
-
-  const loadSaved = () => {
-    const list = locationService.getSavedLocations(userId);
-    setSavedLocations(list);
-  };
+  }, [isOpen, loadSaved]);
 
   const handleUseCurrentGps = async () => {
     setIsAcquiringCurrentGps(true);

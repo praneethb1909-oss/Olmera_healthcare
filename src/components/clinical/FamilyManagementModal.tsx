@@ -4,6 +4,7 @@ import {
   Trash2, Edit3, CheckCircle2 
 } from 'lucide-react';
 import { familyService, FamilyMember } from '../../services/clinical/familyService';
+import { IndianPhoneInput } from '../common/IndianPhoneInput';
 import { useAuth } from '../../contexts/AuthContext';
 
 interface FamilyManagementModalProps {
@@ -283,14 +284,13 @@ export function FamilyManagementModal({ isOpen, onClose, onSelectMemberForBookin
 
                 <div className="space-y-1">
                   <label className="text-xs font-bold uppercase tracking-wider text-[var(--color-muted)]">
-                    Emergency Phone
+                    Emergency Phone (India +91)
                   </label>
-                  <input
-                    type="tel"
+                  <IndianPhoneInput
                     value={formData.emergencyContactPhone}
-                    onChange={(e) => setFormData({ ...formData, emergencyContactPhone: e.target.value })}
-                    className="input-field w-full text-xs font-semibold"
-                    placeholder="+91 94400 00000"
+                    onChange={(val) => setFormData({ ...formData, emergencyContactPhone: val })}
+                    placeholder="94400 00000"
+                    inputClassName="text-xs font-semibold"
                   />
                 </div>
               </div>

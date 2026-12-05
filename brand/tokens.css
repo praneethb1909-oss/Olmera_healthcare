@@ -1,10 +1,10 @@
 /* Olmera design tokens. Single source of truth: never hard-code colours elsewhere. */
-@import url("https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Instrument+Sans:wght@400;500;600&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@1,600&family=Newsreader:opsz,wght@6..72,500;6..72,600&family=Instrument+Sans:wght@400;500;600&display=swap");
 
 :root, html:not(.dark) {
-  --brand-name: "Olmera";
-  --color-primary: #0E4F4A;      /* Deep Fern: brand primary */
-  --color-primary-hover: #0A3C38;
+  --brand-name: "Olmera Healthcare";
+  --color-primary: #0C544D;      /* Deep Fern (shifted off Tailwind teal-900): brand primary */
+  --color-primary-hover: #093F3A;
   --color-accent: #FF7A59;       /* Signal Coral: single-action accent */
   --color-accent-hover: #E86544;
   --color-coral: #FF7A59;
@@ -24,7 +24,8 @@
   --color-monitor-bg: #0E1F1D;   /* Deep Fern dark slate */
   --color-monitor-surface: #142B28;
   --color-monitor-line: #23433E;
-  --font-display: "Fraunces", Georgia, serif;
+  --font-display: "Newsreader", Georgia, serif;
+  --font-wordmark: "Cormorant Garamond", "Newsreader", Georgia, cursive, serif;
   --font-ui: "Instrument Sans", system-ui, -apple-system, sans-serif;
   --radius-card: 18px;
   --radius-btn: 12px;

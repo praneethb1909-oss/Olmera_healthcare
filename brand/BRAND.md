@@ -11,7 +11,7 @@
 | `favicon.svg` | Website favicon (`<link rel="icon" type="image/svg+xml" href="/favicon.svg">`); also export 32, 180 and 512 px PNGs |
 | `logo-mark-dark-on-light.svg` | Mark on light backgrounds |
 | `logo-mark-light-on-dark.svg` | Mark on dark backgrounds |
-| `wordmark.svg` | Mark plus "olmera" lockup (needs Fraunces loaded) |
+| `wordmark.svg` | Mark plus "Olmera Healthcare" lockup ("Olmera" in italic cursive + "Healthcare" in Instrument Sans) |
 
 Clear space around the logo: twice the coral dot's diameter. Minimum mark size: 16 px.
 
@@ -25,7 +25,7 @@ Clear space around the logo: twice the coral dot's diameter. Minimum mark size: 
 | Text | Ink | #10201E |
 
 ## Type
-Fraunces 500/600 for headlines. Instrument Sans 400/500/600 for everything else.
+Cormorant Garamond Italic 600 for the "Olmera" wordmark (paired with uppercase "Healthcare"). Newsreader 500/600 for headlines. Instrument Sans 400/500/600 for everything else.
 
 ## Do / Don't
 - Do use generous white space and rounded 12 to 18 px corners.

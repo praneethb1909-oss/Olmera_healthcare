@@ -28,9 +28,26 @@ import {
   Trash2
 } from 'lucide-react';
 
+import { SecureTelecallPanel } from './telecalling/SecureTelecallPanel';
+import { useAuth } from '../contexts/AuthContext';
+import { db } from '../lib/firebase';
+import { collection, getDocs, query, where } from 'firebase/firestore';
+
 interface TelemedicineUIProps {
   doctorName?: string;
+  appointmentId?: string;
+  role?: 'patient' | 'doctor';
   onBack: () => void;
+}
+
+interface ConfirmedTelecallAppointment {
+  id: string;
+  status: string;
+  date?: string;
+  time?: string;
+  type?: string;
+  doctorName?: string;
+  patientName?: string;
 }
 
 interface SharedDoc {
@@ -41,7 +58,16 @@ interface SharedDoc {
   uploadedAt: string;
 }
 
-export function TelemedicineUI({ doctorName = "Consulting Specialist", onBack }: TelemedicineUIProps) {
+export function TelemedicineUI({
+  doctorName = "Consulting Specialist",
+  appointmentId,
+  role = "patient",
+  onBack,
+}: TelemedicineUIProps) {
+  const { user } = useAuth();
+  const [appointments, setAppointments] = useState<ConfirmedTelecallAppointment[]>([]);
+  const [selectedAppointmentId, setSelectedAppointmentId] = useState<string>(appointmentId || '');
+  const [loadingAppointments, setLoadingAppointments] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [isVideoOff, setIsVideoOff] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
@@ -52,6 +78,49 @@ export function TelemedicineUI({ doctorName = "Consulting Specialist", onBack }:
   const [uploadedDocs, setUploadedDocs] = useState<SharedDoc[]>([]);
   const [previewDoc, setPreviewDoc] = useState<SharedDoc | null>(null);
   const [isUploading, setIsUploading] = useState(false);
+
+  useEffect(() => {
+    if (appointmentId || !user) return;
+    let active = true;
+    setLoadingAppointments(true);
+    const field = role === 'doctor' ? 'doctor_id' : 'patient_id';
+    getDocs(query(collection(db, 'appointments'), where(field, '==', user.uid)))
+      .then(snap => {
+        if (!active) return;
+        const confirmed = snap.docs
+          .map(d => {
+            const data = d.data();
+            return {
+              id: d.id,
+              status: String(data.status || ''),
+              date: data.appointment_date,
+              time: data.appointment_time,
+              type: data.type,
+              doctorName: data.doctor_name || doctorName,
+              patientName: data.patient_name,
+            } as ConfirmedTelecallAppointment;
+          })
+          .filter(a => ['confirmed', 'scheduled', 'in-progress', 'active'].includes(a.status.toLowerCase()))
+          .sort((a, b) => {
+            const aTele = String(a.type || '').toLowerCase().includes('tele') ? 0 : 1;
+            const bTele = String(b.type || '').toLowerCase().includes('tele') ? 0 : 1;
+            return aTele - bTele;
+          });
+        setAppointments(confirmed);
+        if (confirmed.length > 0) {
+          setSelectedAppointmentId(confirmed[0].id);
+        }
+      })
+      .catch(err => {
+        console.warn('[TelemedicineUI] Failed to load confirmed appointments:', err);
+      })
+      .finally(() => {
+        if (active) setLoadingAppointments(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [appointmentId, user, role, doctorName]);
 
   useEffect(() => {
     let interval: any;
@@ -344,203 +413,74 @@ export function TelemedicineUI({ doctorName = "Consulting Specialist", onBack }:
   }
 
   if (step === 'call') {
+    const activeAppointment =
+      appointments.find(a => a.id === selectedAppointmentId) ||
+      (appointmentId
+        ? {
+            id: appointmentId,
+            status: 'confirmed',
+            doctorName,
+          }
+        : null);
+
     return (
-      <div className="fixed inset-0 z-[100] bg-slate-900 flex flex-col md:flex-row font-sans overflow-hidden">
-        {/* Main Video Area */}
-        <div className="flex-1 relative flex flex-col">
-          {/* Doctor Video (Main) */}
-          <div className="absolute inset-0">
-            <img 
-              src="https://images.unsplash.com/photo-1612349317150-e413f6a5b16d?auto=format&fit=crop&q=80&w=1600" 
-              alt="Doctor Video" 
-              className="w-full h-full object-cover"
-            />
-            {/* Overlay Gradient */}
-            <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-black/40"></div>
-          </div>
-
-          {/* Top Bar Overlay */}
-          <div className="relative z-10 p-6 flex items-center justify-between">
-            <div className="flex items-center gap-4">
-              <div className="bg-white/10 backdrop-blur-md px-4 py-2 rounded-2xl border border-white/20 text-white">
-                <div className="flex items-center gap-2">
-                  <div className="w-2 h-2 bg-emerald-500 rounded-full animate-pulse"></div>
-                  <span className="text-xs font-black uppercase tracking-widest">{formatDuration(callDuration)}</span>
-                </div>
-              </div>
-              <div className="flex flex-col text-white drop-shadow-lg">
-                <span className="text-lg font-black tracking-tight">{doctorName}</span>
-                <span className="text-[10px] font-bold uppercase tracking-widest text-blue-200">Cardiology Specialist</span>
-              </div>
-            </div>
-            <div className="flex gap-2">
-              <button className="p-3 bg-white/10 backdrop-blur-md rounded-2xl border border-white/20 text-white hover:bg-white/20 transition-all">
-                <Maximize size={20} />
-              </button>
-              <button className="p-3 bg-white/10 backdrop-blur-md rounded-2xl border border-white/20 text-white hover:bg-white/20 transition-all">
-                <Settings size={20} />
-              </button>
-            </div>
-          </div>
-
-          {/* Patient Video (PIP) */}
-          <div className="absolute bottom-32 right-6 md:bottom-24 w-32 md:w-48 aspect-[3/4] bg-slate-800 rounded-3xl overflow-hidden border-4 border-white/10 shadow-2xl z-20">
-            {isVideoOff ? (
-              <div className="w-full h-full flex flex-col items-center justify-center text-slate-500 gap-2">
-                <VideoOff size={32} />
-                <span className="text-[10px] font-black uppercase">Video Off</span>
-              </div>
-            ) : (
-              <img 
-                src="https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&q=80&w=400" 
-                alt="Patient Video" 
-                className="w-full h-full object-cover"
-              />
-            )}
-          </div>
-
-          {/* Controls Bar */}
-          <div className="absolute bottom-8 left-1/2 -translate-x-1/2 z-30 flex items-center gap-4 bg-white/10 backdrop-blur-xl px-8 py-4 rounded-[2.5rem] border border-white/20 shadow-2xl">
-            <button 
-              onClick={() => setIsMuted(!isMuted)}
-              className={`p-4 rounded-2xl transition-all ${isMuted ? 'bg-red-500 text-white scale-110 shadow-lg shadow-red-500/50' : 'bg-white/10 text-white hover:bg-white/20'}`}
-            >
-              {isMuted ? <MicOff size={24} strokeWidth={2.5} /> : <Mic size={24} strokeWidth={2.5} />}
-            </button>
-            <button 
-              onClick={() => setIsVideoOff(!isVideoOff)}
-              className={`p-4 rounded-2xl transition-all ${isVideoOff ? 'bg-red-500 text-white scale-110 shadow-lg shadow-red-500/50' : 'bg-white/10 text-white hover:bg-white/20'}`}
-            >
-              {isVideoOff ? <VideoOff size={24} strokeWidth={2.5} /> : <Video size={24} strokeWidth={2.5} />}
-            </button>
-            <button 
-              onClick={() => setChatOpen(!chatOpen)}
-              className={`p-4 rounded-2xl transition-all ${chatOpen ? 'bg-[#1E88E5] text-white' : 'bg-white/10 text-white hover:bg-white/20'}`}
-            >
-              <MessageSquare size={24} strokeWidth={2.5} />
-            </button>
-            <div className="w-px h-8 bg-white/20 mx-2"></div>
-            <button 
-              onClick={() => setViewStep('summary')}
-              className="p-4 bg-red-600 text-white rounded-2xl hover:bg-red-700 hover:scale-110 transition-all shadow-xl shadow-red-600/30"
-            >
-              <PhoneOff size={24} strokeWidth={2.5} />
-            </button>
-          </div>
+      <div className="max-w-3xl mx-auto p-4 sm:p-8 space-y-6 animate-fadeIn">
+        <div className="flex items-center justify-between gap-4">
+          <button
+            onClick={onBack}
+            className="flex items-center gap-2 text-xs font-semibold text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+          >
+            <ChevronLeft size={16} /> Back to Dashboard
+          </button>
+          <button
+            onClick={() => setViewStep('summary')}
+            className="btn-outline px-4 py-2 text-xs font-semibold"
+          >
+            Finish & View Summary
+          </button>
         </div>
 
-        {/* Call Sidebar (Reports/Chat) */}
-        {chatOpen && (
-          <div className="w-full md:w-96 bg-white dark:bg-slate-900 flex flex-col border-l border-slate-100 dark:border-slate-800 animate-slideLeft">
-            <div className="p-6 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-              <h3 className="font-black text-slate-900 dark:text-white uppercase tracking-widest text-sm">Consultation Hub</h3>
-              <button onClick={() => setChatOpen(false)} className="text-slate-400 hover:text-slate-600"><X size={20} /></button>
-            </div>
-            
-            <div className="flex-1 overflow-y-auto p-6 space-y-6">
-              <div className="space-y-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
-                    Live Shared Documents ({uploadedDocs.length})
-                  </span>
-                  <label className="text-[10px] font-black text-[#1E88E5] hover:underline cursor-pointer flex items-center gap-1 uppercase tracking-widest">
-                    <Plus size={12} /> Add File
-                    <input 
-                      type="file" 
-                      className="hidden" 
-                      multiple 
-                      accept="image/*,.pdf" 
-                      onChange={handleDocumentUpload} 
-                    />
-                  </label>
-                </div>
-
-                <div className="space-y-2.5">
-                  {uploadedDocs.map(doc => (
-                    <div 
-                      key={doc.id} 
-                      onClick={() => setPreviewDoc(doc)}
-                      className="p-3.5 bg-blue-50/70 dark:bg-blue-900/20 rounded-2xl border border-blue-100 dark:border-blue-800 flex items-center gap-3 cursor-pointer hover:bg-blue-100/70 dark:hover:bg-blue-900/40 transition-all group"
-                      title="Click to view full document"
-                    >
-                      <div className="p-2 bg-white dark:bg-slate-800 rounded-xl text-[#1E88E5] group-hover:scale-105 transition-transform flex-shrink-0">
-                        <FileText size={18} />
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <p className="text-sm font-black text-slate-900 dark:text-white truncate">{doc.name}</p>
-                        <p className="text-[10px] text-blue-600 dark:text-blue-400 font-bold">{doc.size} • Tap to Inspect</p>
-                      </div>
-                      <Eye size={16} className="text-slate-400 group-hover:text-[#1E88E5] flex-shrink-0 transition-colors" />
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-4 pt-6 border-t border-slate-100 dark:border-slate-800">
-                <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Doctor's Live Notes</span>
-                <div className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-2xl border border-slate-100 dark:border-slate-800">
-                  <p className="text-sm font-medium text-slate-600 dark:text-slate-400 leading-relaxed italic">
-                    "Patient reporting persistent mild chest pain during morning walks. Blood pressure monitoring required..."
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="p-6 bg-slate-50 dark:bg-slate-800/50">
-               <div className="flex items-center gap-2 bg-white dark:bg-slate-900 p-2 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-inner">
-                  <input 
-                    type="text" 
-                    placeholder="Type message..." 
-                    className="flex-1 bg-transparent border-none outline-none px-2 text-sm font-medium dark:text-white"
-                  />
-                  <button className="p-2 bg-[#1E88E5] text-white rounded-xl shadow-lg">
-                    <Send size={18} />
-                  </button>
-               </div>
-            </div>
+        {loadingAppointments ? (
+          <div className="p-8 rounded-2xl border border-[var(--color-line)] bg-[var(--color-surface)] text-center text-xs text-[var(--color-muted)]">
+            Loading confirmed consultation appointments...
           </div>
-        )}
-
-        {/* Live Call Document Preview Modal */}
-        {previewDoc && (
-          <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-[120] flex items-center justify-center p-4 sm:p-6 animate-fadeIn text-left">
-            <div className="bg-[var(--color-surface)] border border-[var(--color-line)] w-full max-w-4xl h-[85vh] rounded-[2rem] overflow-hidden flex flex-col shadow-2xl">
-              <div className="p-5 border-b border-[var(--color-line)] flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-[var(--color-mist)] text-[var(--color-primary)] flex items-center justify-center flex-shrink-0">
-                    <FileText size={20} />
-                  </div>
-                  <div className="min-w-0">
-                    <h3 className="text-base font-semibold text-[var(--color-ink)] truncate">{previewDoc.name}</h3>
-                    <p className="text-xs text-[var(--color-muted)]">{previewDoc.size} • Consultation Document</p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <a
-                    href={previewDoc.url}
-                    download={previewDoc.name}
-                    className="btn-outline px-3 py-1.5 text-xs font-semibold flex items-center gap-1.5 rounded-xl"
-                  >
-                    <Download size={14} /> Download
-                  </a>
-                  <button 
-                    onClick={() => setPreviewDoc(null)}
-                    className="p-2 hover:bg-[var(--color-surface-subtle)] rounded-xl text-[var(--color-muted)] hover:text-[var(--color-ink)] transition-colors"
-                  >
-                    <X size={20} />
-                  </button>
-                </div>
+        ) : activeAppointment ? (
+          <>
+            {appointments.length > 1 && (
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-[var(--color-muted)] block">
+                  Select Confirmed Appointment
+                </label>
+                <select
+                  value={selectedAppointmentId}
+                  onChange={e => setSelectedAppointmentId(e.target.value)}
+                  className="input-field text-xs"
+                >
+                  {appointments.map(apt => (
+                    <option key={apt.id} value={apt.id}>
+                      {apt.doctorName || 'Specialist'} • {apt.date || 'Scheduled'} {apt.time || ''} ({apt.type || 'Consultation'})
+                    </option>
+                  ))}
+                </select>
               </div>
-              <div className="flex-1 p-4 bg-[var(--color-surface-subtle)]/50 flex items-center justify-center overflow-hidden">
-                {previewDoc.url.includes('pdf') || previewDoc.url.startsWith('data:application/pdf') || previewDoc.url.endsWith('.pdf') ? (
-                  <iframe src={previewDoc.url} className="w-full h-full rounded-xl bg-white border border-[var(--color-line)] shadow-inner" title={previewDoc.name} />
-                ) : (
-                  <div className="w-full h-full flex items-center justify-center overflow-auto p-2">
-                    <img src={previewDoc.url} alt={previewDoc.name} className="max-w-full max-h-full object-contain rounded-xl bg-white shadow-lg border border-[var(--color-line)]" />
-                  </div>
-                )}
-              </div>
-            </div>
+            )}
+            <SecureTelecallPanel
+              appointment={activeAppointment}
+              role={role}
+            />
+          </>
+        ) : (
+          <div className="p-6 rounded-2xl border border-[var(--color-line)] bg-[var(--color-surface)] text-center space-y-3">
+            <AlertCircle size={28} className="mx-auto text-[var(--color-primary)]" />
+            <h3 className="font-display text-lg font-semibold text-[var(--color-ink)]">
+              No Confirmed Consultation Ready for Calling
+            </h3>
+            <p className="text-xs text-[var(--color-muted)] max-w-md mx-auto">
+              Number-masked PSTN calling requires a confirmed appointment. Book and confirm a Tele-consultation appointment first, then place your call from here or My Appointments.
+            </p>
+            <button onClick={onBack} className="btn-primary px-5 py-2.5 text-xs font-semibold">
+              Return to Dashboard
+            </button>
           </div>
         )}
       </div>

@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { MedicalBackground } from './MedicalBackground';
 import { MedicareWaveLoader } from './common/MedicareWaveLoader';
+import { IndianPhoneInput } from './common/IndianPhoneInput';
 
 export function SettingsPage() {
   const { user, role } = useAuth();
@@ -254,17 +255,13 @@ export function SettingsPage() {
                     </div>
                   </div>
                   <div className="space-y-2">
-                    <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-1">Direct Line</label>
-                    <div className="relative">
-                      <Phone className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-300" size={18} />
-                      <input 
-                        type="tel" 
-                        value={profile.phone}
-                        onChange={e => setProfile({...profile, phone: e.target.value})}
-                        className="input-field pl-12 py-4"
-                        placeholder="+91 XXXXX XXXXX"
-                      />
-                    </div>
+                    <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-1">Direct Line (India +91)</label>
+                    <IndianPhoneInput
+                      value={profile.phone}
+                      onChange={val => setProfile({ ...profile, phone: val })}
+                      placeholder="98765 43210"
+                      inputClassName="py-3.5"
+                    />
                   </div>
                   {role === 'doctor' && (
                     <div className="space-y-2">

@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo, useCallback } from 'react';
 import { db } from '../lib/firebase';
 import { collection, query, getDocs, orderBy } from 'firebase/firestore';
 import { Building2, ChevronRight, Search, Activity, Phone, Mail, Users, MapPin, Navigation, Compass, LayoutGrid, Map } from 'lucide-react';
@@ -82,8 +82,8 @@ export function HospitalList({ onSelectHospital, onBack }: HospitalListProps) {
       } else {
         // Enrich with coordinates from registry if available
         const enriched = hospitalsData.map(h => {
-          const match = HEALTHCARE_FACILITIES.find(f => 
-            f.name.toLowerCase().includes(h.name.toLowerCase()) || 
+          const match = HEALTHCARE_FACILITIES.find(f =>
+            f.name.toLowerCase().includes(h.name.toLowerCase()) ||
             h.name.toLowerCase().includes(f.name.toLowerCase()) ||
             f.city.toLowerCase() === h.city.toLowerCase()
           );
@@ -118,7 +118,7 @@ export function HospitalList({ onSelectHospital, onBack }: HospitalListProps) {
     }
   };
 
-  const getDistanceInfo = (h: Hospital) => {
+  const getDistanceInfo = useCallback((h: Hospital) => {
     if (!userLocation) return { distanceKm: null, durationMins: null };
     const hCoords = {
       latitude: h.latitude || 18.4520,
@@ -127,12 +127,12 @@ export function HospitalList({ onSelectHospital, onBack }: HospitalListProps) {
     const distanceKm = locationService.calculateDistance(userLocation.coords, hCoords);
     const durationMins = locationService.estimateTravelDurationMinutes(distanceKm, 'driving');
     return { distanceKm, durationMins };
-  };
+  }, [userLocation]);
 
   const processedHospitals = useMemo(() => {
     let list = hospitals.filter(h => {
-      const matchesSearch = h.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
-                            h.description.toLowerCase().includes(searchTerm.toLowerCase());
+      const matchesSearch = h.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        h.description.toLowerCase().includes(searchTerm.toLowerCase());
       const matchesCity = selectedCity === 'All Cities' || h.city === selectedCity;
       return matchesSearch && matchesCity;
     });
@@ -146,7 +146,7 @@ export function HospitalList({ onSelectHospital, onBack }: HospitalListProps) {
     }
 
     return list;
-  }, [hospitals, searchTerm, selectedCity, sortByDistance, userLocation]);
+  }, [hospitals, searchTerm, selectedCity, sortByDistance, userLocation, getDistanceInfo]);
 
   const cities = ['All Cities', ...new Set(hospitals.map(h => h.city))];
 
@@ -157,9 +157,9 @@ export function HospitalList({ onSelectHospital, onBack }: HospitalListProps) {
 
   if (loading) {
     return (
-      <MedicareWaveLoader 
-        variant="card" 
-        text="Connecting Hospital Network..." 
+      <MedicareWaveLoader
+        variant="card"
+        text="Connecting Hospital Network..."
         subtitle="Locating accredited medical facilities and live bed status"
         className="my-12 min-h-[340px]"
       />
@@ -186,11 +186,11 @@ export function HospitalList({ onSelectHospital, onBack }: HospitalListProps) {
           <p className="text-slate-500 dark:text-slate-400 mb-4 text-sm">
             Search, filter, and navigate to accredited hospitals and emergency trauma centers.
           </p>
-          
+
           <div className="flex flex-col sm:flex-row gap-3">
             <div className="relative flex-1">
               <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
-              <input 
+              <input
                 type="text"
                 placeholder="Search hospital name, trauma unit, city..."
                 aria-label="Search hospital name or description"
@@ -200,7 +200,7 @@ export function HospitalList({ onSelectHospital, onBack }: HospitalListProps) {
               />
             </div>
             <div className="sm:w-48">
-              <select 
+              <select
                 value={selectedCity}
                 aria-label="Filter hospitals by city"
                 onChange={(e) => setSelectedCity(e.target.value)}
@@ -235,11 +235,10 @@ export function HospitalList({ onSelectHospital, onBack }: HospitalListProps) {
           <div className="flex items-center gap-2">
             <button
               onClick={() => setSortByDistance(!sortByDistance)}
-              className={`px-3 py-1.5 text-xs rounded-lg border font-medium transition-colors ${
-                sortByDistance 
-                  ? 'bg-[var(--color-primary)] text-white border-[var(--color-primary)]' 
+              className={`px-3 py-1.5 text-xs rounded-lg border font-medium transition-colors ${sortByDistance
+                  ? 'bg-[var(--color-primary)] text-white border-[var(--color-primary)]'
                   : 'bg-[var(--color-surface)] border-[var(--color-line)] text-[var(--color-ink)]'
-              }`}
+                }`}
             >
               Sort by Nearest {sortByDistance ? '✓' : ''}
             </button>
@@ -328,7 +327,7 @@ export function HospitalList({ onSelectHospital, onBack }: HospitalListProps) {
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700"
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent"></div>
-                      
+
                       {/* Live Distance Pill on Image */}
                       {distanceKm !== null && (
                         <div className="absolute bottom-3 left-3 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md px-2.5 py-1 rounded-full text-[10px] font-bold text-[var(--color-primary)] border border-slate-200 dark:border-slate-700 shadow-sm flex items-center gap-1">

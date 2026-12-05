@@ -107,7 +107,7 @@ export class HospitalAuditLogger {
       } catch (e) {
         console.warn('Crypto suffix generation warning:', e);
       }
-      return Math.random().toString(36).substring(2, 10);
+      return Date.now().toString(16) + Math.random().toString(16).slice(2);
     })();
     const id = `audit-${Date.now()}-${secureRandomSuffix}`;
     const ipAddress = getClientNetworkSignature();

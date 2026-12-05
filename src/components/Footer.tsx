@@ -86,7 +86,7 @@ export function Footer({ setView }: FooterProps) {
             <ul className="space-y-2.5 text-xs text-[var(--color-muted)] font-ui">
               <li className="flex items-center gap-2">
                 <Mail size={13} className="text-[var(--color-primary)] flex-shrink-0" />
-                <span className="truncate">care@olmera.health</span>
+                <span className="truncate">support@olmerahealthcare.com</span>
               </li>
               <li className="flex items-center gap-2">
                 <ShieldCheck size={13} className="text-[var(--color-primary)] flex-shrink-0" />
@@ -106,15 +106,6 @@ export function Footer({ setView }: FooterProps) {
             <button type="button" onClick={() => setView('about-us')} className="hover:text-[var(--color-primary)] cursor-pointer">About Olmera</button>
             <span>•</span>
             <button type="button" onClick={() => setView('services-contact')} className="hover:text-[var(--color-primary)] cursor-pointer">Services & Contact</button>
-            <span>•</span>
-            <a
-              href="https://github.com/praneethb1909-oss/Olmera_healthcare"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hover:text-[var(--color-primary)] transition-colors"
-            >
-              GitHub Repository
-            </a>
           </div>
         </div>
       </div>
