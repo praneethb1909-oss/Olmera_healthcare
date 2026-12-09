@@ -75,6 +75,15 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    // Family member health profiles (subcollection of the patient owner).
+    // Uniqueness is guaranteed by the client-side deterministic document id;
+    // only the owning patient (or an admin) may read or mutate these records.
+    match /patients/{patientId}/family_members/{memberId} {
+      allow read: if isOwner(patientId) || isAdmin();
+      allow create, update: if isOwner(patientId);
+      allow delete: if isOwner(patientId) || isAdmin();
+    }
+
     // Appointments
     match /appointments/{appointmentId} {
       allow read: if isSignedIn() && (

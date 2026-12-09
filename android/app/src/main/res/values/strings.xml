@@ -1,7 +1,0 @@
-<?xml version='1.0' encoding='utf-8'?>
-<resources>
-    <string name="app_name">Olmera</string>
-    <string name="title_activity_main">Olmera</string>
-    <string name="package_name">com.olmera.app</string>
-    <string name="custom_url_scheme">com.olmera.app</string>
-</resources>

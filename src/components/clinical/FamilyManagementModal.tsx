@@ -3,7 +3,7 @@ import {
   Users, X, Plus, User, Heart, Shield, Calendar, Phone, 
   Trash2, Edit3, CheckCircle2 
 } from 'lucide-react';
-import { familyService, FamilyMember } from '../../services/clinical/familyService';
+import { familyService, FamilyMember, DuplicateFamilyMemberError, persistFamilyMemberToFirestore, deleteFamilyMemberFromFirestore } from '../../services/clinical/familyService';
 import { IndianPhoneInput } from '../common/IndianPhoneInput';
 import { useAuth } from '../../contexts/AuthContext';
 
@@ -17,6 +17,9 @@ export function FamilyManagementModal({ isOpen, onClose, onSelectMemberForBookin
   const { user } = useAuth();
   const [members, setMembers] = useState<FamilyMember[]>([]);
   const [showAddForm, setShowAddForm] = useState(false);
+  const [formError, setFormError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [removingId, setRemovingId] = useState<string | null>(null);
   const [formData, setFormData] = useState({
     fullName: '',
     relationship: 'Child' as FamilyMember['relationship'],
@@ -36,24 +39,7 @@ export function FamilyManagementModal({ isOpen, onClose, onSelectMemberForBookin
 
   if (!isOpen) return null;
 
-  const handleAddMember = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user) return;
-
-    familyService.addFamilyMember({
-      primaryPatientId: user.uid,
-      fullName: formData.fullName,
-      relationship: formData.relationship,
-      age: Number(formData.age),
-      gender: formData.gender,
-      bloodGroup: formData.bloodGroup,
-      knownAllergies: formData.allergies ? formData.allergies.split(',').map(s => s.trim()) : [],
-      chronicConditions: formData.conditions ? formData.conditions.split(',').map(s => s.trim()) : [],
-      emergencyContactPhone: formData.emergencyContactPhone || undefined
-    });
-
-    setMembers(familyService.getFamilyMembers(user.uid));
-    setShowAddForm(false);
+  const resetForm = () => {
     setFormData({
       fullName: '',
       relationship: 'Child',
@@ -66,11 +52,61 @@ export function FamilyManagementModal({ isOpen, onClose, onSelectMemberForBookin
     });
   };
 
-  const handleRemove = (memberId: string) => {
-    if (!user) return;
-    if (confirm('Remove this family member profile?')) {
-      familyService.removeFamilyMember(memberId, user.uid);
+  const handleAddMember = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || saving) return;
+    setFormError('');
+    setSaving(true);
+
+    try {
+      const created = familyService.addFamilyMember({
+        primaryPatientId: user.uid,
+        fullName: formData.fullName,
+        relationship: formData.relationship,
+        age: Number(formData.age),
+        gender: formData.gender,
+        bloodGroup: formData.bloodGroup,
+        knownAllergies: formData.allergies ? formData.allergies.split(',').map(s => s.trim()).filter(Boolean) : [],
+        chronicConditions: formData.conditions ? formData.conditions.split(',').map(s => s.trim()).filter(Boolean) : [],
+        ...(formData.emergencyContactPhone ? { emergencyContactPhone: formData.emergencyContactPhone } : {})
+      });
+
+      try {
+        await persistFamilyMemberToFirestore(user.uid, created);
+      } catch (syncErr) {
+        console.warn('[FamilyManagementModal] Family member cloud sync deferred:', syncErr);
+      }
+
       setMembers(familyService.getFamilyMembers(user.uid));
+      setShowAddForm(false);
+      resetForm();
+    } catch (err: any) {
+      if (err instanceof DuplicateFamilyMemberError || err?.code === 'FAMILY_MEMBER_DUPLICATE') {
+        setFormError(err.message);
+      } else {
+        setFormError(err?.message || 'Unable to save family member profile. Please try again.');
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRemove = async (member: FamilyMember) => {
+    if (!user || removingId) return;
+    if (!confirm('Remove this family member profile?')) return;
+
+    setRemovingId(member.id);
+    try {
+      const removed = familyService.removeFamilyMember(member.id, user.uid);
+      if (!removed) return;
+      setMembers(familyService.getFamilyMembers(user.uid));
+      try {
+        await deleteFamilyMemberFromFirestore(user.uid, member);
+      } catch (syncErr) {
+        console.warn('[FamilyManagementModal] Family member cloud delete deferred:', syncErr);
+      }
+    } finally {
+      setRemovingId(null);
     }
   };
 
@@ -150,8 +186,9 @@ export function FamilyManagementModal({ isOpen, onClose, onSelectMemberForBookin
                         </div>
 
                         <button
-                          onClick={() => handleRemove(m.id)}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg opacity-0 group-hover:opacity-100 transition-opacity"
+                          onClick={() => handleRemove(m)}
+                          disabled={removingId === m.id}
+                          className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg opacity-0 group-hover:opacity-100 transition-opacity disabled:opacity-50"
                           title="Remove profile"
                         >
                           <Trash2 size={14} />
@@ -197,12 +234,21 @@ export function FamilyManagementModal({ isOpen, onClose, onSelectMemberForBookin
                 <h4 className="font-display font-semibold text-sm">Add New Household Member</h4>
                 <button 
                   type="button" 
-                  onClick={() => setShowAddForm(false)} 
+                  onClick={() => { setShowAddForm(false); setFormError(''); }} 
                   className="text-xs text-[var(--color-muted)] hover:text-[var(--color-ink)]"
                 >
                   Cancel
                 </button>
               </div>
+
+              {formError && (
+                <p
+                  role="alert"
+                  className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2"
+                >
+                  {formError}
+                </p>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1">
@@ -331,9 +377,10 @@ export function FamilyManagementModal({ isOpen, onClose, onSelectMemberForBookin
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-[var(--color-primary)] text-white text-xs font-semibold rounded-xl hover:opacity-90 shadow-sm"
+                  disabled={saving}
+                  className="px-5 py-2 bg-[var(--color-primary)] text-white text-xs font-semibold rounded-xl hover:opacity-90 shadow-sm disabled:opacity-60"
                 >
-                  Save Family Member Profile
+                  {saving ? 'Saving...' : 'Save Family Member Profile'}
                 </button>
               </div>
             </form>

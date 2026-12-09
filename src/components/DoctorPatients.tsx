@@ -188,79 +188,85 @@ export function DoctorPatients() {
 
       <div className="flex flex-col md:flex-row gap-4 relative z-10">
         <div className="flex-1 relative">
-          <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
+          <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-[var(--color-muted)]" size={18} />
           <input
             type="text"
             placeholder="Search by name, email, or phone number..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="input-field pl-12 py-4 shadow-sm w-full bg-white/80 backdrop-blur-sm"
+            className="input-field pl-12 py-4 shadow-sm w-full bg-[var(--color-surface)] text-[var(--color-ink)] placeholder:text-[var(--color-muted)] border border-[var(--color-line)]"
           />
         </div>
         <div className="flex gap-4">
-          <button className="p-4 bg-white dark:bg-slate-800 rounded-xl border border-slate-100 dark:border-slate-700 text-slate-400 hover:text-blue-600 transition-all shadow-sm">
+          <button
+            type="button"
+            aria-label="Filter patients"
+            className="p-4 min-h-[44px] min-w-[44px] bg-[var(--color-surface)] rounded-xl border border-[var(--color-line)] text-[var(--color-muted)] hover:text-[var(--color-primary)] hover:border-[var(--color-primary)] transition-all shadow-sm"
+          >
             <Filter size={20} />
           </button>
         </div>
       </div>
 
       {filteredPatients.length === 0 ? (
-        <div className="card p-20 text-center relative z-10 bg-white/50 backdrop-blur-md">
-          <div className="bg-slate-50 dark:bg-slate-800 w-20 h-20 rounded-[2rem] flex items-center justify-center mx-auto mb-6 text-slate-300 shadow-inner">
+        <div className="card-olmera p-20 text-center relative z-10">
+          <div className="bg-[var(--color-surface-subtle)] w-20 h-20 rounded-[2rem] flex items-center justify-center mx-auto mb-6 text-[var(--color-muted)] shadow-inner">
             <UserCircle size={40} />
           </div>
-          <h3 className="text-xl font-bold text-slate-800 dark:text-white mb-2">Registry Empty</h3>
-          <p className="text-slate-500 dark:text-slate-400">No patients currently match your search criteria.</p>
+          <h3 className="text-xl font-bold text-[var(--color-ink)] mb-2">Registry Empty</h3>
+          <p className="text-[var(--color-muted)]">No patients currently match your search criteria.</p>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 relative z-10">
           {filteredPatients.map((patient) => (
-            <div key={patient.id} className="card p-0 overflow-hidden group hover:border-blue-200 transition-all duration-300 bg-white/80 backdrop-blur-md">
-              <div className="p-6 border-b border-slate-50 dark:border-slate-800">
+            <div key={patient.id} className="card-olmera p-0 overflow-hidden group hover:border-[var(--color-primary)] transition-all duration-300">
+              <div className="p-6 border-b border-[var(--color-line)]">
                 <div className="flex items-start justify-between mb-4">
-                  <div className="w-14 h-14 bg-blue-50 dark:bg-blue-900/20 rounded-2xl flex items-center justify-center text-blue-600 dark:text-blue-400 shadow-inner">
+                  <div className="w-14 h-14 bg-[var(--color-mist)] rounded-2xl flex items-center justify-center text-[var(--color-primary)]">
                     <User size={28} />
                   </div>
                   <div className="flex flex-col items-end">
-                    <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Clinical ID</span>
-                    <span className="text-xs font-bold text-slate-900 dark:text-white">#{patient.id.slice(-6).toUpperCase()}</span>
+                    <span className="text-[10px] font-bold text-[var(--color-muted)] uppercase tracking-widest">Clinical ID</span>
+                    <span className="text-xs font-bold text-[var(--color-ink)]">#{patient.id.slice(-6).toUpperCase()}</span>
                   </div>
                 </div>
 
-                <h3 className="text-xl font-black text-slate-900 dark:text-white tracking-tight group-hover:text-blue-600 transition-colors">{patient.full_name}</h3>
+                <h3 className="text-xl font-bold text-[var(--color-ink)] tracking-tight group-hover:text-[var(--color-primary)] transition-colors">{patient.full_name}</h3>
                 <div className="flex items-center gap-2 mt-1">
-                  <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">{patient.gender || 'N/A'}</span>
-                  <span className="text-slate-200">•</span>
-                  <span className="text-xs font-bold text-slate-400">{patient.age ? `${patient.age} Yrs` : 'Age N/A'}</span>
+                  <span className="text-xs font-semibold text-[var(--color-muted)] uppercase tracking-wider">{patient.gender || 'N/A'}</span>
+                  <span className="text-[var(--color-line)]">•</span>
+                  <span className="text-xs font-semibold text-[var(--color-muted)]">{patient.age ? `${patient.age} Yrs` : 'Age N/A'}</span>
                   {patient.blood_group && (
                     <>
-                      <span className="text-slate-200">•</span>
-                      <span className="px-2 py-0.5 bg-red-50 text-red-600 text-[10px] font-black rounded-lg">{patient.blood_group}</span>
+                      <span className="text-[var(--color-line)]">•</span>
+                      <span className="px-2 py-0.5 bg-[var(--color-rose)]/15 text-[var(--color-rose)] text-[10px] font-bold rounded-lg">{patient.blood_group}</span>
                     </>
                   )}
                 </div>
               </div>
 
-              <div className="p-6 space-y-4 bg-slate-50/30 dark:bg-slate-800/30">
+              <div className="p-6 space-y-4 bg-[var(--color-surface-subtle)]">
                 <div className="grid grid-cols-1 gap-3">
-                  <div className="flex items-center gap-3 text-sm font-medium text-slate-600 dark:text-slate-400">
-                    <Mail size={16} className="text-slate-400" />
+                  <div className="flex items-center gap-3 text-sm font-medium text-[var(--color-ink)]">
+                    <Mail size={16} className="text-[var(--color-muted)] shrink-0" />
                     <span className="truncate">{maskEmail(patient.email)}</span>
                   </div>
-                  <div className="flex items-center gap-3 text-sm font-medium text-slate-600 dark:text-slate-400">
-                    <Phone size={16} className="text-slate-400" />
+                  <div className="flex items-center gap-3 text-sm font-medium text-[var(--color-ink)]">
+                    <Phone size={16} className="text-[var(--color-muted)] shrink-0" />
                     <span>{maskPhone(patient.phone)}</span>
                   </div>
-                  <div className="flex items-center gap-3 text-sm font-medium text-slate-600 dark:text-slate-400">
-                    <Calendar size={16} className="text-slate-400" />
+                  <div className="flex items-center gap-3 text-sm font-medium text-[var(--color-ink)]">
+                    <Calendar size={16} className="text-[var(--color-muted)] shrink-0" />
                     <span>Last Visit: {patient.last_visit ? new Date(patient.last_visit).toLocaleDateString() : 'New Patient'}</span>
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between pt-4 border-t border-slate-100 dark:border-slate-700">
+                <div className="flex items-center justify-between pt-4 border-t border-[var(--color-line)]">
                   <div className="flex flex-col">
-                    <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Engagements</span>
-                    <span className="text-sm font-black text-slate-900 dark:text-white">{patient.total_appointments} Consultations</span>
+                    <span className="text-[10px] font-bold text-[var(--color-muted)] uppercase tracking-widest">Engagements</span>
+                    <span className="text-sm font-bold text-[var(--color-ink)]">
+                      {patient.total_appointments} {patient.total_appointments === 1 ? 'Consultation' : 'Consultations'}
+                    </span>
                   </div>
                   <div className="flex items-center gap-1.5 flex-wrap justify-end">
                     <button

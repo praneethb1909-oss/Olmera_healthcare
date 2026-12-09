@@ -15,7 +15,7 @@ if (typeof globalThis.localStorage === 'undefined') {
 }
 
 import { consentService } from '../clinical/consentService';
-import { familyService } from '../clinical/familyService';
+import { familyService, FamilyService, DuplicateFamilyMemberError, familyMemberDocId, sanitizeForFirestore, normalizeStoredMembers, familyMemberDisplayLabel, familyMemberRemovalMessage } from '../clinical/familyService';
 import { vitalsDeviceService } from '../clinical/vitalsDeviceService';
 import { pharmacyOrderService } from '../clinical/pharmacyOrderService';
 import { doctorHierarchyService } from '../clinical/doctorHierarchyService';
@@ -82,6 +82,7 @@ async function runTestSuite() {
   // 2. Family Health Profile Tests
   console.log('\n\x1b[36m[2/8] Testing Family Health Profiles Service...\x1b[0m');
   {
+    // --- Add ---
     const dependent = familyService.addFamilyMember('patient_test_01', {
       fullName: 'Aarav Verma',
       relationship: 'child',
@@ -97,11 +98,246 @@ async function runTestSuite() {
     const family = familyService.getFamilyMembers('patient_test_01');
     assert(family.length >= 1, 'Primary account holder retrieves dependent list');
 
+    // --- Persistence integrity: a fresh service instance reads the same store ---
+    const rehydrated = new FamilyService().getFamilyMembers('patient_test_01');
+    assert(
+      rehydrated.some(m => m.id === dependent.id && m.fullName === 'Aarav Verma'),
+      'Added family member is persisted and readable from a fresh service instance'
+    );
+
+    // --- Optional undefined fields are omitted (the Firestore "undefined field" crash) ---
+    const minimal = familyService.addFamilyMember('patient_test_01', {
+      fullName: 'Minimal Member',
+      relationship: 'Sibling',
+      age: 30,
+      gender: 'Other',
+      bloodGroup: 'O+',
+      knownAllergies: [],
+      chronicConditions: []
+    });
+    assert(
+      !('dateOfBirth' in minimal) && !('emergencyContactPhone' in minimal) && !('allergies' in minimal),
+      'Undefined optional fields (dateOfBirth / phone) are omitted from the stored record'
+    );
+    const sanitized = sanitizeForFirestore<Record<string, unknown>>({
+      id: 'x',
+      dateOfBirth: undefined,
+      emergencyContactPhone: undefined,
+      nested: { a: undefined, b: 1 }
+    });
+    assert(
+      !('dateOfBirth' in sanitized) &&
+        !('emergencyContactPhone' in sanitized) &&
+        JSON.stringify(sanitized.nested) === JSON.stringify({ b: 1 }),
+      'sanitizeForFirestore recursively strips undefined so Firestore accepts the payload'
+    );
+
+    // --- Self-healing of legacy/duplicated stored data (root-cause remediation) ---
+    const rawLegacy = [
+      {
+        id: 'legacy-a', primaryPatientId: 'patient_legacy_01', fullName: '  Amma ',
+        relationship: 'Parent', age: 52, gender: 'Female', bloodGroup: 'Unknown',
+        knownAllergies: [], chronicConditions: [], dateOfBirth: undefined,
+        created_at: '2024-01-01T00:00:00.000Z'
+      },
+      {
+        id: 'legacy-b', primaryPatientId: 'patient_legacy_01', fullName: 'amma',
+        relationship: 'parent', age: 52, gender: 'Female', bloodGroup: 'Unknown',
+        knownAllergies: [], chronicConditions: [], created_at: '2024-02-01T00:00:00.000Z'
+      }
+    ];
+    const normalizedLegacy = normalizeStoredMembers(rawLegacy as any);
+    assert(normalizedLegacy.length === 1, 'normalizeStoredMembers collapses duplicate identities (case/space-insensitive)');
+    assert(normalizedLegacy[0].id === 'legacy-a', 'normalizeStoredMembers keeps the earliest record of a duplicated identity');
+    assert(!('dateOfBirth' in normalizedLegacy[0]), 'normalizeStoredMembers strips undefined optional fields');
+    assert(normalizeStoredMembers(null as any).length === 0, 'normalizeStoredMembers tolerates malformed stored data');
+
+    // Reading the store repairs duplicates already persisted by an older build.
+    const persistedRaw = JSON.parse(localStorage.getItem('olmera_family_members') || '[]');
+    persistedRaw.push(
+      {
+        id: 'legacy-c', primaryPatientId: 'patient_legacy_02', fullName: 'Amma',
+        relationship: 'Parent', age: 52, gender: 'Female', bloodGroup: 'Unknown',
+        knownAllergies: [], chronicConditions: [], created_at: '2024-01-01T00:00:00.000Z'
+      },
+      {
+        id: 'legacy-d', primaryPatientId: 'patient_legacy_02', fullName: 'Amma',
+        relationship: 'Parent', age: 52, gender: 'Female', bloodGroup: 'Unknown',
+        knownAllergies: [], chronicConditions: [], created_at: '2024-02-01T00:00:00.000Z'
+      }
+    );
+    localStorage.setItem('olmera_family_members', JSON.stringify(persistedRaw));
+    const healed = new FamilyService().getFamilyMembers('patient_legacy_02');
+    assert(healed.length === 1 && healed[0].id === 'legacy-c', 'Pre-existing duplicate records are collapsed the next time the store is read');
+    const healedOnDisk = JSON.parse(localStorage.getItem('olmera_family_members') || '[]') as any[];
+    assert(
+      healedOnDisk.filter(m => m.primaryPatientId === 'patient_legacy_02').length === 1,
+      'Self-healed store is persisted so duplicates never reappear'
+    );
+
+    // --- Duplicate prevention (pre-creation check) ---
+    let duplicateBlocked = false;
+    try {
+      familyService.addFamilyMember('patient_test_01', {
+        fullName: 'Aarav Verma',
+        relationship: 'child',
+        age: 7,
+        gender: 'male',
+        bloodGroup: 'O+',
+        knownAllergies: [],
+        chronicConditions: []
+      });
+    } catch (err) {
+      duplicateBlocked = err instanceof DuplicateFamilyMemberError;
+    }
+    assert(duplicateBlocked, 'Duplicate family member (same name + relationship) is rejected before creation');
+
+    let caseDuplicateBlocked = false;
+    try {
+      familyService.addFamilyMember('patient_test_01', {
+        fullName: '  aarav   verma ',
+        relationship: 'Child',
+        age: 7,
+        gender: 'male',
+        bloodGroup: 'O+',
+        knownAllergies: [],
+        chronicConditions: []
+      });
+    } catch (err) {
+      caseDuplicateBlocked = err instanceof DuplicateFamilyMemberError;
+    }
+    assert(caseDuplicateBlocked, 'Duplicate detection is case- and whitespace-insensitive');
+    assert(
+      familyService.getFamilyMembers('patient_test_01')
+        .filter(m => m.fullName.trim().toLowerCase() === 'aarav verma').length === 1,
+      'Rejected duplicates are never persisted (exactly one Aarav Verma remains)'
+    );
+
+    const sibling = familyService.addFamilyMember('patient_test_01', {
+      fullName: 'Aarav Verma',
+      relationship: 'Sibling',
+      age: 7,
+      gender: 'male',
+      bloodGroup: 'O+',
+      knownAllergies: [],
+      chronicConditions: []
+    });
+    assert(!!sibling.id, 'Same name with a different relationship is allowed (distinct identity)');
+
+    // --- Storage-layer unique constraint (deterministic document id) ---
+    const docIdA = familyMemberDocId('patient_test_01', 'Aarav Verma', 'child');
+    const docIdB = familyMemberDocId('patient_test_01', '  aarav verma ', 'CHILD');
+    const docIdOtherRelationship = familyMemberDocId('patient_test_01', 'Aarav Verma', 'Sibling');
+    const docIdOtherPatient = familyMemberDocId('patient_test_02', 'Aarav Verma', 'child');
+    assert(docIdA === docIdB, 'Storage doc id is deterministic for the same normalised identity (unique constraint)');
+    assert(
+      docIdA !== docIdOtherRelationship && docIdA !== docIdOtherPatient,
+      'Storage doc id differs across relationship and patient owners'
+    );
+
+    // --- Delete ---
+    const beforeDelete = familyService.getFamilyMembers('patient_test_01').length;
+    const deleted = familyService.removeFamilyMember(minimal.id, 'patient_test_01');
+    assert(deleted === true, 'Existing family member can be deleted');
+    const afterDelete = familyService.getFamilyMembers('patient_test_01');
+    assert(afterDelete.length === beforeDelete - 1, 'Delete removes exactly one record');
+    assert(!afterDelete.some(m => m.id === minimal.id), 'Deleted record is no longer accessible');
+    assert(
+      afterDelete.some(m => m.id === dependent.id) && afterDelete.some(m => m.id === sibling.id),
+      'Delete has no side effects on unrelated family members'
+    );
+    assert(
+      familyService.removeFamilyMember('fam-does-not-exist', 'patient_test_01') === false,
+      'Deleting a non-existent record is a no-op and reports failure'
+    );
+    assert(
+      !new FamilyService().getFamilyMembers('patient_test_01').some(m => m.id === minimal.id),
+      'Deleted record remains deleted for a fresh service instance (persisted)'
+    );
+
+    // --- Update remains guarded against identity collisions ---
     familyService.updateFamilyMember('patient_test_01', dependent.id, {
       chronicConditions: ['Mild Asthma']
     });
     const updated = familyService.getFamilyMembers('patient_test_01').find(m => m.id === dependent.id);
     assert(updated?.chronicConditions.includes('Mild Asthma') === true, 'Dependent health history updated successfully');
+
+    let updateCollisionBlocked = false;
+    try {
+      familyService.updateFamilyMember('patient_test_01', dependent.id, {
+        fullName: 'Aarav Verma',
+        relationship: 'Sibling'
+      });
+    } catch (err) {
+      updateCollisionBlocked = err instanceof DuplicateFamilyMemberError;
+    }
+    assert(updateCollisionBlocked, 'Renaming a record onto an existing identity is rejected');
+
+    // --- Remove specified option from the interface + user-facing alert ---
+    const alertTarget = familyService.addFamilyMember('patient_test_03', {
+      fullName: 'Meera Iyer',
+      relationship: 'Spouse',
+      age: 41,
+      gender: 'Female',
+      bloodGroup: 'A+',
+      knownAllergies: [],
+      chronicConditions: []
+    });
+    const keepTarget = familyService.addFamilyMember('patient_test_03', {
+      fullName: 'Ravi Iyer',
+      relationship: 'Child',
+      age: 9,
+      gender: 'Male',
+      bloodGroup: 'B+',
+      knownAllergies: [],
+      chronicConditions: []
+    });
+
+    assert(
+      familyMemberDisplayLabel(alertTarget) === 'Meera Iyer (Spouse, 41 yrs)',
+      'Removed option label describes the member with name, relationship and age'
+    );
+    const removalAlert = familyMemberRemovalMessage(alertTarget);
+    assert(
+      removalAlert.includes('Meera Iyer') && removalAlert.includes('Spouse') && removalAlert.includes('41'),
+      'Alert message clearly and accurately identifies the removed option'
+    );
+
+    const removeOk = familyService.removeFamilyMember(alertTarget.id, 'patient_test_03');
+    assert(removeOk === true, 'Specified family member option is removed successfully');
+    const remainingAfterRemoval = familyService.getFamilyMembers('patient_test_03');
+    assert(!remainingAfterRemoval.some(m => m.id === alertTarget.id), 'Removed option is absent from the updated data');
+    assert(remainingAfterRemoval.some(m => m.id === keepTarget.id), 'Removal leaves unrelated options untouched');
+
+    // Re-removing the same option is a no-op (no unexpected side effects)
+    assert(
+      familyService.removeFamilyMember(alertTarget.id, 'patient_test_03') === false &&
+        familyService.getFamilyMembers('patient_test_03').length === remainingAfterRemoval.length,
+      'Removing an already removed option is a no-op with no side effects'
+    );
+
+    // A duplicate identity can be registered again after the original is removed
+    const reAdded = familyService.addFamilyMember('patient_test_03', {
+      fullName: 'Meera Iyer',
+      relationship: 'Spouse',
+      age: 41,
+      gender: 'Female',
+      bloodGroup: 'A+',
+      knownAllergies: [],
+      chronicConditions: []
+    });
+    assert(
+      !!reAdded.id && reAdded.id !== alertTarget.id,
+      'Removed option can be re-added afterwards (data stays consistent)'
+    );
+
+    // Removing every option leaves a clean, empty, consistent list
+    familyService.removeFamilyMember(reAdded.id, 'patient_test_03');
+    familyService.removeFamilyMember(keepTarget.id, 'patient_test_03');
+    assert(
+      familyService.getFamilyMembers('patient_test_03').length === 0,
+      'Removing all options results in an empty, consistent list'
+    );
   }
 
   // 3. Vitals & Wearable Sync Tests

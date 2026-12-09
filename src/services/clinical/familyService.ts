@@ -1,6 +1,15 @@
 /**
  * Olmera Healthcare - Family Health Management Service
  * Supports household profiles, dependent records, and proxy appointment scheduling.
+ *
+ * Dedicated add / delete operations with strict duplicate prevention:
+ *  - `addFamilyMember()` rejects a duplicate before any record is created.
+ *  - `familyMemberDocId()` derives a deterministic storage key so the backing
+ *    store can only ever hold one record per (patient, name, relationship)
+ *    identity — the unique constraint enforced at the storage layer.
+ *  - `sanitizeForFirestore()` strips `undefined` optional fields because
+ *    Firestore rejects `undefined` field values (the source of the
+ *    "Unsupported field value: undefined (found in field dateOfBirth)" failure).
  */
 
 export interface FamilyMember {
@@ -19,13 +28,135 @@ export interface FamilyMember {
   created_at: string;
 }
 
+/** Raised when a family member record would duplicate an existing identity. */
+export class DuplicateFamilyMemberError extends Error {
+  readonly code = 'FAMILY_MEMBER_DUPLICATE';
+  readonly duplicateId?: string;
+
+  constructor(fullName: string, relationship: string, duplicateId?: string) {
+    super(
+      `"${fullName}" is already registered as a ${relationship}. ` +
+      `Duplicate family members are not allowed.`
+    );
+    this.name = 'DuplicateFamilyMemberError';
+    this.duplicateId = duplicateId;
+  }
+}
+
 const STORAGE_KEY = 'olmera_family_members';
+const FIRESTORE_SUBCOLLECTION = 'family_members';
+
+/** Normalised identity used for duplicate detection (case/space-insensitive). */
+export function normalizeFamilyIdentity(fullName: string, relationship: string): string {
+  const name = String(fullName ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+  const rel = String(relationship ?? '').trim().toLowerCase();
+  return `${name}::${rel}`;
+}
+
+/** Deterministic, collision-resistant hash (FNV-1a 64-bit, portable across browser & Node). */
+function stableHash64(input: string): string {
+  const OFFSET = 0xcbf29ce484222325n;
+  const PRIME = 0x100000001b3n;
+  const MASK = 0xffffffffffffffffn;
+  let hash = OFFSET;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= BigInt(input.charCodeAt(i));
+    hash = (hash * PRIME) & MASK;
+  }
+  return hash.toString(16).padStart(16, '0');
+}
+
+/**
+ * Deterministic storage-layer document id. Two records with the same
+ * (patient, name, relationship) identity always resolve to the same id, so the
+ * backing store can never persist duplicate entries.
+ */
+export function familyMemberDocId(
+  primaryPatientId: string,
+  fullName: string,
+  relationship: string
+): string {
+  const key = `${primaryPatientId}::${normalizeFamilyIdentity(fullName, relationship)}`;
+  return `fmem_${stableHash64(key)}`;
+}
+
+/**
+ * Recursively removes `undefined` values so a payload is Firestore-safe.
+ * Firestore rejects writes that contain `undefined` field values.
+ */
+export function sanitizeForFirestore<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .map((entry) => sanitizeForFirestore(entry))
+      .filter((entry) => entry !== undefined) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+      if (raw === undefined) continue;
+      out[key] = sanitizeForFirestore(raw);
+    }
+    return out as T;
+  }
+  return value;
+}
+
+/**
+ * Repairs a raw stored member list into a valid, Firestore-safe, duplicate-free
+ * collection. Older builds could append the same identity more than once and
+ * persist `undefined` optional fields; this normalises both cases and keeps the
+ * earliest record of each identity (so the list order is stable).
+ */
+export function normalizeStoredMembers(raw: unknown): FamilyMember[] {
+  if (!Array.isArray(raw)) return [];
+
+  const seen = new Set<string>();
+  const out: FamilyMember[] = [];
+
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const clean = sanitizeForFirestore(entry as FamilyMember);
+    const owner = String(clean.primaryPatientId ?? '');
+    const identity = normalizeFamilyIdentity(clean.fullName ?? '', clean.relationship ?? '');
+    // A blank identity (no name) is kept by id so unrelated records are never merged.
+    const key = identity === '::' ? `id:${clean.id}` : `${owner}::${identity}`;
+    if (seen.has(key)) continue; // duplicate identity — collapse onto the earliest record
+    seen.add(key);
+    out.push(clean);
+  }
+
+  return out;
+}
+
+/** Human-readable label for a family member option (used by selectors and alerts). */
+export function familyMemberDisplayLabel(
+  member: Pick<FamilyMember, 'fullName' | 'relationship' | 'age'>
+): string {
+  return `${member.fullName} (${member.relationship}, ${member.age} yrs)`;
+}
+
+/** User-facing alert shown after a family member option is removed. */
+export function familyMemberRemovalMessage(
+  member: Pick<FamilyMember, 'fullName' | 'relationship' | 'age'>
+): string {
+  return `Removed "${familyMemberDisplayLabel(member)}" from your family members.`;
+}
 
 export class FamilyService {
   private getStore(): FamilyMember[] {
     try {
       const data = localStorage.getItem(STORAGE_KEY);
-      if (data) return JSON.parse(data);
+      if (data) {
+        const parsed = JSON.parse(data);
+        const normalized = normalizeStoredMembers(parsed);
+        // Self-heal records written by earlier builds: strip `undefined` optional
+        // fields (which Firestore rejects) and collapse duplicate identities so the
+        // store always satisfies the current uniqueness contract.
+        if (JSON.stringify(normalized) !== JSON.stringify(parsed)) {
+          this.saveStore(normalized);
+        }
+        return normalized;
+      }
     } catch (e) {
       console.warn('Failed to parse family members store, using fallback', e);
     }
@@ -72,6 +203,25 @@ export class FamilyService {
     return this.getStore().filter(m => m.primaryPatientId === primaryPatientId);
   }
 
+  /**
+   * Duplicate entry check performed *before* a record is created.
+   * Returns the existing conflicting record, if any.
+   */
+  findDuplicate(
+    primaryPatientId: string,
+    fullName: string,
+    relationship: string,
+    excludeId?: string
+  ): FamilyMember | undefined {
+    const identity = normalizeFamilyIdentity(fullName, relationship);
+    return this.getStore().find(
+      m =>
+        m.primaryPatientId === primaryPatientId &&
+        m.id !== excludeId &&
+        normalizeFamilyIdentity(m.fullName, m.relationship) === identity
+    );
+  }
+
   addFamilyMember(
     primaryIdOrParams: string | Omit<FamilyMember, 'id' | 'created_at'>,
     maybeParams?: Partial<Omit<FamilyMember, 'id' | 'created_at'>>
@@ -88,6 +238,16 @@ export class FamilyService {
       finalParams = { ...primaryIdOrParams };
     }
 
+    const primaryPatientId = finalParams.primaryPatientId || 'unknown';
+    const fullName = String(finalParams.fullName || 'Family Member').trim();
+    const relationship = finalParams.relationship || 'Other';
+
+    // Pre-creation duplicate check.
+    const clash = this.findDuplicate(primaryPatientId, fullName, relationship);
+    if (clash) {
+      throw new DuplicateFamilyMemberError(fullName, relationship, clash.id);
+    }
+
     const allergies = finalParams.allergies || finalParams.knownAllergies || [];
     let age = finalParams.age;
     if (age === undefined && finalParams.dateOfBirth) {
@@ -96,21 +256,30 @@ export class FamilyService {
       age = Math.max(0, Math.floor(diff / (365.25 * 86400000)));
     }
 
+    // Build the record omitting `undefined` optional fields so any backing
+    // store (Firestore included) accepts the payload.
     const newMember: FamilyMember = {
-      primaryPatientId: finalParams.primaryPatientId || 'unknown',
-      fullName: finalParams.fullName || 'Family Member',
-      relationship: finalParams.relationship || 'Other',
-      dateOfBirth: finalParams.dateOfBirth,
+      id: `fam-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 6)}`,
+      primaryPatientId,
+      fullName,
+      relationship,
       age: age ?? 30,
       gender: finalParams.gender || 'Other',
       bloodGroup: finalParams.bloodGroup || 'O+',
       knownAllergies: allergies,
-      allergies: allergies,
       chronicConditions: finalParams.chronicConditions || [],
-      emergencyContactPhone: finalParams.emergencyContactPhone,
-      id: `fam-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 6)}`,
       created_at: new Date().toISOString()
     };
+
+    if (allergies.length > 0) {
+      newMember.allergies = allergies;
+    }
+    if (finalParams.dateOfBirth !== undefined && finalParams.dateOfBirth !== '') {
+      newMember.dateOfBirth = finalParams.dateOfBirth;
+    }
+    if (finalParams.emergencyContactPhone !== undefined && finalParams.emergencyContactPhone !== '') {
+      newMember.emergencyContactPhone = finalParams.emergencyContactPhone;
+    }
 
     members.push(newMember);
     this.saveStore(members);
@@ -136,6 +305,14 @@ export class FamilyService {
     const idx = members.findIndex(m => m.id === targetId);
     if (idx === -1) return null;
 
+    // Guard against renaming a record onto another member's identity.
+    const nextName = String(updates.fullName ?? members[idx].fullName);
+    const nextRelationship = String(updates.relationship ?? members[idx].relationship);
+    const clash = this.findDuplicate(members[idx].primaryPatientId, nextName, nextRelationship, targetId);
+    if (clash) {
+      throw new DuplicateFamilyMemberError(nextName, nextRelationship, clash.id);
+    }
+
     if (updates.allergies && !updates.knownAllergies) {
       updates.knownAllergies = updates.allergies;
     }
@@ -156,3 +333,68 @@ export class FamilyService {
 }
 
 export const familyService = new FamilyService();
+
+// ---------------------------------------------------------------------------
+// Firestore persistence (cloud mirror). Loaded lazily so the pure service above
+// stays free of Firebase and remains unit-testable without a live backend.
+// ---------------------------------------------------------------------------
+
+async function loadFirestore() {
+  const [{ db }, firestore] = await Promise.all([
+    import('../../lib/firebase'),
+    import('firebase/firestore')
+  ]);
+  return { db, firestore };
+}
+
+/**
+ * Persists a family member to `patients/{userId}/family_members/{docId}`.
+ * The document id is derived deterministically from the member identity, which
+ * enforces uniqueness at the storage layer: identical records map to the same
+ * document and can never be duplicated.
+ */
+export async function persistFamilyMemberToFirestore(
+  userId: string,
+  member: FamilyMember
+): Promise<void> {
+  const { db, firestore } = await loadFirestore();
+  const docId = familyMemberDocId(member.primaryPatientId, member.fullName, member.relationship);
+  const payload = sanitizeForFirestore({
+    ...member,
+    updated_at: new Date().toISOString()
+  });
+  await firestore.setDoc(
+    firestore.doc(db, 'patients', userId, FIRESTORE_SUBCOLLECTION, docId),
+    payload
+  );
+}
+
+/**
+ * Deletes a family member record from Firestore without touching other records.
+ *
+ * Two document shapes are removed:
+ *  1. The deterministic identity-based document written by current builds.
+ *  2. Any legacy document holding this member's local `id`. Earlier builds
+ *     persisted members with random auto-generated ids via `addDoc`, so those
+ *     records do not match the deterministic id and would otherwise be orphaned.
+ */
+export async function deleteFamilyMemberFromFirestore(
+  userId: string,
+  member: Pick<FamilyMember, 'id' | 'primaryPatientId' | 'fullName' | 'relationship'>
+): Promise<void> {
+  const { db, firestore } = await loadFirestore();
+
+  // Deterministic identity-based document (records written by current builds).
+  const docId = familyMemberDocId(member.primaryPatientId, member.fullName, member.relationship);
+  await firestore.deleteDoc(
+    firestore.doc(db, 'patients', userId, FIRESTORE_SUBCOLLECTION, docId)
+  );
+
+  // Legacy documents still carry the member's local `id` field, so locate and
+  // remove them too. This single-field query uses the automatic index.
+  const familyCollection = firestore.collection(db, 'patients', userId, FIRESTORE_SUBCOLLECTION);
+  const legacyDocs = await firestore.getDocs(
+    firestore.query(familyCollection, firestore.where('id', '==', member.id))
+  );
+  await Promise.all(legacyDocs.docs.map((legacyDoc) => firestore.deleteDoc(legacyDoc.ref)));
+}

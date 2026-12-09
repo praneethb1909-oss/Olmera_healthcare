@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { 
-  Bot, AlertTriangle, CheckCircle2, ChevronRight, ArrowLeft, 
+  Bot, AlertTriangle, CheckCircle2, ChevronRight, ArrowLeft, Loader2,
   Sparkles, Shield, User, X, FileText, Send, Phone 
 } from 'lucide-react';
 import { 
@@ -39,24 +39,26 @@ export function AIPreConsultationModal({
   const currentQ = INTAKE_QUESTIONS[currentStep];
 
   const handleNext = async () => {
+    // Guard against duplicate submissions while a compile is already in flight.
+    if (isCompiling) return;
     if (currentStep < INTAKE_QUESTIONS.length - 1) {
       setCurrentStep(prev => prev + 1);
-    } else {
-      setIsCompiling(true);
-      try {
-        // Compile brief with NVIDIA AI Synthesis
-        const submission = await compileIntakeBriefWithLLM(
-          answers,
-          user?.displayName || 'Valued Patient',
-          appointmentId,
-          doctorName,
-          specialty
-        );
-        setCompletedBrief(submission);
-        if (onComplete) onComplete(submission);
-      } finally {
-        setIsCompiling(false);
-      }
+      return;
+    }
+    setIsCompiling(true);
+    try {
+      // Compile brief with NVIDIA AI Synthesis
+      const submission = await compileIntakeBriefWithLLM(
+        answers,
+        user?.displayName || 'Valued Patient',
+        appointmentId,
+        doctorName,
+        specialty
+      );
+      setCompletedBrief(submission);
+      if (onComplete) onComplete(submission);
+    } finally {
+      setIsCompiling(false);
     }
   };
 
@@ -209,7 +211,7 @@ export function AIPreConsultationModal({
             <div className="flex justify-between gap-3 pt-2">
               <button
                 type="button"
-                disabled={currentStep === 0}
+                disabled={currentStep === 0 || isCompiling}
                 onClick={() => setCurrentStep(prev => Math.max(0, prev - 1))}
                 className="btn-outline px-4 py-2.5 text-xs rounded-xl flex items-center gap-1.5 disabled:opacity-40"
               >
@@ -219,10 +221,17 @@ export function AIPreConsultationModal({
               <button
                 type="button"
                 onClick={handleNext}
-                className="btn-primary px-6 py-2.5 text-xs rounded-xl flex items-center gap-2"
+                disabled={isCompiling}
+                className="btn-primary px-6 py-2.5 text-xs rounded-xl flex items-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                {currentStep === INTAKE_QUESTIONS.length - 1 ? 'Compile Brief' : 'Next Question'}
-                <ChevronRight size={14} />
+                {isCompiling
+                  ? 'Compiling Brief…'
+                  : currentStep === INTAKE_QUESTIONS.length - 1
+                    ? 'Compile Brief'
+                    : 'Next Question'}
+                {isCompiling
+                  ? <Loader2 size={14} className="animate-spin" />
+                  : <ChevronRight size={14} />}
               </button>
             </div>
           </div>

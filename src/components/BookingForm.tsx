@@ -2,10 +2,18 @@ import { useState, useEffect, useCallback } from 'react';
 import { db } from '../lib/firebase';
 import { doc, getDoc, onSnapshot, collection, addDoc, query, where, getDocs } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
-import { Calendar, Clock, ArrowLeft, CheckCircle, User, Video, Users, MapPin, Navigation, Plus } from 'lucide-react';
+import { Calendar, Clock, ArrowLeft, CheckCircle, User, Video, Users, MapPin, Navigation, Plus, Trash2 } from 'lucide-react';
 import { MedicareWaveLoader } from './common/MedicareWaveLoader';
 import { IndianPhoneInput } from './common/IndianPhoneInput';
-import { familyService, FamilyMember } from '../services/clinical/familyService';
+import {
+  familyService,
+  FamilyMember,
+  DuplicateFamilyMemberError,
+  persistFamilyMemberToFirestore,
+  deleteFamilyMemberFromFirestore,
+  familyMemberDisplayLabel,
+  familyMemberRemovalMessage,
+} from '../services/clinical/familyService';
 import { locationService } from '../services/location/locationService';
 import { facilitiesService } from '../services/location/facilitiesService';
 import {
@@ -97,12 +105,13 @@ export function BookingForm({ doctorId, onBack, onSuccess }: BookingFormProps) {
       });
 
       if (user?.uid) {
-        addDoc(collection(db, 'patients', user.uid, 'family_members'), {
-          ...created,
-          updated_at: new Date().toISOString(),
-        }).catch(() => {
-          // Local familyService store remains authoritative if offline
-        });
+        try {
+          await persistFamilyMemberToFirestore(user.uid, created);
+        } catch (syncErr) {
+          // Local familyService store remains authoritative when the cloud sync
+          // is unavailable (offline / rules). The record is still persisted locally.
+          console.warn('[BookingForm] Family member cloud sync deferred:', syncErr);
+        }
       }
 
       const updatedList = familyService.getFamilyMembers(effectiveUserId);
@@ -113,10 +122,54 @@ export function BookingForm({ doctorId, onBack, onSuccess }: BookingFormProps) {
       setNewFamPhone('');
       setShowAddFamilyForm(false);
     } catch (err: any) {
-      setNewFamError(err?.message || 'Unable to save family member. Please try again.');
+      if (err instanceof DuplicateFamilyMemberError || err?.code === 'FAMILY_MEMBER_DUPLICATE') {
+        setNewFamError(err.message);
+      } else {
+        setNewFamError(err?.message || 'Unable to save family member. Please try again.');
+      }
     } finally {
       setSavingFamily(false);
     }
+  };
+
+  const handleRemoveFamilyMember = async (memberId?: string) => {
+    const effectiveUserId = user?.uid || localStorage.getItem('olmera_demo_uid') || 'demo-patient-uid';
+    const id = memberId ?? selectedFamilyMemberId;
+    const member = familyMembers.find(m => m.id === id);
+    if (!member) {
+      if (familyMembers.length === 0) {
+        setNewFamError('There are no family members to remove.');
+      }
+      return;
+    }
+
+    setNewFamError('');
+    const confirmed = window.confirm(
+      `Remove ${familyMemberDisplayLabel(member)} from your family members?`
+    );
+    if (!confirmed) return;
+
+    const removed = familyService.removeFamilyMember(member.id, effectiveUserId);
+    if (!removed) {
+      setNewFamError('Unable to remove the selected family member. Please try again.');
+      return;
+    }
+
+    if (user?.uid) {
+      try {
+        await deleteFamilyMemberFromFirestore(user.uid, member);
+      } catch (syncErr) {
+        console.warn('[BookingForm] Family member cloud delete deferred:', syncErr);
+      }
+    }
+
+    const updatedList = familyService.getFamilyMembers(effectiveUserId);
+    setFamilyMembers(updatedList);
+    setSelectedFamilyMemberId(updatedList.length > 0 ? updatedList[0].id : '');
+    setShowAddFamilyForm(updatedList.length === 0);
+
+    // Corresponding alert identifying exactly which option was removed.
+    window.alert(familyMemberRemovalMessage(member));
   };
 
   useEffect(() => {
@@ -414,13 +467,23 @@ export function BookingForm({ doctorId, onBack, onSuccess }: BookingFormProps) {
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between gap-2">
                           <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 uppercase">Select Family Member</label>
-                          <button
-                            type="button"
-                            onClick={() => setShowAddFamilyForm(prev => !prev)}
-                            className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1"
-                          >
-                            <Plus size={13} /> {showAddFamilyForm ? 'Cancel' : 'Add Family Member'}
-                          </button>
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              disabled={!selectedFamilyMemberId}
+                              onClick={() => handleRemoveFamilyMember()}
+                              className="text-xs font-semibold text-rose-600 dark:text-rose-400 hover:underline flex items-center gap-1 disabled:opacity-50 disabled:no-underline disabled:cursor-not-allowed"
+                            >
+                              <Trash2 size={13} /> Remove
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setShowAddFamilyForm(prev => !prev)}
+                              className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1"
+                            >
+                              <Plus size={13} /> {showAddFamilyForm ? 'Cancel' : 'Add Family Member'}
+                            </button>
+                          </div>
                         </div>
                         <select
                           value={selectedFamilyMemberId}
@@ -429,7 +492,7 @@ export function BookingForm({ doctorId, onBack, onSuccess }: BookingFormProps) {
                         >
                           {familyMembers.map(m => (
                             <option key={m.id} value={m.id}>
-                              {m.fullName} ({m.relationship}, {m.age} yrs)
+                              {familyMemberDisplayLabel(m)}
                             </option>
                           ))}
                         </select>

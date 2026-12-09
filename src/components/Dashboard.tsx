@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { db } from '../lib/firebase';
-import { collection, query, where, getDocs, doc, getDoc, updateDoc, orderBy, addDoc, limit } from 'firebase/firestore';
+import { collection, query, where, getDocs, doc, getDoc, updateDoc, addDoc, limit } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
 import {
   Calendar, Clock, User, Trash2, Plus, MessageCircle, Activity, ChevronRight,
@@ -42,6 +42,7 @@ export function Dashboard({ onBookNew }: DashboardProps) {
   const { user } = useAuth();
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [loading, setLoading] = useState(true);
+  const [appointmentsError, setAppointmentsError] = useState<string | null>(null);
   const [patientName, setPatientName] = useState(() => {
     return user?.displayName || (user?.email ? user.email.split('@')[0] : '');
   });
@@ -199,12 +200,18 @@ export function Dashboard({ onBookNew }: DashboardProps) {
       return;
     }
 
+    setLoading(true);
+    setAppointmentsError(null);
+
     try {
+      // Query the owner's consultations using only an equality filter so the
+      // request relies on the automatic single-field index. Ordering is applied
+      // client-side (below): combining a `where` with `orderBy` on other fields
+      // requires a composite index this project does not provision, which
+      // previously made the whole queue silently fail to render.
       const q = query(
         collection(db, 'appointments'),
-        where('patient_id', '==', user.uid),
-        orderBy('appointment_date', 'asc'),
-        orderBy('appointment_time', 'asc')
+        where('patient_id', '==', user.uid)
       );
 
       const querySnapshot = await getDocs(q);
@@ -227,10 +234,10 @@ export function Dashboard({ onBookNew }: DashboardProps) {
 
         appointmentsData.push({
           id: appointmentDoc.id,
-          appointment_date: aptData.appointment_date,
-          appointment_time: aptData.appointment_time,
-          status: aptData.status,
-          notes: aptData.notes,
+          appointment_date: aptData.appointment_date || '',
+          appointment_time: aptData.appointment_time || '',
+          status: aptData.status || 'pending',
+          notes: aptData.notes ?? null,
           type: aptData.type || 'In-person',
           doctor: {
             name: doctorData.name,
@@ -239,9 +246,15 @@ export function Dashboard({ onBookNew }: DashboardProps) {
         });
       }
 
+      // Chronological order (date, then time) — mirrors the previous server-side orderBy.
+      appointmentsData.sort((a, b) =>
+        `${a.appointment_date}T${a.appointment_time}`.localeCompare(`${b.appointment_date}T${b.appointment_time}`)
+      );
+
       setAppointments(appointmentsData);
     } catch (error) {
       console.error('Error loading appointments:', error);
+      setAppointmentsError('We could not load your consultations right now. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -696,6 +709,24 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
                 subtitle="Retrieving verified consultations and specialist schedules"
                 className="my-4"
               />
+            ) : appointmentsError ? (
+              <div className="py-12 px-6 text-center bg-[var(--color-surface-subtle)] rounded-2xl border border-dashed border-[var(--color-line)]">
+                <div className="w-14 h-14 bg-[var(--color-surface)] rounded-2xl flex items-center justify-center mx-auto mb-4 border border-[var(--color-line)] text-[var(--color-rose)]">
+                  <AlertCircle size={28} />
+                </div>
+                <h3 className="text-base font-display font-semibold text-[var(--color-ink)] mb-1">
+                  Unable to load your consultations
+                </h3>
+                <p className="text-xs sm:text-sm text-[var(--color-muted)] mb-6 max-w-md mx-auto">
+                  {appointmentsError}
+                </p>
+                <button
+                  onClick={() => loadAppointments()}
+                  className="btn-primary px-4 py-2 rounded-xl text-xs font-medium transition-all inline-flex items-center gap-2"
+                >
+                  <Activity size={14} /> Retry
+                </button>
+              </div>
             ) : filteredAppointments.length === 0 ? (
               <div className="py-12 px-6 text-center bg-[var(--color-surface-subtle)] rounded-2xl border border-dashed border-[var(--color-line)]">
                 <div className="w-14 h-14 bg-[var(--color-surface)] rounded-2xl flex items-center justify-center mx-auto mb-4 border border-[var(--color-line)] text-[var(--color-muted)]">
@@ -1432,10 +1463,6 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
           doctorName={intakeAppointment?.doctor.name || 'Specialist Physician'}
           specialty={intakeAppointment?.doctor.specialization || 'Clinical Outpatient'}
           appointmentId={intakeAppointment?.id || 'apt-intake-01'}
-          onComplete={(_submission) => {
-            alert('AI Pre-Visit Intake brief successfully compiled and linked to your appointment profile!');
-            setShowIntakeModal(false);
-          }}
         />
       )}
 

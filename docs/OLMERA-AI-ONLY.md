@@ -1,4 +1,4 @@
-# OLMERA HEALTHCARE
+# OLMERAHEALTHCARE.AI
 ### AI-Powered Healthcare Management & Intelligence Platform
 
 **Product Vision:** Your Health. Your History. Your Intelligent Healthcare Companion.

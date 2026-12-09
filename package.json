@@ -22,22 +22,9 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.app.json",
-    "static": "vite build",
-    "android:sync": "npm run build && npx cap sync android",
-    "android:open": "npx cap open android",
-    "ios:sync": "npm run build && npx cap sync ios",
-    "ios:open": "npx cap open ios",
-    "mobile:sync": "npm run build && npx cap sync"
+    "static": "vite build"
   },
   "dependencies": {
-    "@capacitor/android": "^8.6.3",
-    "@capacitor/app": "^8.0.1",
-    "@capacitor/cli": "^8.6.3",
-    "@capacitor/core": "^8.6.3",
-    "@capacitor/haptics": "^8.0.1",
-    "@capacitor/ios": "^8.6.3",
-    "@capacitor/keyboard": "^8.0.1",
-    "@capacitor/status-bar": "^8.0.1",
     "dotenv": "^17.3.1",
     "firebase": "^12.19.0",
     "firebase-admin": "^13.7.0",
