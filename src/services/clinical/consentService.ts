@@ -57,7 +57,7 @@ export class ConsentService {
         patientId: 'demo-patient-uid',
         patientName: 'Demo Patient',
         targetHospitalId: 'hosp-2',
-        targetHospitalName: 'Olmera Vizag Care Center',
+        targetHospitalName: 'Olmera Institute of Medical Sciences',
         requestingDoctorId: 'doc-2',
         requestingDoctorName: 'Dr. Anita Tripathy',
         scopes: ['medical_history', 'diagnostic_reports', 'prescriptions'],

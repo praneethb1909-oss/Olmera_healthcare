@@ -49,10 +49,10 @@ export interface DoctorScheduleConfig {
 }
 
 export const DEFAULT_HOSPITAL_LOCATIONS = [
-  'GMR Varalakshmi Care Hospital, Rajam',
-  'Olmera Institute of Medical Sciences, Visakhapatnam',
-  'Olmera Care Hospital, Srikakulam',
-  'Olmera Specialty Institute, Visakhapatnam',
+  'Olmera Center for Health',
+  'Olmera Institute of Medical Sciences',
+  'Olmera Care Hospital',
+  'Olmera Specialty Institute',
 ];
 
 export function parseTimeToMinutes(hhmm: string): number {

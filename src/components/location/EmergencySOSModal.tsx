@@ -49,7 +49,7 @@ export function EmergencySOSModal({
       const loc = await locationService.getCurrentLocation({ timeoutMs: 7000 });
       setCurrentLocation(loc);
     } catch {
-      const fallback = locationService.getDefaultLocation('GPS unavailable; using Rajam Hub.');
+      const fallback = locationService.getDefaultLocation('GPS unavailable; using Primary Hub.');
       setCurrentLocation(fallback);
     } finally {
       setIsLocating(false);
@@ -238,7 +238,7 @@ export function EmergencySOSModal({
               </label>
               <input
                 type="text"
-                placeholder="e.g. Near GMRIT College Main Gate, Rajam / Floor 2, House 4-12..."
+                placeholder="e.g. Near Main Gate / Floor 2, House 4-12..."
                 value={manualAddress}
                 onChange={(e) => setManualAddress(e.target.value)}
                 className="w-full p-2.5 bg-[var(--color-surface)] border border-[var(--color-line)] rounded-xl text-xs focus:outline-none focus:border-rose-600"

@@ -28,7 +28,7 @@ export function NearbyHealthcareDiscovery({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedType, setSelectedType] = useState<HealthcareFacilityType | 'all'>(initialType);
-  const [selectedCity, setSelectedCity] = useState<'All' | 'Rajam' | 'Visakhapatnam' | 'Srikakulam'>('All');
+  const [selectedCity, setSelectedCity] = useState<'All' | 'Primary Campus' | 'Metro Campus' | 'Central Campus'>('All');
   const [maxDistanceKm, setMaxDistanceKm] = useState<number>(50);
   const [emergencyOnly, setEmergencyOnly] = useState(false);
   const [open24x7Only, setOpen24x7Only] = useState(false);
@@ -54,7 +54,7 @@ export function NearbyHealthcareDiscovery({
       setUserLocation(loc);
     } catch (err: any) {
       console.warn('GPS location retrieval error:', err);
-      const fallback = locationService.getDefaultLocation('GPS unavailable; using Rajam Regional Hub.');
+      const fallback = locationService.getDefaultLocation('GPS unavailable; using Primary Care Hub.');
       setUserLocation(fallback);
       setLocationError('GPS permission denied or unavailable. Using default regional center.');
     } finally {
@@ -62,10 +62,10 @@ export function NearbyHealthcareDiscovery({
     }
   };
 
-  const handleSelectPresetCity = (cityKey: 'rajam' | 'vizag' | 'srikakulam') => {
+  const handleSelectPresetCity = (cityKey: 'primary' | 'metro' | 'central') => {
     const loc = locationService.setPresetCity(cityKey);
     setUserLocation(loc);
-    setSelectedCity(cityKey === 'rajam' ? 'Rajam' : cityKey === 'vizag' ? 'Visakhapatnam' : 'Srikakulam');
+    setSelectedCity(cityKey === 'primary' ? 'Primary Campus' : cityKey === 'metro' ? 'Metro Campus' : 'Central Campus');
     setActiveRoute(null);
   };
 
@@ -78,7 +78,7 @@ export function NearbyHealthcareDiscovery({
 
   // Query facilities with distance sorting
   const nearbyFacilities: FacilityWithDistance[] = useMemo(() => {
-    const originCoords = userLocation?.coords || REGIONAL_CENTERS.rajam.coords;
+    const originCoords = userLocation?.coords || REGIONAL_CENTERS.primary.coords;
     return facilitiesService.getNearbyFacilities(originCoords, {
       type: selectedType,
       searchQuery,
@@ -169,34 +169,34 @@ export function NearbyHealthcareDiscovery({
         <div className="flex flex-wrap items-center gap-2 mt-4 pt-3 border-t border-[var(--color-line)] text-xs">
           <span className="text-[var(--color-muted)] font-medium">Quick Center:</span>
           <button
-            onClick={() => handleSelectPresetCity('rajam')}
+            onClick={() => handleSelectPresetCity('primary')}
             className={`px-2.5 py-1 rounded-lg border text-xs transition-colors ${
-              selectedCity === 'Rajam'
+              selectedCity === 'Primary Campus'
                 ? 'bg-[var(--color-primary)] text-white border-[var(--color-primary)]'
                 : 'bg-[var(--color-surface)] border-[var(--color-line)] text-[var(--color-ink)] hover:bg-[var(--color-surface-subtle)]'
             }`}
           >
-            Rajam Hub
+            Primary Campus
           </button>
           <button
-            onClick={() => handleSelectPresetCity('vizag')}
+            onClick={() => handleSelectPresetCity('metro')}
             className={`px-2.5 py-1 rounded-lg border text-xs transition-colors ${
-              selectedCity === 'Visakhapatnam'
+              selectedCity === 'Metro Campus'
                 ? 'bg-[var(--color-primary)] text-white border-[var(--color-primary)]'
                 : 'bg-[var(--color-surface)] border-[var(--color-line)] text-[var(--color-ink)] hover:bg-[var(--color-surface-subtle)]'
             }`}
           >
-            Visakhapatnam (Vizag)
+            Metro Campus
           </button>
           <button
-            onClick={() => handleSelectPresetCity('srikakulam')}
+            onClick={() => handleSelectPresetCity('central')}
             className={`px-2.5 py-1 rounded-lg border text-xs transition-colors ${
-              selectedCity === 'Srikakulam'
+              selectedCity === 'Central Campus'
                 ? 'bg-[var(--color-primary)] text-white border-[var(--color-primary)]'
                 : 'bg-[var(--color-surface)] border-[var(--color-line)] text-[var(--color-ink)] hover:bg-[var(--color-surface-subtle)]'
             }`}
           >
-            Srikakulam
+            Central Campus
           </button>
         </div>
       </div>

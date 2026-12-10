@@ -16,7 +16,7 @@ const services = [
   {
     icon: Video,
     title: 'Telemedicine',
-    desc: 'Connect with doctors remotely through secure video consultations. Ideal for follow-ups, second opinions, and patients in regional areas around Rajam, Vizag, and Srikakulam.',
+    desc: 'Connect with doctors remotely through secure video consultations. Ideal for follow-ups, second opinions, and convenient home care.',
     image: '/images/telemedicine-doctor-800.webp',
     alt: 'Doctor consulting patient via high-fidelity video telehealth'
   },
@@ -45,7 +45,7 @@ const services = [
     icon: Ambulance,
     title: 'Emergency Dispatch',
     desc: 'One-tap SOS to coordinate emergency paramedic dispatch, or book an urgent consultation with an on-call specialist. Average response time under 12 minutes in serviced areas.',
-    image: '/images/hospital-srikakulam-800.webp',
+    image: '/images/hospital-care-800.webp',
     alt: 'Emergency response and triage station in regional care hospital'
   },
   {
@@ -59,7 +59,7 @@ const services = [
     icon: Building2,
     title: 'Hospital & Bed Management',
     desc: 'Real-time bed availability across wards, ICU, and general rooms. Hospital administrators and doctors coordinate care workflows from a unified dashboard.',
-    image: '/images/hospital-vizag-800.webp',
+    image: '/images/hospital-coastal-800.webp',
     alt: 'Olmera Institute of Medical Sciences inpatient wards'
   },
 ];

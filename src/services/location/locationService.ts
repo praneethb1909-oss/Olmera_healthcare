@@ -237,10 +237,10 @@ export class LocationService {
   }
 
   /**
-   * Quick location preset selection (Rajam, Vizag, Srikakulam)
+   * Quick location preset selection (Primary, Metro, Central)
    */
-  setPresetCity(cityKey: 'rajam' | 'vizag' | 'srikakulam'): UserLocation {
-    const preset = REGIONAL_CENTERS[cityKey] || REGIONAL_CENTERS.rajam;
+  setPresetCity(cityKey: 'primary' | 'metro' | 'central'): UserLocation {
+    const preset = REGIONAL_CENTERS[cityKey] || REGIONAL_CENTERS.primary;
     return this.setManualLocation(preset.coords, preset.label);
   }
 
@@ -271,7 +271,7 @@ export class LocationService {
   }
 
   getDefaultLocation(reason?: string): UserLocation {
-    const center = REGIONAL_CENTERS.rajam;
+    const center = REGIONAL_CENTERS.primary;
     return {
       coords: {
         ...center.coords,
@@ -285,13 +285,13 @@ export class LocationService {
   }
 
   private guessRegionalLabel(lat: number, lng: number): string {
-    const dRajam = this.calculateDistance({ latitude: lat, longitude: lng }, REGIONAL_CENTERS.rajam.coords);
-    const dVizag = this.calculateDistance({ latitude: lat, longitude: lng }, REGIONAL_CENTERS.vizag.coords);
-    const dSklm = this.calculateDistance({ latitude: lat, longitude: lng }, REGIONAL_CENTERS.srikakulam.coords);
+    const dPrimary = this.calculateDistance({ latitude: lat, longitude: lng }, REGIONAL_CENTERS.primary.coords);
+    const dMetro = this.calculateDistance({ latitude: lat, longitude: lng }, REGIONAL_CENTERS.metro.coords);
+    const dCentral = this.calculateDistance({ latitude: lat, longitude: lng }, REGIONAL_CENTERS.central.coords);
 
-    if (dRajam <= 15) return 'Rajam Corridor, Andhra Pradesh';
-    if (dVizag <= 25) return 'Visakhapatnam Metropolitan Region, AP';
-    if (dSklm <= 20) return 'Srikakulam District Network, AP';
+    if (dPrimary <= 15) return 'Primary Care Corridor';
+    if (dMetro <= 25) return 'Metro Healthcare Region';
+    if (dCentral <= 20) return 'Central Care Network';
     return `Location (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
   }
 
@@ -445,8 +445,8 @@ export class LocationService {
         id: 'loc-home-01',
         userId,
         type: 'home',
-        label: 'Home (Rajam)',
-        address: 'Main Road, Near Old Bus Stand, Rajam, AP 532127',
+        label: 'Home',
+        address: 'Main Road, Primary Sector',
         coords: { latitude: 18.4500, longitude: 83.6550, timestamp: Date.now() },
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
@@ -456,8 +456,8 @@ export class LocationService {
         id: 'loc-work-01',
         userId,
         type: 'work',
-        label: 'Work (GMRIT Campus)',
-        address: 'GMR Institute of Technology, Rajam, AP 532127',
+        label: 'Work (Campus)',
+        address: 'Technology Campus, Central Avenue',
         coords: { latitude: 18.4650, longitude: 83.6620, timestamp: Date.now() },
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()

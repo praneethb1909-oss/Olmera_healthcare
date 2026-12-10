@@ -66,22 +66,22 @@ export interface PharmacyOrder {
 export const NETWORK_PHARMACIES = [
   {
     id: 'pharma-1',
-    name: 'Olmera Rajam Care Dispensary',
-    address: 'Ground Floor, Olmera Rajam Hospital, Main Road',
+    name: 'Olmera Center Care Dispensary',
+    address: 'Ground Floor, Olmera Center for Health, Main Wing',
     phone: '+91 94401 23456',
     hours: '24 Hours Open'
   },
   {
     id: 'pharma-2',
-    name: 'Olmera Vizag Health City Pharmacy',
-    address: 'Health City, Arilova, Visakhapatnam',
+    name: 'Olmera Institute Pharmacy',
+    address: 'Ground Floor, Olmera Institute of Medical Sciences',
     phone: '+91 94402 34567',
     hours: '24 Hours Open'
   },
   {
     id: 'pharma-3',
-    name: 'Apollo Pharmacy Srikakulam Central',
-    address: 'Near Old Bus Stand, Srikakulam',
+    name: 'Olmera Care 24/7 Pharmacy',
+    address: 'Ground Floor, Olmera Care Hospital',
     phone: '+91 89422 12345',
     hours: '08:00 AM - 11:00 PM'
   }
@@ -119,9 +119,9 @@ export class PharmacyOrderService {
         updatedAt: new Date(Date.now() - 30 * 60000).toISOString(),
         deliveryAddress: {
           street: 'Plot 42, Sunrise Colony',
-          city: 'Rajam',
-          postalCode: '532127',
-          landmark: 'Opposite GMR Care Gate'
+          city: 'Primary Zone',
+          postalCode: '500001',
+          landmark: 'Near Main Gate'
         },
         courierTracking: {
           carrierName: 'Olmera Health Fleet Delivery',

@@ -428,7 +428,7 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
                 Welcome back, <span className="capitalize text-[var(--color-mist)]">{patientName || user?.displayName || user?.email?.split('@')[0] || 'Patient'}</span>
               </h1>
               <p className="text-[var(--color-mist)] text-sm sm:text-base font-normal mt-1 max-w-2xl leading-relaxed">
-                Connect with specialists across Rajam, Vizag, and Srikakulam. Review clinical appointments, lab diagnostics, and live biometric telemetry.
+                Connect with specialists across the network. Review clinical appointments, lab diagnostics, and live biometric telemetry.
               </p>
             </div>
 
@@ -622,7 +622,7 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
               Discover Healthcare Facilities & Check In via GPS
             </h3>
             <p className="text-xs text-[var(--color-muted)] mt-0.5">
-              Interactive map routing across Rajam, Vizag & Srikakulam hubs with campus arrival geofencing.
+              Interactive map routing across network hospital hubs with campus arrival geofencing.
             </p>
           </div>
         </div>
@@ -1366,8 +1366,8 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
           appointmentId={navigatingAppointment.id}
           patientId={user?.uid || 'demo-patient-uid'}
           doctorName={navigatingAppointment.doctor?.name || 'Clinical Specialist'}
-          hospitalName="GMR Varalakshmi Care Hospital (Rajam Anchor Hub)"
-          hospitalId="hosp-rajam-01"
+          hospitalName="Olmera Center for Health"
+          hospitalId="hosp-center-01"
           appointmentDate={navigatingAppointment.appointment_date}
           appointmentTime={navigatingAppointment.appointment_time}
           onCheckInCompleted={(result) => {

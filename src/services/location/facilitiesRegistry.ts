@@ -1,7 +1,7 @@
 /**
  * Olmera Healthcare - Healthcare Facilities Registry
  * Standardized GPS coordinates, emergency capabilities, diagnostic labs,
- * and certified 24/7 pharmacies across Andhra Pradesh (Rajam, Vizag, Srikakulam).
+ * and certified 24/7 pharmacies across the Olmera Care Network.
  */
 
 import { HealthcareFacility } from './types';
@@ -9,16 +9,16 @@ import { HealthcareFacility } from './types';
 export const HEALTHCARE_FACILITIES: HealthcareFacility[] = [
   // ==================== HOSPITALS ====================
   {
-    id: 'hosp-rajam-01',
-    name: 'GMR Varalakshmi Care Hospital',
+    id: 'hosp-center-01',
+    name: 'Olmera Center for Health',
     type: 'hospital',
     category: 'anchor_hub',
-    address: 'GMR Nagar, Main Road, Rajam',
-    city: 'Rajam',
-    district: 'Vizianagaram / Srikakulam Region',
-    pincode: '532127',
+    address: 'Medical Center Campus, Main Wing',
+    city: 'Primary Campus',
+    district: 'Central District',
+    pincode: '500001',
     phone: '+91 8941 251500',
-    email: 'emergency.rajam@olmera.health',
+    email: 'emergency.center@olmera.health',
     coords: {
       latitude: 18.4520,
       longitude: 83.6580,
@@ -34,19 +34,19 @@ export const HEALTHCARE_FACILITIES: HealthcareFacility[] = [
     availableBeds: 34,
     departments: ['Emergency Medicine', 'Cardiology', 'Orthopedics', 'General Surgery', 'Pediatrics', 'Obstetrics'],
     geofenceRadiusMeters: 350,
-    imageUrl: '/images/hospital-rajam.webp'
+    imageUrl: '/images/hospital-center.webp'
   },
   {
-    id: 'hosp-vizag-oims',
+    id: 'hosp-institute-01',
     name: 'Olmera Institute of Medical Sciences (OIMS)',
     type: 'hospital',
     category: 'tertiary_care',
-    address: 'Health City, Chinagadila, Arilova',
-    city: 'Visakhapatnam',
-    district: 'Visakhapatnam',
-    pincode: '530040',
+    address: 'Health City, Medical Campus',
+    city: 'Metro Campus',
+    district: 'Metro District',
+    pincode: '500002',
     phone: '+91 891 2897000',
-    email: 'clinical.vizag@olmera.health',
+    email: 'clinical.institute@olmera.health',
     coords: {
       latitude: 17.7612,
       longitude: 83.3375,
@@ -62,19 +62,19 @@ export const HEALTHCARE_FACILITIES: HealthcareFacility[] = [
     availableBeds: 78,
     departments: ['Trauma & Emergency', 'Cardiology & CTVS', 'Neurology & Neurosurgery', 'Oncology', 'Organ Transplant', 'Neonatology'],
     geofenceRadiusMeters: 500,
-    imageUrl: '/images/hospital-vizag.webp'
+    imageUrl: '/images/hospital-coastal.webp'
   },
   {
-    id: 'hosp-srikakulam-care',
-    name: 'Olmera Care Hospital Srikakulam',
+    id: 'hosp-care-01',
+    name: 'Olmera Care Hospital',
     type: 'hospital',
     category: 'anchor_hub',
-    address: 'Day & Night Junction, GT Road, Srikakulam',
-    city: 'Srikakulam',
-    district: 'Srikakulam',
-    pincode: '532001',
+    address: 'Central Avenue, Medical Hub',
+    city: 'Central Campus',
+    district: 'Central District',
+    pincode: '500003',
     phone: '+91 8942 279100',
-    email: 'care.srikakulam@olmera.health',
+    email: 'care.hospital@olmera.health',
     coords: {
       latitude: 18.2980,
       longitude: 83.8985,
@@ -90,19 +90,19 @@ export const HEALTHCARE_FACILITIES: HealthcareFacility[] = [
     availableBeds: 42,
     departments: ['Emergency Trauma Unit', 'Internal Medicine', 'Cardiology', 'Pulmonology', 'Orthopedics'],
     geofenceRadiusMeters: 400,
-    imageUrl: '/images/hospital-srikakulam.webp'
+    imageUrl: '/images/hospital-care.webp'
   },
   {
-    id: 'hosp-vizag-specialty',
-    name: 'Olmera Specialty Institute MVP',
+    id: 'hosp-specialty-01',
+    name: 'Olmera Specialty Institute',
     type: 'hospital',
     category: 'specialty_center',
-    address: 'Sector 6, MVP Colony, Visakhapatnam',
-    city: 'Visakhapatnam',
-    district: 'Visakhapatnam',
-    pincode: '530017',
+    address: 'Sector 6, Medical Park',
+    city: 'Specialty Campus',
+    district: 'Metro District',
+    pincode: '500004',
     phone: '+91 891 2548200',
-    email: 'specialty.mvp@olmera.health',
+    email: 'specialty@olmera.health',
     coords: {
       latitude: 17.7340,
       longitude: 83.3150,
@@ -121,16 +121,16 @@ export const HEALTHCARE_FACILITIES: HealthcareFacility[] = [
     imageUrl: '/images/hospital-institute.webp'
   },
   {
-    id: 'hosp-vizag-apollo',
-    name: 'Apollo Hospitals Ramnagar',
+    id: 'hosp-apollo-01',
+    name: 'Apollo Hospitals',
     type: 'hospital',
     category: 'tertiary_care',
-    address: 'Waltair Main Road, Ramnagar, Visakhapatnam',
-    city: 'Visakhapatnam',
-    district: 'Visakhapatnam',
-    pincode: '530002',
+    address: 'Main Road, Medical Quarter',
+    city: 'Metro Campus',
+    district: 'Metro District',
+    pincode: '500005',
     phone: '+91 891 2727272',
-    email: 'apollo.vizag@olmera.health',
+    email: 'apollo@olmera.health',
     coords: {
       latitude: 17.7125,
       longitude: 83.3090,
@@ -148,16 +148,16 @@ export const HEALTHCARE_FACILITIES: HealthcareFacility[] = [
     geofenceRadiusMeters: 350
   },
   {
-    id: 'hosp-srikakulam-medicover',
-    name: 'Medicover Hospitals Srikakulam',
+    id: 'hosp-medicover-01',
+    name: 'Medicover Hospitals',
     type: 'hospital',
     category: 'specialty_center',
-    address: 'Near Collectorate, Palakonda Road, Srikakulam',
-    city: 'Srikakulam',
-    district: 'Srikakulam',
-    pincode: '532001',
+    address: 'Civic Avenue, Health District',
+    city: 'Central Campus',
+    district: 'Central District',
+    pincode: '500006',
     phone: '+91 8942 299999',
-    email: 'medicover.sklm@olmera.health',
+    email: 'medicover@olmera.health',
     coords: {
       latitude: 18.3015,
       longitude: 83.9020,
@@ -177,16 +177,16 @@ export const HEALTHCARE_FACILITIES: HealthcareFacility[] = [
 
   // ==================== OUTPATIENT CLINICS ====================
   {
-    id: 'clinic-rajam-outpatient',
-    name: 'Olmera Community Health Pavilion Rajam',
+    id: 'clinic-center-outpatient',
+    name: 'Olmera Community Health Pavilion',
     type: 'clinic',
     category: 'outpatient_clinic',
-    address: 'Opp. RTC Complex, Station Road, Rajam',
-    city: 'Rajam',
-    district: 'Vizianagaram',
-    pincode: '532127',
+    address: 'Station Road, Primary Wing',
+    city: 'Primary Campus',
+    district: 'Central District',
+    pincode: '500001',
     phone: '+91 8941 252110',
-    email: 'clinic.rajam@olmera.health',
+    email: 'clinic.center@olmera.health',
     coords: {
       latitude: 18.4485,
       longitude: 83.6530,
@@ -202,16 +202,16 @@ export const HEALTHCARE_FACILITIES: HealthcareFacility[] = [
     geofenceRadiusMeters: 150
   },
   {
-    id: 'clinic-vizag-gajuwaka',
-    name: 'Olmera Primary Care Clinic Gajuwaka',
+    id: 'clinic-metro-outpatient',
+    name: 'Olmera Primary Care Clinic',
     type: 'clinic',
     category: 'outpatient_clinic',
-    address: 'High School Road, Gajuwaka, Visakhapatnam',
-    city: 'Visakhapatnam',
-    district: 'Visakhapatnam',
-    pincode: '530026',
+    address: 'High School Road, Metro Wing',
+    city: 'Metro Campus',
+    district: 'Metro District',
+    pincode: '500002',
     phone: '+91 891 2510200',
-    email: 'clinic.gajuwaka@olmera.health',
+    email: 'clinic.metro@olmera.health',
     coords: {
       latitude: 17.6910,
       longitude: 83.2120,
@@ -229,16 +229,16 @@ export const HEALTHCARE_FACILITIES: HealthcareFacility[] = [
 
   // ==================== 24/7 PHARMACIES ====================
   {
-    id: 'pharmacy-rajam-sanjeevani',
+    id: 'pharmacy-center-sanjeevani',
     name: 'Sanjeevani 24/7 Pharmacy & Delivery Hub',
     type: 'pharmacy',
     category: 'retail_pharmacy',
-    address: 'Hospital Junction, Near GMRIT Road, Rajam',
-    city: 'Rajam',
-    district: 'Vizianagaram',
-    pincode: '532127',
+    address: 'Hospital Junction, Main Wing',
+    city: 'Primary Campus',
+    district: 'Central District',
+    pincode: '500001',
     phone: '+91 8941 253300',
-    email: 'pharmacy.rajam@olmera.health',
+    email: 'pharmacy.center@olmera.health',
     coords: {
       latitude: 18.4510,
       longitude: 83.6565,
@@ -259,16 +259,16 @@ export const HEALTHCARE_FACILITIES: HealthcareFacility[] = [
     geofenceRadiusMeters: 100
   },
   {
-    id: 'pharmacy-vizag-healthcity',
-    name: 'Olmera Express Pharmacy Arilova',
+    id: 'pharmacy-institute-express',
+    name: 'Olmera Express Pharmacy',
     type: 'pharmacy',
     category: 'retail_pharmacy',
-    address: 'Shop 4, OIMS Campus, Health City, Arilova, Visakhapatnam',
-    city: 'Visakhapatnam',
-    district: 'Visakhapatnam',
-    pincode: '530040',
+    address: 'Shop 4, OIMS Campus, Health City',
+    city: 'Metro Campus',
+    district: 'Metro District',
+    pincode: '500002',
     phone: '+91 891 2897555',
-    email: 'pharmacy.arilova@olmera.health',
+    email: 'pharmacy.institute@olmera.health',
     coords: {
       latitude: 17.7600,
       longitude: 83.3360,
@@ -289,16 +289,16 @@ export const HEALTHCARE_FACILITIES: HealthcareFacility[] = [
     geofenceRadiusMeters: 120
   },
   {
-    id: 'pharmacy-vizag-mvp',
-    name: 'MedPlus Express 24x7 MVP Colony',
+    id: 'pharmacy-metro-medplus',
+    name: 'MedPlus Express 24x7',
     type: 'pharmacy',
     category: 'retail_pharmacy',
-    address: 'Sector 3, Beside Rythu Bazar, MVP Colony, Visakhapatnam',
-    city: 'Visakhapatnam',
-    district: 'Visakhapatnam',
-    pincode: '530017',
+    address: 'Sector 3, Medical Park',
+    city: 'Metro Campus',
+    district: 'Metro District',
+    pincode: '500004',
     phone: '+91 891 2704321',
-    email: 'medplus.mvp@olmera.health',
+    email: 'medplus@olmera.health',
     coords: {
       latitude: 17.7350,
       longitude: 83.3160,
@@ -319,16 +319,16 @@ export const HEALTHCARE_FACILITIES: HealthcareFacility[] = [
     geofenceRadiusMeters: 100
   },
   {
-    id: 'pharmacy-srikakulam-central',
-    name: 'Care Pharmacy 24/7 Srikakulam Main',
+    id: 'pharmacy-care-central',
+    name: 'Care Pharmacy 24/7 Main',
     type: 'pharmacy',
     category: 'retail_pharmacy',
-    address: '7 Roads Junction, Main Road, Srikakulam',
-    city: 'Srikakulam',
-    district: 'Srikakulam',
-    pincode: '532001',
+    address: 'Central Junction, Main Road',
+    city: 'Central Campus',
+    district: 'Central District',
+    pincode: '500003',
     phone: '+91 8942 278500',
-    email: 'pharmacy.sklm@olmera.health',
+    email: 'pharmacy.care@olmera.health',
     coords: {
       latitude: 18.2970,
       longitude: 83.8970,
@@ -351,16 +351,16 @@ export const HEALTHCARE_FACILITIES: HealthcareFacility[] = [
 
   // ==================== DIAGNOSTIC LABS ====================
   {
-    id: 'lab-rajam-vijaya',
-    name: 'Vijaya Clinical Diagnostic Lab Rajam',
+    id: 'lab-center-vijaya',
+    name: 'Vijaya Clinical Diagnostic Lab',
     type: 'diagnostic_lab',
     category: 'diagnostic_center',
-    address: 'Near Old Bus Stand, Court Road, Rajam',
-    city: 'Rajam',
-    district: 'Vizianagaram',
-    pincode: '532127',
+    address: 'Court Road, Primary Wing',
+    city: 'Primary Campus',
+    district: 'Central District',
+    pincode: '500001',
     phone: '+91 8941 254800',
-    email: 'diagnostics.rajam@olmera.health',
+    email: 'diagnostics.center@olmera.health',
     coords: {
       latitude: 18.4495,
       longitude: 83.6545,
@@ -376,16 +376,16 @@ export const HEALTHCARE_FACILITIES: HealthcareFacility[] = [
     geofenceRadiusMeters: 150
   },
   {
-    id: 'lab-vizag-lucid',
+    id: 'lab-metro-lucid',
     name: 'Lucid Medical Diagnostics & MRI Center',
     type: 'diagnostic_lab',
     category: 'diagnostic_center',
-    address: 'D.No 10-50-84, Siripuram Towers, Siripuram, Visakhapatnam',
-    city: 'Visakhapatnam',
-    district: 'Visakhapatnam',
-    pincode: '530003',
+    address: 'Medical Towers, Health Quarter',
+    city: 'Metro Campus',
+    district: 'Metro District',
+    pincode: '500005',
     phone: '+91 891 2508800',
-    email: 'lucid.siripuram@olmera.health',
+    email: 'lucid@olmera.health',
     coords: {
       latitude: 17.7220,
       longitude: 83.3110,
@@ -401,16 +401,16 @@ export const HEALTHCARE_FACILITIES: HealthcareFacility[] = [
     geofenceRadiusMeters: 200
   },
   {
-    id: 'lab-srikakulam-suraksha',
-    name: 'Suraksha Advanced Diagnostic Center Srikakulam',
+    id: 'lab-care-suraksha',
+    name: 'Suraksha Advanced Diagnostic Center',
     type: 'diagnostic_lab',
     category: 'diagnostic_center',
-    address: 'Near RTC Complex, Palakonda Road, Srikakulam',
-    city: 'Srikakulam',
-    district: 'Srikakulam',
-    pincode: '532001',
+    address: 'Complex Avenue, Central Wing',
+    city: 'Central Campus',
+    district: 'Central District',
+    pincode: '500003',
     phone: '+91 8942 284100',
-    email: 'suraksha.sklm@olmera.health',
+    email: 'suraksha@olmera.health',
     coords: {
       latitude: 18.2990,
       longitude: 83.8990,
@@ -428,19 +428,19 @@ export const HEALTHCARE_FACILITIES: HealthcareFacility[] = [
 ];
 
 export const REGIONAL_CENTERS = {
-  rajam: {
-    name: 'Rajam',
+  primary: {
+    name: 'Primary Campus',
     coords: { latitude: 18.4503, longitude: 83.6558, accuracy: 10, timestamp: Date.now() },
-    label: 'Rajam Anchor Hub (Vizianagaram / Srikakulam Border)'
+    label: 'Primary Care Hub'
   },
-  vizag: {
-    name: 'Visakhapatnam',
+  metro: {
+    name: 'Metro Campus',
     coords: { latitude: 17.6868, longitude: 83.2185, accuracy: 10, timestamp: Date.now() },
-    label: 'Visakhapatnam Tertiary Care Center'
+    label: 'Tertiary Care Center'
   },
-  srikakulam: {
-    name: 'Srikakulam',
+  central: {
+    name: 'Central Campus',
     coords: { latitude: 18.2969, longitude: 83.8967, accuracy: 10, timestamp: Date.now() },
-    label: 'Srikakulam Regional Network'
+    label: 'Central Care Network'
   }
 };

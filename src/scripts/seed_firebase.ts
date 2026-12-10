@@ -21,89 +21,89 @@ const db = getFirestore(app);
 const dummyHospitals = [
   {
     id: 'hosp-1',
-    name: 'Olmera Rajam',
-    address: 'Main Road, Rajam',
-    city: 'Rajam',
+    name: 'Olmera Center for Health',
+    address: 'Main Wing, Medical Campus',
+    city: 'Primary Campus',
     phone: '+91 94401 23456',
-    email: 'contact@rajam.Olmera.in',
-    description: 'Premier multi-specialty hospital in Rajam.',
+    email: 'contact@center.olmera.in',
+    description: 'Premier multi-specialty hospital.',
     image_url: 'https://images.unsplash.com/photo-1587350859728-117622bb45ff?auto=format&fit=crop&q=80&w=400',
     created_at: new Date().toISOString()
   },
   {
     id: 'hosp-2',
-    name: 'Olmera Vizag',
-    address: 'Health City, Arilova',
-    city: 'Visakhapatnam',
+    name: 'Olmera Institute of Medical Sciences',
+    address: 'Health City, Medical Campus',
+    city: 'Metro Campus',
     phone: '+91 94402 34567',
-    email: 'info@vizag.Olmera.in',
-    description: 'Advanced tertiary care center in Vizag.',
+    email: 'info@institute.olmera.in',
+    description: 'Advanced tertiary care center.',
     image_url: 'https://images.unsplash.com/photo-1519494026892-80bbd2d6fd0d?auto=format&fit=crop&q=80&w=400',
     created_at: new Date().toISOString()
   },
   {
     id: 'hosp-3',
-    name: 'Medicover Hospitals - Srikakulam',
-    address: 'Srikakulam',
-    city: 'Srikakulam',
+    name: 'Medicover Hospitals',
+    address: 'Central Avenue',
+    city: 'Central Campus',
     phone: '+91 00000 00000',
-    email: 'info@medicover-srikakulam.in',
-    description: 'Medicover multi-specialty hospital serving Rajam / Srikakulam region.',
+    email: 'info@medicover-central.in',
+    description: 'Medicover multi-specialty hospital.',
     image_url: 'https://images.unsplash.com/photo-1586773860383-dab5f3bc1f4b?auto=format&fit=crop&q=80&w=400',
     created_at: new Date().toISOString()
   },
   {
     id: 'hosp-4',
     name: 'Queens NRI Hospital',
-    address: 'Srikakulam',
-    city: 'Srikakulam',
+    address: 'Central District',
+    city: 'Central Campus',
     phone: '+91 00000 00001',
     email: 'info@queensnri.in',
-    description: 'NRI hospital providing advanced healthcare services in Srikakulam.',
+    description: 'NRI hospital providing advanced healthcare services.',
     image_url: 'https://images.unsplash.com/photo-1512678080530-56978a1d78a4?auto=format&fit=crop&q=80&w=400',
     created_at: new Date().toISOString()
   },
   {
     id: 'hosp-5',
-    name: 'Apollo Hospitals Vizag',
-    address: 'Visakhapatnam',
-    city: 'Visakhapatnam',
+    name: 'Apollo Hospitals',
+    address: 'Medical Quarter',
+    city: 'Metro Campus',
     phone: '+91 00000 00002',
-    email: 'info@apollo-vizag.in',
-    description: 'Apollo multi-specialty tertiary care hospital in Visakhapatnam.',
+    email: 'info@apollo-metro.in',
+    description: 'Apollo multi-specialty tertiary care hospital.',
     image_url: 'https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?auto=format&fit=crop&q=80&w=400',
     created_at: new Date().toISOString()
   },
   {
     id: 'hosp-6',
-    name: 'Medicover Hospital Venkojipalem & MVP',
-    address: 'Venkojipalem, Vizag',
-    city: 'Vizag',
+    name: 'Medicover Specialty Hospital',
+    address: 'Health Park, Metro Campus',
+    city: 'Metro Campus',
     phone: '+91 00000 00003',
-    email: 'info@medicover-vizag.in',
-    description: 'Medicover hospital at Venkojipalem & MVP, Vizag.',
+    email: 'info@medicover-metro.in',
+    description: 'Medicover multi-specialty hospital.',
     image_url: 'https://images.unsplash.com/photo-1587351021759-3e56e9c27729?auto=format&fit=crop&q=80&w=400',
     created_at: new Date().toISOString()
   },
   {
     id: 'hosp-7',
     name: 'Medicover Woman & Child Hospital',
-    address: 'Vizag',
-    city: 'Vizag',
+    address: 'Metro Campus',
+    city: 'Metro Campus',
     phone: '+91 00000 00004',
     email: 'info@medicover-womenchild.in',
-    description: 'Women and child specialty hospital in Vizag.',
+    description: 'Women and child specialty hospital.',
     image_url: 'https://images.unsplash.com/photo-1606041008023-472dfb5e530f?auto=format&fit=crop&q=80&w=400',
     created_at: new Date().toISOString()
   },
   {
     id: 'hosp-8',
-    name: 'Apollo Clinic Dwaraka Nagar',
-    address: 'Dwaraka Nagar, Vizag',
-    city: 'Vizag',
+    name: 'Apollo Clinic',
+    address: 'Medical Park, Metro Campus',
+    city: 'Metro Campus',
     phone: '+91 00000 00005',
-    email: 'info@apollo-dwarakanagar.in',
-    description: 'Apollo clinic at Dwaraka Nagar, Vizag.',
+    email: 'info@apollo-clinic.in',
+    description: 'Apollo outpatient clinic.',
     image_url: 'https://images.unsplash.com/photo-1584466977773-e625c37cdd50?auto=format&fit=crop&q=80&w=400',
     created_at: new Date().toISOString()
   }
@@ -162,7 +162,7 @@ const dummyDoctors = [
     available_hours_end: '18:00:00',
     created_at: new Date().toISOString()
   },
-  // Medicover Hospitals - Srikakulam
+  // Medicover Hospitals
   {
     id: 'doc-3',
     name: 'Dr. Kuntilla Amulya',
@@ -247,7 +247,7 @@ const dummyDoctors = [
     available_hours_end: '15:00:00',
     created_at: new Date().toISOString()
   },
-  // Queens NRI Hospital - Srikakulam
+  // Queens NRI Hospital
   {
     id: 'doc-9',
     name: 'Dr. N Abhinay',
@@ -290,11 +290,11 @@ const dummyDoctors = [
     available_hours_end: '15:00:00',
     created_at: new Date().toISOString()
   },
-  // Apollo Hospitals Vizag
+  // Apollo Hospitals
   {
     id: 'doc-12',
     name: 'Dr. Ravi Raju Tatapudi',
-    user_id: 'apollo-vizag-1',
+    user_id: 'apollo-metro-1',
     hospital_id: 'hosp-5',
     department_id: 'dept-9',
     specialization: 'Nephrology',
@@ -308,7 +308,7 @@ const dummyDoctors = [
   {
     id: 'doc-13',
     name: 'Dr. Indhukuri Satish Raju',
-    user_id: 'apollo-vizag-2',
+    user_id: 'apollo-metro-2',
     hospital_id: 'hosp-5',
     department_id: 'dept-4',
     specialization: 'Orthopedics',
@@ -322,7 +322,7 @@ const dummyDoctors = [
   {
     id: 'doc-14',
     name: 'Dr. D.K. Baruah',
-    user_id: 'apollo-vizag-3',
+    user_id: 'apollo-metro-3',
     hospital_id: 'hosp-5',
     department_id: 'dept-1',
     specialization: 'Cardiology',
@@ -336,7 +336,7 @@ const dummyDoctors = [
   {
     id: 'doc-15',
     name: 'Dr. N.K. Panigrahi',
-    user_id: 'apollo-vizag-4',
+    user_id: 'apollo-metro-4',
     hospital_id: 'hosp-5',
     department_id: 'dept-1',
     specialization: 'Cardiology',
@@ -350,7 +350,7 @@ const dummyDoctors = [
   {
     id: 'doc-16',
     name: 'Dr. T Narayana Rao',
-    user_id: 'apollo-vizag-5',
+    user_id: 'apollo-metro-5',
     hospital_id: 'hosp-5',
     department_id: 'dept-6',
     specialization: 'General Surgeon',
@@ -364,7 +364,7 @@ const dummyDoctors = [
   {
     id: 'doc-17',
     name: 'Dr. Abdul D Khan',
-    user_id: 'apollo-vizag-6',
+    user_id: 'apollo-metro-6',
     hospital_id: 'hosp-5',
     department_id: 'dept-4',
     specialization: 'Orthopedic Surgeon',
@@ -378,7 +378,7 @@ const dummyDoctors = [
   {
     id: 'doc-18',
     name: 'Dr. Prasad G',
-    user_id: 'apollo-vizag-7',
+    user_id: 'apollo-metro-7',
     hospital_id: 'hosp-5',
     department_id: 'dept-9',
     specialization: 'Nephrologist',
@@ -392,7 +392,7 @@ const dummyDoctors = [
   {
     id: 'doc-19',
     name: 'Dr. A Suresh',
-    user_id: 'apollo-vizag-8',
+    user_id: 'apollo-metro-8',
     hospital_id: 'hosp-5',
     department_id: 'dept-10',
     specialization: 'Cardiac Surgery',
@@ -407,7 +407,7 @@ const dummyDoctors = [
   {
     id: 'doc-20',
     name: 'Dr. K Satya Rao',
-    user_id: 'medicover-vizag-1',
+    user_id: 'medicover-metro-1',
     hospital_id: 'hosp-6',
     department_id: 'dept-2',
     specialization: 'Neurology',
@@ -421,7 +421,7 @@ const dummyDoctors = [
   {
     id: 'doc-21',
     name: 'Dr. Vallam Chandra',
-    user_id: 'medicover-vizag-2',
+    user_id: 'medicover-metro-2',
     hospital_id: 'hosp-6',
     department_id: 'dept-11',
     specialization: 'Oncology',
@@ -435,7 +435,7 @@ const dummyDoctors = [
   {
     id: 'doc-22',
     name: 'Dr. V. Chenna Rao',
-    user_id: 'medicover-vizag-3',
+    user_id: 'medicover-metro-3',
     hospital_id: 'hosp-6',
     department_id: 'dept-12',
     specialization: 'Interventional Radiology',
@@ -449,7 +449,7 @@ const dummyDoctors = [
   {
     id: 'doc-23',
     name: 'Dr. Pathakamsetty Swarna',
-    user_id: 'medicover-vizag-4',
+    user_id: 'medicover-metro-4',
     hospital_id: 'hosp-6',
     department_id: 'dept-11',
     specialization: 'Onco-Surgery',
@@ -463,7 +463,7 @@ const dummyDoctors = [
   {
     id: 'doc-24',
     name: 'Dr. Devara Anil',
-    user_id: 'medicover-vizag-5',
+    user_id: 'medicover-metro-5',
     hospital_id: 'hosp-6',
     department_id: 'dept-12',
     specialization: 'Interventional Radiology',
@@ -477,7 +477,7 @@ const dummyDoctors = [
   {
     id: 'doc-25',
     name: 'Dr. Prem Kumar Allena',
-    user_id: 'medicover-vizag-6',
+    user_id: 'medicover-metro-6',
     hospital_id: 'hosp-6',
     department_id: 'dept-13',
     specialization: 'Pulmonology',

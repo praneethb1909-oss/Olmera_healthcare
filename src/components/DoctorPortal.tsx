@@ -312,7 +312,7 @@ export function DoctorPortal() {
             </div>
             <div className="hidden sm:block">
               <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest leading-none mb-1">Clinic Active</p>
-              <p className="text-sm font-bold text-slate-900 dark:text-white leading-none">Apollo Vizag</p>
+              <p className="text-sm font-bold text-slate-900 dark:text-white leading-none">Olmera Care Network</p>
             </div>
           </div>
         </div>

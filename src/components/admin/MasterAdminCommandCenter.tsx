@@ -68,7 +68,7 @@ export function MasterAdminCommandCenter() {
   // CRUD Modal States
   const [patientModal, setPatientModal] = useState<{ open: boolean; editing: MasterPatientRecord | null }>({ open: false, editing: null });
   const [patientForm, setPatientForm] = useState({
-    fullName: '', email: '', phone: '', age: 30, gender: 'Male' as MasterPatientRecord['gender'], bloodGroup: 'O+', city: 'Visakhapatnam', status: 'active' as MasterPatientRecord['status']
+    fullName: '', email: '', phone: '', age: 30, gender: 'Male' as MasterPatientRecord['gender'], bloodGroup: 'O+', city: 'Primary Campus', status: 'active' as MasterPatientRecord['status']
   });
 
   const [doctorModal, setDoctorModal] = useState<{ open: boolean; editing: MasterDoctorRecord | null }>({ open: false, editing: null });
@@ -78,7 +78,7 @@ export function MasterAdminCommandCenter() {
 
   const [hospitalModal, setHospitalModal] = useState<{ open: boolean; editing: MasterHospitalRecord | null }>({ open: false, editing: null });
   const [hospitalForm, setHospitalForm] = useState({
-    name: '', city: 'Visakhapatnam', code: '', totalBeds: 120, icuBeds: 20, contactEmail: '', status: 'operational' as MasterHospitalRecord['status']
+    name: '', city: 'Primary Campus', code: '', totalBeds: 120, icuBeds: 20, contactEmail: '', status: 'operational' as MasterHospitalRecord['status']
   });
 
   // Delete Confirmation Prompt
@@ -473,7 +473,7 @@ export function MasterAdminCommandCenter() {
                   type="text"
                   value={creditRecipient}
                   onChange={e => setCreditRecipient(e.target.value)}
-                  placeholder="e.g. Olmera Care Hospital Srikakulam"
+                  placeholder="e.g. Olmera Care Hospital"
                   className="w-full p-3 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface-subtle)] text-sm"
                   required
                 />
@@ -590,7 +590,7 @@ export function MasterAdminCommandCenter() {
               <button
                 type="button"
                 onClick={() => {
-                  setPatientForm({ fullName: '', email: '', phone: '', age: 30, gender: 'Male', bloodGroup: 'O+', city: 'Visakhapatnam', status: 'active' });
+                  setPatientForm({ fullName: '', email: '', phone: '', age: 30, gender: 'Male', bloodGroup: 'O+', city: 'Primary Campus', status: 'active' });
                   setPatientModal({ open: true, editing: null });
                 }}
                 className="btn-primary px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 min-h-[40px]"
@@ -802,7 +802,7 @@ export function MasterAdminCommandCenter() {
               <button
                 type="button"
                 onClick={() => {
-                  setHospitalForm({ name: '', city: 'Visakhapatnam', code: '', totalBeds: 120, icuBeds: 20, contactEmail: '', status: 'operational' });
+                  setHospitalForm({ name: '', city: 'Primary Campus', code: '', totalBeds: 120, icuBeds: 20, contactEmail: '', status: 'operational' });
                   setHospitalModal({ open: true, editing: null });
                 }}
                 className="btn-primary px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 min-h-[40px]"

@@ -390,7 +390,7 @@ async function runTestSuite() {
       patientName: 'Rohan Verma',
       patientPhone: '+91 9876543210',
       fulfillmentType: 'delivery',
-      deliveryAddress: 'Flat 402, Green Valley Apartments, Vizag',
+      deliveryAddress: 'Flat 402, Green Valley Apartments',
       items: [
         { medicineId: 'med_2', name: 'Amlodipine 5mg', dosage: '1 tablet od', quantity: 30, price: 80 }
       ]

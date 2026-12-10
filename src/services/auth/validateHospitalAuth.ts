@@ -112,10 +112,10 @@ async function executeHospitalAuthValidationSuite(): Promise<HospitalAuthTestSui
   // Test 3: Hospital Facility Affiliation Mismatch Blocked
   const t3Start = Date.now();
   try {
-    // Staff from Vizag (hosp-2) attempting to login under Rajam (hosp-1)
+    // Staff from hosp-2 attempting to login under hosp-1
     const res = await hospitalIdp.authenticate({
-      hospitalId: 'hosp-1', // Rajam
-      staffIdOrEmail: 'OAMI-DIR-01', // Vizag staff member
+      hospitalId: 'hosp-1',
+      staffIdOrEmail: 'OAMI-DIR-01', // hosp-2 staff member
       password: ephemeralTestPass
     });
 
@@ -126,7 +126,7 @@ async function executeHospitalAuthValidationSuite(): Promise<HospitalAuthTestSui
       passed,
       durationMs: Date.now() - t3Start,
       details: passed 
-        ? 'Cross-hospital access blocked: staff profile from Vizag cannot authenticate under Rajam facility portal.'
+        ? 'Cross-hospital access blocked: staff profile from another facility cannot authenticate under this facility portal.'
         : `Security failure: Cross-facility credential was permitted: ${JSON.stringify(res)}`
     });
   } catch (err: any) {
@@ -169,7 +169,7 @@ async function executeHospitalAuthValidationSuite(): Promise<HospitalAuthTestSui
   // Test 5: Account Lockout after Consecutive Failed Attempts
   const t5Start = Date.now();
   try {
-    // Attempt invalid passwords on Srikakulam CMO account
+    // Attempt invalid passwords on CMO account
     let finalRes: any = null;
     for (let i = 0; i < 5; i++) {
       finalRes = await hospitalIdp.authenticate({
@@ -240,7 +240,7 @@ async function executeHospitalAuthValidationSuite(): Promise<HospitalAuthTestSui
       fullName: 'Dr. K. V. Ramanayya',
       hospitalId: 'hosp-1',
       hospitalName: 'Olmera Center for Health',
-      email: 'admin.rajam@olmera.health',
+      email: 'admin.center@olmera.health',
       department: 'Hospital Administration',
       role: 'hospital_administrator' as const,
       status: 'active' as const,
@@ -282,7 +282,7 @@ async function executeHospitalAuthValidationSuite(): Promise<HospitalAuthTestSui
       hospitalId: 'hosp-1',
       hospitalName: 'Olmera Center for Health',
       staffId: 'OCH-ADM-01',
-      email: 'admin.rajam@olmera.health',
+      email: 'admin.center@olmera.health',
       role: 'hospital_administrator',
       details: 'Automated verification transaction test.'
     });

@@ -52,17 +52,17 @@ async function runTestSuite() {
   // 1. Distance Calculation Tests (Haversine Formula)
   console.log('\x1b[36m[1/11] Testing Haversine Distance Calculations...\x1b[0m');
   {
-    // Distance between Rajam (18.4503, 83.6558) and Visakhapatnam (17.6868, 83.2185) is ~96-98 km
-    const distRajamVizag = locationService.calculateDistance(
-      REGIONAL_CENTERS.rajam.coords,
-      REGIONAL_CENTERS.vizag.coords
+    // Distance between Primary Campus (18.4503, 83.6558) and Metro Campus (17.6868, 83.2185) is ~96-98 km
+    const distPrimaryMetro = locationService.calculateDistance(
+      REGIONAL_CENTERS.primary.coords,
+      REGIONAL_CENTERS.metro.coords
     );
-    assert(distRajamVizag >= 94 && distRajamVizag <= 100, `Calculated distance between Rajam & Vizag is ${distRajamVizag} km (expected ~96 km)`);
+    assert(distPrimaryMetro >= 94 && distPrimaryMetro <= 100, `Calculated distance between Primary & Metro hubs is ${distPrimaryMetro} km (expected ~96 km)`);
 
     // Distance between two points at the same location must be 0
     const zeroDist = locationService.calculateDistance(
-      REGIONAL_CENTERS.rajam.coords,
-      REGIONAL_CENTERS.rajam.coords
+      REGIONAL_CENTERS.primary.coords,
+      REGIONAL_CENTERS.primary.coords
     );
     assert(zeroDist === 0, 'Distance between identical points is exactly 0 km');
 
@@ -90,15 +90,15 @@ async function runTestSuite() {
   // 3. Manual Location Selection and Preset Centers
   console.log('\n\x1b[36m[3/11] Testing Manual Location Selection & Regional Presets...\x1b[0m');
   {
-    const manualLoc = locationService.setManualLocation({ latitude: 18.4510, longitude: 83.6560 }, 'Custom Rajam Landmark');
+    const manualLoc = locationService.setManualLocation({ latitude: 18.4510, longitude: 83.6560 }, 'Custom Landmark');
     assert(manualLoc.source === 'manual', 'Location source correctly marked as manual');
     assert(manualLoc.accuracyDescription === 'manual', 'Accuracy description marked as manual');
     assert(manualLoc.coords.latitude === 18.4510, 'Latitude correctly preserved');
 
     // Preset selection
-    const vizagPreset = locationService.setPresetCity('vizag');
-    assert(vizagPreset.coords.latitude === REGIONAL_CENTERS.vizag.coords.latitude, 'Preset switches to Vizag coordinates');
-    assert(vizagPreset.addressLabel?.includes('Visakhapatnam'), 'Address label reflects Visakhapatnam center');
+    const metroPreset = locationService.setPresetCity('metro');
+    assert(metroPreset.coords.latitude === REGIONAL_CENTERS.metro.coords.latitude, 'Preset switches to Metro Campus coordinates');
+    assert(metroPreset.addressLabel?.includes('Tertiary Care Center'), 'Address label reflects Tertiary Care Center');
   }
 
   // 4. Saved Locations Management
@@ -112,7 +112,7 @@ async function runTestSuite() {
       userId: testUserId,
       type: 'preferred_hospital',
       label: 'My Local Care Center',
-      address: 'Main Road, Rajam Hub',
+      address: 'Main Road, Primary Hub',
       coords: { latitude: 18.4520, longitude: 83.6580, timestamp: Date.now() },
       isDefault: false
     });
@@ -130,28 +130,28 @@ async function runTestSuite() {
   // 5. Healthcare Facility Discovery & Spatial Sorting
   console.log('\n\x1b[36m[5/11] Testing Nearby Healthcare Facility Discovery & Proximity Sorting...\x1b[0m');
   {
-    const rajamOrigin = REGIONAL_CENTERS.rajam.coords;
-    const allNearby = facilitiesService.getNearbyFacilities(rajamOrigin);
+    const primaryOrigin = REGIONAL_CENTERS.primary.coords;
+    const allNearby = facilitiesService.getNearbyFacilities(primaryOrigin);
     assert(allNearby.length === HEALTHCARE_FACILITIES.length, 'All registered facilities retrieved');
 
     // Check sorted ascending by distance
     for (let i = 0; i < allNearby.length - 1; i++) {
-      assert(allNearby[i].distanceKm <= allNearby[i + 1].distanceKm, `Facility [${i}] ${allNearby[i].name} (${allNearby[i].distanceKm} km) <= [${i+1}] ${allNearby[i+1].name} (${allNearby[i+1].distanceKm} km)`);
+      assert(allNearby[i].distanceKm <= allNearby[i + 1].distanceKm, `Facility [${i}] ${allNearby[i].name} (${allNearby[i].distanceKm} km) <= [${i + 1}] ${allNearby[i + 1].name} (${allNearby[i + 1].distanceKm} km)`);
     }
 
     // Filter by type: Hospitals only
-    const hospitalsOnly = facilitiesService.getNearbyFacilities(rajamOrigin, { type: 'hospital' });
+    const hospitalsOnly = facilitiesService.getNearbyFacilities(primaryOrigin, { type: 'hospital' });
     assert(hospitalsOnly.every(f => f.type === 'hospital'), 'Filtered list contains only hospitals');
 
-    // Closest hospital from Rajam origin must be GMR Varalakshmi Care Hospital
+    // Closest hospital from primary origin must be Olmera Center for Health
     const closestHospital = hospitalsOnly[0];
-    assert(closestHospital.id === 'hosp-rajam-01', `Closest hospital is '${closestHospital.name}' at ${closestHospital.distanceKm} km`);
+    assert(closestHospital.id === 'hosp-center-01', `Closest hospital is '${closestHospital.name}' at ${closestHospital.distanceKm} km`);
   }
 
   // 6. Emergency Hospital Resolution
   console.log('\n\x1b[36m[6/11] Testing Emergency Hospital Triage Resolution...\x1b[0m');
   {
-    const closestEmergency = facilitiesService.getClosestEmergencyHospital(REGIONAL_CENTERS.rajam.coords);
+    const closestEmergency = facilitiesService.getClosestEmergencyHospital(REGIONAL_CENTERS.primary.coords);
     assert(closestEmergency !== null, 'Closest emergency hospital resolved');
     assert(closestEmergency?.emergencyDepartment === true, 'Resolved hospital has active emergency trauma department');
     assert(closestEmergency?.isOpen24x7 === true, 'Resolved hospital is open 24/7');
@@ -160,7 +160,7 @@ async function runTestSuite() {
   // 7. Emergency Live Location Sharing Session Lifecycle
   console.log('\n\x1b[36m[7/11] Testing Emergency Live Location Sharing & Consent Protocol...\x1b[0m');
   {
-    const patientLoc = locationService.setManualLocation(REGIONAL_CENTERS.rajam.coords, 'Rajam Emergency Site');
+    const patientLoc = locationService.setManualLocation(REGIONAL_CENTERS.primary.coords, 'Emergency Site');
     const session = emergencyLocationService.startEmergencySession({
       patientId: 'patient_emergency_01',
       patientName: 'Priya Sharma',
@@ -172,7 +172,7 @@ async function runTestSuite() {
 
     assert(session.status === 'active', 'Emergency session is in active state');
     assert(session.explicitConsentGranted === true, 'Explicit consent flag granted');
-    assert(session.assignedHospitalName?.includes('Hospital'), 'Hospital assigned for trauma routing');
+    assert(Boolean(session.assignedHospitalName && session.assignedHospitalId === 'hosp-center-01'), 'Hospital assigned for trauma routing');
     assert(session.locationBreadcrumbs.length === 1, 'Initial GPS breadcrumb recorded');
 
     // Update location telemetry (movement)
@@ -223,7 +223,7 @@ async function runTestSuite() {
     const outsideResult = appointmentNavigationService.performArrivalCheckIn({
       appointmentId: 'apt_test_01',
       patientId: 'patient_test_01',
-      hospitalIdOrName: 'hosp-rajam-01',
+      hospitalIdOrName: 'hosp-center-01',
       patientCoords: distantCoords
     });
     assert(outsideResult.isInsideGeofence === false, 'Patient 5km away correctly rejected as outside geofence');
@@ -234,7 +234,7 @@ async function runTestSuite() {
     const insideResult = appointmentNavigationService.performArrivalCheckIn({
       appointmentId: 'apt_test_02',
       patientId: 'patient_test_01',
-      hospitalIdOrName: 'hosp-rajam-01',
+      hospitalIdOrName: 'hosp-center-01',
       patientCoords: onCampusCoords
     });
     assert(insideResult.isInsideGeofence === true, 'Patient on campus recognized within geofence boundary');
@@ -244,7 +244,7 @@ async function runTestSuite() {
     const manualResult = appointmentNavigationService.performArrivalCheckIn({
       appointmentId: 'apt_test_03',
       patientId: 'patient_test_01',
-      hospitalIdOrName: 'hosp-rajam-01',
+      hospitalIdOrName: 'hosp-center-01',
       patientCoords: distantCoords,
       forceManualOverride: true
     });

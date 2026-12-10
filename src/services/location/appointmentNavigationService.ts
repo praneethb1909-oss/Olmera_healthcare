@@ -30,7 +30,7 @@ export class AppointmentNavigationService {
     }
 
     if (!facility) {
-      // Default to Rajam anchor hospital if facility not recognized
+      // Default to primary anchor hospital if facility not recognized
       facility = HEALTHCARE_FACILITIES[0];
     }
 

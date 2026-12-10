@@ -342,7 +342,7 @@ export function HospitalAdminLogin({ onSuccess, onBackToPublic }: HospitalAdminL
                         type="text"
                         value={staffIdentifier}
                         onChange={(e) => setStaffIdentifier(e.target.value)}
-                        placeholder="admin.rajam@olmera.health or OCH-ADM-01"
+                        placeholder="admin.center@olmera.health or OCH-ADM-01"
                         className="input-field pl-10"
                         required
                         autoComplete="username"

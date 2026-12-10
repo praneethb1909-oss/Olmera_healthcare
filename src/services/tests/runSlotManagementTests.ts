@@ -26,7 +26,7 @@ function runSlotTests(): void {
       startTime: '10:00',
       endTime: '11:00',
       durationMinutes: 15,
-      locationName: 'GMR Varalakshmi Care Hospital, Rajam',
+      locationName: 'Olmera Center for Health',
     },
     // Gap 11:00 - 11:30 (unavailable)
     {
@@ -35,7 +35,7 @@ function runSlotTests(): void {
       startTime: '11:30',
       endTime: '12:30',
       durationMinutes: 30,
-      locationName: 'Olmera Institute of Medical Sciences, Visakhapatnam',
+      locationName: 'Olmera Institute of Medical Sciences',
     },
     {
       id: 'w3',
@@ -66,7 +66,7 @@ function runSlotTests(): void {
       startTime: '10:30',
       endTime: '11:30',
       durationMinutes: 20,
-      locationName: 'Olmera Care Hospital, Srikakulam',
+      locationName: 'Olmera Care Hospital',
     },
   ];
   assert.equal(validateSlotWindows(overlapping).valid, false);
@@ -76,8 +76,8 @@ function runSlotTests(): void {
   // 2. Locations for In-person should list both hospitals
   const inPersonLocs = getDoctorLocationsForType(doctorConfig, 'In-person');
   assert.deepEqual(inPersonLocs, [
-    'GMR Varalakshmi Care Hospital, Rajam',
-    'Olmera Institute of Medical Sciences, Visakhapatnam',
+    'Olmera Center for Health',
+    'Olmera Institute of Medical Sciences',
   ]);
 
   // 3. In-person slots across both non-contiguous windows (11:00-11:30 excluded)
@@ -92,13 +92,13 @@ function runSlotTests(): void {
   assert.equal(inPersonAll[4].durationMinutes, 30);
 
   // 4. Filter by specific hospital location
-  const vizagOnly = generateBookableSlotsForDate({
+  const instituteOnly = generateBookableSlotsForDate({
     doctor: doctorConfig,
     appointmentType: 'In-person',
-    selectedLocation: 'Olmera Institute of Medical Sciences, Visakhapatnam',
+    selectedLocation: 'Olmera Institute of Medical Sciences',
   });
-  assert.equal(vizagOnly.length, 2);
-  assert.equal(vizagOnly[0].time, '11:30:00');
+  assert.equal(instituteOnly.length, 2);
+  assert.equal(instituteOnly[0].time, '11:30:00');
 
   // 5. Tele-consultation slots (separate timings & custom 25m + 10m durations)
   const teleSlots = generateBookableSlotsForDate({

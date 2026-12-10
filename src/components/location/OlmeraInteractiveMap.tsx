@@ -50,7 +50,7 @@ function pixelToLatLng(x: number, y: number, zoom: number) {
 }
 
 export function OlmeraInteractiveMap({
-  center = { latitude: 18.4503, longitude: 83.6558 }, // Default to Rajam Regional Hub
+  center = { latitude: 18.4503, longitude: 83.6558 }, // Default to Primary Care Hub
   zoom: initialZoom = 13,
   userCoords,
   facilities = [],

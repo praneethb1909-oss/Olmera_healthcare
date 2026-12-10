@@ -602,7 +602,7 @@ export function Auth({ onBack, initialRole = 'patient', onSwitchToHospitalAdmin 
               An open circle of modern clinical care.
             </h1>
             <p className="text-sm sm:text-base text-[#CFE3DD] font-ui font-normal leading-relaxed">
-              Quietly connecting patients with verified specialists, biometrics, and accredited hospital networks across Rajam, Vizag, and Srikakulam.
+              Quietly connecting patients with verified specialists, biometrics, and accredited hospital networks.
             </p>
           </div>
 

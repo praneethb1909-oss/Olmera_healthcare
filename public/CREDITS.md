@@ -13,10 +13,10 @@ Consistent Color Grading: Images are lightly graded with an authentic clinical t
 ### 1. Hospital Facilities & Infrastructure
 | Asset Name | Subject / Description | Photographer / Source | License | Source URL |
 |---|---|---|---|---|
-| `hospital-vizag.webp` | Olmera Coastal Hospital, Visakhapatnam - tertiary surgical care facility | Adhy Savala / Unsplash | Unsplash License | [https://unsplash.com/photos/zbPDXoaFG2g](https://unsplash.com/photos/zbPDXoaFG2g) |
-| `hospital-institute.webp` | Olmera Specialty Institute, Visakhapatnam - research and specialty hospital | National Cancer Institute / Unsplash | Unsplash License / Public Domain | [https://unsplash.com/photos/L8tWZT4CcVQ](https://unsplash.com/photos/L8tWZT4CcVQ) |
-| `hospital-rajam.webp` | Olmera Center for Health, Rajam - regional clinical facility exterior | Total Shape / Unsplash | Unsplash License | [https://unsplash.com/photos/1ddol8rgUH8](https://unsplash.com/photos/1ddol8rgUH8) |
-| `hospital-srikakulam.webp` | Olmera Care Hospital, Srikakulam - modern inpatient care hub | Silas Baisch / Unsplash | Unsplash License | [https://unsplash.com/photos/ceWgSMd8rvQ](https://unsplash.com/photos/ceWgSMd8rvQ) |
+| `hospital-coastal.webp` | Olmera Coastal Hospital - tertiary surgical care facility | Adhy Savala / Unsplash | Unsplash License | [https://unsplash.com/photos/zbPDXoaFG2g](https://unsplash.com/photos/zbPDXoaFG2g) |
+| `hospital-institute.webp` | Olmera Specialty Institute - research and specialty hospital | National Cancer Institute / Unsplash | Unsplash License / Public Domain | [https://unsplash.com/photos/L8tWZT4CcVQ](https://unsplash.com/photos/L8tWZT4CcVQ) |
+| `hospital-center.webp` | Olmera Center for Health - clinical facility exterior | Total Shape / Unsplash | Unsplash License | [https://unsplash.com/photos/1ddol8rgUH8](https://unsplash.com/photos/1ddol8rgUH8) |
+| `hospital-care.webp` | Olmera Care Hospital - modern inpatient care hub | Silas Baisch / Unsplash | Unsplash License | [https://unsplash.com/photos/ceWgSMd8rvQ](https://unsplash.com/photos/ceWgSMd8rvQ) |
 | `consultation-room.webp` | Modern outpatient clinical consultation room with calm natural lighting | Mufid Majnun / Unsplash | Unsplash License | [https://unsplash.com/photos/j_xwSuh9w6g](https://unsplash.com/photos/j_xwSuh9w6g) |
 | `diagnostics-mri.webp` | Advanced diagnostic MRI / CT scanning suite with clinical telemetry controls | Accuray / Unsplash | Unsplash License | [https://unsplash.com/photos/y2o3uw9762k](https://unsplash.com/photos/y2o3uw9762k) |
 | `clinical-lab.webp` | Accredited pathology and microbiological diagnostics laboratory | CDC / Unsplash | Unsplash License / US Government Work (Public Domain) | [https://unsplash.com/photos/GDvFO18rGkE](https://unsplash.com/photos/GDvFO18rGkE) |

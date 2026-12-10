@@ -222,7 +222,7 @@ export function PatientLocationPreferencesModal({
                   <label className="text-[11px] font-medium text-[var(--color-muted)] block mb-1">Location Label</label>
                   <input
                     type="text"
-                    placeholder="e.g. Home (Rajam) or Parents Residence"
+                    placeholder="e.g. Home or Parents Residence"
                     value={newLabel}
                     onChange={(e) => setNewLabel(e.target.value)}
                     required
@@ -234,7 +234,7 @@ export function PatientLocationPreferencesModal({
                   <label className="text-[11px] font-medium text-[var(--color-muted)] block mb-1">Full Postal Address / Landmark</label>
                   <input
                     type="text"
-                    placeholder="e.g. Near Old Bus Stand, Rajam, AP 532127"
+                    placeholder="e.g. Main Road, Primary Sector"
                     value={newAddress}
                     onChange={(e) => setNewAddress(e.target.value)}
                     required

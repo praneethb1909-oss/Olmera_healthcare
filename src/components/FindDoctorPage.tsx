@@ -64,7 +64,7 @@ export function FindDoctorPage({ onBack, onSelectDoctor }: FindDoctorPageProps =
       <MedicareWaveLoader 
         variant="card" 
         text="Discovering Clinical Specialists..." 
-        subtitle="Retrieving verified doctors across Rajam, Vizag, and Srikakulam"
+        subtitle="Retrieving verified doctors across our accredited network"
         className="my-12 min-h-[340px]"
       />
     );
@@ -150,7 +150,7 @@ export function FindDoctorPage({ onBack, onSelectDoctor }: FindDoctorPageProps =
                         <p className="text-xs sm:text-sm font-bold text-blue-600 dark:text-blue-400 uppercase tracking-wider mt-0.5">{doctor.specialization || 'General Specialist'}</p>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-start gap-1.5 mt-1.5 font-medium">
                           <MapPin size={12} className="text-emerald-600 shrink-0 mt-0.5" />
-                          <span className="leading-snug">Olmera Regional Network Hub • Rajam / Vizag Facility</span>
+                          <span className="leading-snug">Olmera Accredited Network Facility</span>
                         </p>
                       </div>
                       <div className="text-right shrink-0">

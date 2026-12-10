@@ -12,11 +12,11 @@ interface ConsentManagementModalProps {
 }
 
 const AVAILABLE_HOSPITALS = [
-  { id: 'hosp-1', name: 'Olmera Rajam Care Center' },
-  { id: 'hosp-2', name: 'Olmera Vizag Multi-Specialty' },
-  { id: 'hosp-3', name: 'Medicover Hospitals - Srikakulam' },
-  { id: 'hosp-4', name: 'Queens NRI Hospital Srikakulam' },
-  { id: 'hosp-5', name: 'Apollo Hospitals Vizag' }
+  { id: 'hosp-1', name: 'Olmera Center for Health' },
+  { id: 'hosp-2', name: 'Olmera Institute of Medical Sciences' },
+  { id: 'hosp-3', name: 'Medicover Hospitals' },
+  { id: 'hosp-4', name: 'Queens NRI Hospital' },
+  { id: 'hosp-5', name: 'Apollo Hospitals' }
 ];
 
 const SCOPES_CONFIG: Array<{ id: ConsentScope; label: string; desc: string }> = [

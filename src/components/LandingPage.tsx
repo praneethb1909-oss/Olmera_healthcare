@@ -47,7 +47,6 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
   };
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedCity, setSelectedCity] = useState('All');
   const [sosActive, setSosActive] = useState(false);
 
   const specialties = [
@@ -149,67 +148,24 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
     }
   ];
 
-  const networkHospitals = [
-    {
-      name: 'GMR Varalakshmi Care Hospital',
-      city: 'Rajam',
-      beds: '150 Beds',
-      icu: '24/7 Trauma & Critical Care',
-      badge: 'Anchor Regional Hub',
-      image: '/images/hospital-rajam.webp',
-      srcSet: '/images/hospital-rajam-800.webp 800w, /images/hospital-rajam.webp 1600w',
-      alt: 'GMR Varalakshmi Care Hospital medical center and outpatient pavilion in Rajam'
-    },
-    {
-      name: 'Olmera Institute of Medical Sciences',
-      city: 'Visakhapatnam',
-      beds: '350 Beds',
-      icu: 'Level 1 Trauma & Cardiac ICU',
-      badge: 'Tertiary Hub',
-      image: '/images/hospital-vizag.webp',
-      srcSet: '/images/hospital-vizag-800.webp 800w, /images/hospital-vizag.webp 1600w',
-      alt: 'Olmera Institute of Medical Sciences multispecialty facility in Visakhapatnam'
-    },
-    {
-      name: 'Olmera Care Hospital',
-      city: 'Srikakulam',
-      beds: '200 Beds',
-      icu: 'Emergency & Stroke Unit',
-      badge: 'Regional Network Hub',
-      image: '/images/hospital-srikakulam.webp',
-      srcSet: '/images/hospital-srikakulam-800.webp 800w, /images/hospital-srikakulam.webp 1600w',
-      alt: 'Olmera Care Hospital emergency care facility in Srikakulam'
-    },
-    {
-      name: 'Olmera Specialty Institute',
-      city: 'Visakhapatnam',
-      beds: '300 Beds',
-      icu: 'Accredited Excellence',
-      badge: 'Specialty Center',
-      image: '/images/hospital-institute.webp',
-      srcSet: '/images/hospital-institute-800.webp 800w, /images/hospital-institute.webp 1600w',
-      alt: 'Olmera Specialty Institute modern hospital ward in Visakhapatnam'
-    }
-  ];
-
   const featuredTestimonial = {
-    quote: "Scheduling my cardiology follow-up in Visakhapatnam used to take three phone calls and a folder of loose paper. With Olmera, my ECG, lipid panel, and verified prescription were waiting in my vault before I reached Rajam.",
+    quote: "Scheduling my cardiology follow-up used to take three phone calls and a folder of loose paper. With Olmera, my ECG, lipid panel, and verified prescription were waiting in my vault before I even arrived home.",
     author: "Venkata Satyanarayana",
-    role: "Cardiac Outpatient • Rajam to Visakhapatnam",
+    role: "Cardiac Outpatient",
     metric: "1 hr 40 min",
     metricLabel: "Lab-to-vault turnaround"
   };
 
   const supportingTestimonials = [
     {
-      quote: "When my father needed urgent admission in Srikakulam, checking live ICU bed availability saved us critical hours on the highway.",
+      quote: "When my father needed urgent admission, checking live ICU bed availability saved us critical hours on the road.",
       author: "P. Radhika",
-      role: "Family Caregiver • Srikakulam"
+      role: "Family Caregiver"
     },
     {
       quote: "Telehealth eliminated the four-hour round trip for my mother's monthly check-up, while keeping her Senior Consultant notes synced.",
       author: "K. Murali Krishna",
-      role: "Telehealth Patient • Vizag"
+      role: "Telehealth Patient"
     }
   ];
 
@@ -242,7 +198,7 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
                 <span className="text-white/25">•</span>
                 <span className="inline-flex items-center gap-1.5 text-[#CFE3DD]">
                   <OlmeraPulseIcon size={12} className="text-[#CFE3DD] shrink-0" />
-                  Trauma & Ambulance Dispatch Active across Rajam, Vizag & Srikakulam
+                  Trauma & Ambulance Dispatch Active Across Network Hubs
                 </span>
                 <span className="text-white/25">•</span>
                 <span className="inline-flex items-center gap-1.5 text-[#CFE3DD]">
@@ -266,7 +222,7 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
                 <span className="text-white/25">•</span>
                 <span className="inline-flex items-center gap-1.5 text-[#CFE3DD]">
                   <OlmeraPulseIcon size={12} className="text-[#CFE3DD] shrink-0" />
-                  Trauma & Ambulance Dispatch Active across Rajam, Vizag & Srikakulam
+                  Trauma & Ambulance Dispatch Active Across Network Hubs
                 </span>
                 <span className="text-white/25">•</span>
                 <span className="inline-flex items-center gap-1.5 text-[#CFE3DD]">
@@ -369,9 +325,12 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
             <a href="#specialties" className="hover:text-[var(--color-primary)] transition-colors">
               Specialties
             </a>
-            <a href="#hospitals" className="hover:text-[var(--color-primary)] transition-colors">
-              Hospitals & Wards
-            </a>
+            <button 
+              onClick={() => onNavigateToView ? onNavigateToView('hospitals') : onOpenAuth('patient')}
+              className="hover:text-[var(--color-primary)] transition-colors cursor-pointer"
+            >
+              Hospitals &amp; Wards
+            </button>
             <button 
               onClick={() => onNavigateToView ? onNavigateToView('doctors') : onOpenAuth('patient')}
               className="hover:text-[var(--color-primary)] transition-colors cursor-pointer"
@@ -436,9 +395,15 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
               <a href="#specialties" onClick={() => setMobileMenuOpen(false)} className="p-2.5 hover:bg-[var(--color-surface-subtle)] rounded-lg">
                 Specialties & Clinical Care
               </a>
-              <a href="#hospitals" onClick={() => setMobileMenuOpen(false)} className="p-2.5 hover:bg-[var(--color-surface-subtle)] rounded-lg">
+              <button
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  if (onNavigateToView) { onNavigateToView('hospitals'); } else { onOpenAuth('patient'); }
+                }}
+                className="p-2.5 text-left hover:bg-[var(--color-surface-subtle)] rounded-lg"
+              >
                 Hospitals & Bed Status
-              </a>
+              </button>
               <button 
                 onClick={() => {
                   setMobileMenuOpen(false);
@@ -503,7 +468,7 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
             <div className="lg:col-span-7 space-y-6 text-center lg:text-left">
 
               <h1 className="font-display text-4xl sm:text-5xl lg:text-[3.25rem] text-[var(--color-ink)] leading-[1.12]">
-                Hospital appointments and medical records for Rajam, Visakhapatnam, and Srikakulam.
+                Hospital appointments and medical records across our accredited care network.
               </h1>
 
               <p className="text-base sm:text-lg text-[var(--color-muted)] max-w-2xl mx-auto lg:mx-0 leading-relaxed font-ui font-normal">
@@ -535,33 +500,12 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
                 <div className="flex items-center justify-between border-b border-[var(--color-line)] pb-3">
                   <div>
                     <h2 className="font-display text-lg font-semibold text-[var(--color-ink)]">Find Care Nearby</h2>
-                    <p className="text-xs text-[var(--color-muted)]">Verified clinical practitioners in Andhra Pradesh</p>
+                    <p className="text-xs text-[var(--color-muted)]">Verified clinical practitioners across our network</p>
                   </div>
                   <OlmeraSearchIcon size={18} className="text-[var(--color-primary)] shrink-0" />
                 </div>
 
                 <div className="space-y-3.5">
-                  <div>
-                    <label className="text-xs font-semibold text-[var(--color-muted)] uppercase tracking-wider block mb-1.5 font-ui">
-                      District Location
-                    </label>
-                    <div className="grid grid-cols-4 gap-1.5">
-                      {['All', 'Visakhapatnam', 'Rajam', 'Srikakulam'].map((city) => (
-                        <button
-                          key={city}
-                          onClick={() => setSelectedCity(city)}
-                          className={`py-2 px-1 text-xs font-semibold rounded-xl border text-center transition-all truncate font-ui min-h-[38px] ${
-                            selectedCity === city
-                              ? 'bg-[var(--color-primary)] text-white border-[var(--color-primary)] shadow-xs'
-                              : 'bg-[var(--color-surface-subtle)] text-[var(--color-ink)] border-[var(--color-line)] hover:border-[var(--color-primary)]'
-                          }`}
-                        >
-                          {city}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
                   <div>
                     <label htmlFor="hero-search-input" className="text-xs font-semibold text-[var(--color-muted)] uppercase tracking-wider block mb-1.5 font-ui">
                       Doctor or Department
@@ -698,68 +642,8 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
         </div>
       </section>
 
-      {/* 5. REGIONAL HOSPITAL NETWORK - Structured Directory List */}
-      <section id="hospitals" className="py-20 bg-[var(--color-bg)]">
-        <div className="w-full max-w-[1536px] mx-auto px-4 sm:px-6 lg:px-8">
-          
-          <div className="flex flex-col md:flex-row md:items-end justify-between mb-10 gap-4">
-            <h2 className="font-display text-3xl sm:text-4xl text-[var(--color-ink)]">
-              Regional Centers
-            </h2>
-            <p className="text-xs text-[var(--color-muted)] font-ui">
-              4 accredited hospitals across Visakhapatnam, Rajam, and Srikakulam.
-            </p>
-          </div>
-
-          <div className="rounded-2xl border border-[var(--color-line)] bg-[var(--color-surface)] divide-y divide-[var(--color-line)] overflow-hidden">
-            {networkHospitals.map((hosp, idx) => (
-              <div
-                key={idx}
-                className="p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5 hover:bg-[var(--color-surface-subtle)]/50 transition-colors"
-              >
-                <div className="flex flex-col sm:flex-row sm:items-center gap-4 min-w-0">
-                  <img
-                    src={hosp.image}
-                    srcSet={hosp.srcSet}
-                    sizes="(max-width: 640px) 100vw, 128px"
-                    alt={hosp.alt}
-                    loading="lazy"
-                    width={160}
-                    height={100}
-                    className="w-full sm:w-32 h-24 sm:h-20 object-cover rounded-xl bg-[var(--color-surface-subtle)] shrink-0"
-                  />
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-ui">
-                      <span className="font-semibold text-[var(--color-primary)] dark:text-[#CFE3DD]">{hosp.city}</span>
-                      <span className="text-[var(--color-muted)]">•</span>
-                      <span className="text-[var(--color-muted)]">{hosp.badge}</span>
-                    </div>
-                    <h3 className="font-display text-lg font-semibold text-[var(--color-ink)] leading-snug">
-                      {hosp.name}
-                    </h3>
-                    <p className="text-xs text-[var(--color-muted)] font-ui">
-                      {hosp.beds} • {hosp.icu}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="shrink-0">
-                  <button
-                    onClick={() => onNavigateToView ? onNavigateToView('hospitals') : onOpenAuth('patient')}
-                    className="w-full lg:w-auto btn-outline px-5 py-2.5 text-xs font-semibold flex items-center justify-center gap-1.5 min-h-[44px]"
-                  >
-                    View Facility & Doctors <OlmeraArrowRightIcon size={13} />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-
-        </div>
-      </section>
-
-      {/* 6. CARE ARCHITECTURE - Lead With Strongest Capability + Concrete Clinical Workflow */}
-      <section id="features" className="py-20 bg-[var(--color-surface)] border-t border-[var(--color-line)]">
+      {/* 5. CARE ARCHITECTURE - Lead With Strongest Capability + Concrete Clinical Workflow */}
+      <section id="features" className="py-20 bg-[var(--color-bg)] border-b border-[var(--color-line)]">
         <div className="w-full max-w-[1536px] mx-auto px-4 sm:px-6 lg:px-8">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-start">
             
@@ -772,7 +656,7 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
                 One patient record across every regional hospital.
               </h2>
               <p className="text-sm text-[var(--color-muted)] leading-relaxed font-ui">
-                Instead of repeating tests or carrying paper folders between Rajam, Srikakulam, and Visakhapatnam, your verified consultations, Senior Doctor sign-offs, and diagnostic reports stay synchronized in one encrypted vault.
+                Instead of repeating tests or carrying paper folders between clinics and hospitals, your verified consultations, Senior Doctor sign-offs, and diagnostic reports stay synchronized in one encrypted vault.
               </p>
 
               {/* Lead Capability Spotlight Card */}
@@ -792,11 +676,11 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
-                <div className="p-4 rounded-2xl bg-[var(--color-bg)] border border-[var(--color-line)]">
+                <div className="p-4 rounded-2xl bg-[var(--color-surface)] border border-[var(--color-line)]">
                   <h3 className="font-semibold text-xs text-[var(--color-ink)] font-ui">Real-Time OPD Slot Booking</h3>
                   <p className="text-xs text-[var(--color-muted)] mt-1 leading-relaxed font-ui">Instant confirmation and arrival geofencing check-in at all 4 network hospitals.</p>
                 </div>
-                <div className="p-4 rounded-2xl bg-[var(--color-bg)] border border-[var(--color-line)]">
+                <div className="p-4 rounded-2xl bg-[var(--color-surface)] border border-[var(--color-line)]">
                   <h3 className="font-semibold text-xs text-[var(--color-ink)] font-ui">Verified OCR Prescription Schedule</h3>
                   <p className="text-xs text-[var(--color-muted)] mt-1 leading-relaxed font-ui">Upload JPG, PNG, or PDF prescriptions with patient approval before saving.</p>
                 </div>
@@ -805,9 +689,9 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
 
             {/* Right: Trust & Security Card */}
             <div className="lg:col-span-6 space-y-6">
-              <div className="card p-8 bg-[var(--color-bg)] text-[var(--color-ink)] rounded-3xl border border-[var(--color-line)] shadow-sm space-y-6 relative overflow-hidden">
+              <div className="card p-8 bg-[var(--color-surface)] text-[var(--color-ink)] rounded-3xl border border-[var(--color-line)] shadow-sm space-y-6 relative overflow-hidden">
                 <div className="flex flex-col sm:flex-row items-center gap-6">
-                  <div className="w-full sm:w-1/2 h-56 relative rounded-2xl overflow-hidden bg-[var(--color-surface)] border border-[var(--color-line)]">
+                  <div className="w-full sm:w-1/2 h-56 relative rounded-2xl overflow-hidden bg-[var(--color-bg)] border border-[var(--color-line)]">
                     <Suspense fallback={<TrustFallback className="w-full h-full" />}>
                       <ClinicalTrustScene className="w-full h-full" />
                     </Suspense>
@@ -857,8 +741,8 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
         </div>
       </section>
 
-      {/* 7. PATIENT VOICES - Editorial Lead Story + Supporting Notes (No 3-Card Grid) */}
-      <section className="py-20 bg-[var(--color-bg)]">
+      {/* 6. PATIENT VOICES - Editorial Lead Story + Supporting Notes */}
+      <section className="py-20 bg-[var(--color-surface)]">
         <div className="w-full max-w-[1536px] mx-auto px-4 sm:px-6 lg:px-8">
           
           <div className="flex flex-col md:flex-row md:items-end justify-between mb-12 gap-4">
@@ -868,13 +752,13 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
               </h2>
             </div>
             <p className="text-xs text-[var(--color-muted)] font-ui">
-              Verified feedback from patients and caregivers across Andhra Pradesh.
+              Verified feedback from patients and caregivers across our care network.
             </p>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
             {/* Featured Lead Story */}
-            <div className="lg:col-span-7 card p-8 bg-[var(--color-surface)] border border-[var(--color-line)] flex flex-col justify-between shadow-sm">
+            <div className="lg:col-span-7 card p-8 bg-[var(--color-bg)] border border-[var(--color-line)] flex flex-col justify-between shadow-sm">
               <div className="space-y-4">
                 <div className="inline-flex items-center gap-3 px-3 py-1.5 rounded-xl bg-[var(--color-surface-subtle)] border border-[var(--color-line)]">
                   <span className="font-display text-lg font-semibold text-[var(--color-primary)]">{featuredTestimonial.metric}</span>
@@ -901,7 +785,7 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
               {supportingTestimonials.map((t, idx) => (
                 <div 
                   key={idx} 
-                  className="card p-6 bg-[var(--color-surface)] border border-[var(--color-line)] flex flex-col justify-between shadow-sm flex-1"
+                  className="card p-6 bg-[var(--color-bg)] border border-[var(--color-line)] flex flex-col justify-between shadow-sm flex-1"
                 >
                   <p className="text-xs sm:text-sm text-[var(--color-ink)] leading-relaxed font-ui">
                     “{t.quote}”
@@ -923,7 +807,7 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
         </div>
       </section>
 
-      {/* 8. CALL TO ACTION STRIP */}
+      {/* 7. CALL TO ACTION STRIP */}
       <section className="py-14 bg-[var(--color-primary)] text-white">
         <div className="w-full max-w-[1536px] mx-auto px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row items-center justify-between gap-6 text-center md:text-left">
           <div className="space-y-1.5 max-w-xl">
@@ -931,7 +815,7 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
               Connect to calm, professional healthcare.
             </h2>
             <p className="text-xs text-[#CFE3DD] font-ui">
-              Care, quietly connected. Serving Rajam, Visakhapatnam, and Srikakulam.
+              Care, quietly connected.
             </p>
           </div>
 
@@ -953,7 +837,7 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
       </section>
       </main>
 
-      {/* 9. PUBLIC COMPREHENSIVE FOOTER */}
+      {/* 8. PUBLIC COMPREHENSIVE FOOTER */}
       <footer className="bg-[var(--color-surface)] text-[var(--color-muted)] text-xs border-t border-[var(--color-line)] font-ui">
         <div className="w-full max-w-[1536px] mx-auto px-4 sm:px-6 lg:px-8 py-12">
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-8">
@@ -966,7 +850,7 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
                 Care, quietly connected.
               </p>
               <p className="text-xs text-[var(--color-muted)] leading-relaxed max-w-sm">
-                Olmera is an accredited healthcare and clinical coordination platform connecting facilities across Rajam, Visakhapatnam, and Srikakulam, Andhra Pradesh.
+                Olmera is an accredited healthcare and clinical coordination platform connecting facilities across our care network.
               </p>
               <div className="text-xs space-y-1.5 pt-1">
                 <p>Care Concierge: <span className="font-semibold text-[var(--color-ink)]">Available via Authenticated Portal</span></p>
@@ -989,10 +873,10 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
             <div className="space-y-2.5">
               <h4 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-ink)]">Facilities</h4>
               <ul className="space-y-1.5 text-xs">
-                <li><a href="#hospitals" className="hover:text-[var(--color-primary)] transition-colors min-h-[28px] inline-flex items-center">GMR Care (Rajam)</a></li>
-                <li><a href="#hospitals" className="hover:text-[var(--color-primary)] transition-colors min-h-[28px] inline-flex items-center">Olmera Institute (Vizag)</a></li>
-                <li><a href="#hospitals" className="hover:text-[var(--color-primary)] transition-colors min-h-[28px] inline-flex items-center">Olmera Care (Srikakulam)</a></li>
-                <li><a href="#hospitals" className="hover:text-[var(--color-primary)] transition-colors min-h-[28px] inline-flex items-center">Olmera Specialty (Vizag)</a></li>
+                <li><button onClick={() => onNavigateToView ? onNavigateToView('hospitals') : onOpenAuth('patient')} className="hover:text-[var(--color-primary)] transition-colors min-h-[28px] inline-flex items-center">Olmera Center for Health</button></li>
+                <li><button onClick={() => onNavigateToView ? onNavigateToView('hospitals') : onOpenAuth('patient')} className="hover:text-[var(--color-primary)] transition-colors min-h-[28px] inline-flex items-center">Olmera Institute of Medical Sciences</button></li>
+                <li><button onClick={() => onNavigateToView ? onNavigateToView('hospitals') : onOpenAuth('patient')} className="hover:text-[var(--color-primary)] transition-colors min-h-[28px] inline-flex items-center">Olmera Care Hospital</button></li>
+                <li><button onClick={() => onNavigateToView ? onNavigateToView('hospitals') : onOpenAuth('patient')} className="hover:text-[var(--color-primary)] transition-colors min-h-[28px] inline-flex items-center">Olmera Specialty Institute</button></li>
               </ul>
             </div>
 

@@ -66,29 +66,29 @@ export const NETWORK_HOSPITALS: HospitalRecord[] = [
   {
     id: 'hosp-1',
     name: 'Olmera Center for Health',
-    city: 'Rajam',
-    code: 'OCH-RJM',
-    allowedDomain: 'rajam.olmera.health'
+    city: 'Primary Campus',
+    code: 'OCH-01',
+    allowedDomain: 'center.olmera.health'
   },
   {
     id: 'hosp-2',
     name: 'Olmera Apex Medical Institute',
-    city: 'Visakhapatnam',
-    code: 'OAMI-VZG',
-    allowedDomain: 'vizag.olmera.health'
+    city: 'Metro Campus',
+    code: 'OAMI-02',
+    allowedDomain: 'institute.olmera.health'
   },
   {
     id: 'hosp-3',
     name: 'Medicover Hospitals',
-    city: 'Srikakulam',
-    code: 'MDC-SRK',
-    allowedDomain: 'srikakulam.olmera.health'
+    city: 'Central Campus',
+    code: 'MDC-03',
+    allowedDomain: 'medicover.olmera.health'
   },
   {
     id: 'hosp-4',
-    name: 'Apollo Hospitals Vizag',
-    city: 'Visakhapatnam',
-    code: 'APL-VZG',
+    name: 'Apollo Hospitals',
+    city: 'Specialty Campus',
+    code: 'APL-04',
     allowedDomain: 'apollo.olmera.health'
   }
 ];
@@ -160,11 +160,11 @@ const INITIAL_HOSPITAL_STAFF: HospitalStaffCredential[] = [
     fullName: 'Dr. K. V. Ramanayya',
     hospitalId: 'hosp-1',
     hospitalName: 'Olmera Center for Health',
-    email: 'admin.rajam@olmera.health',
+    email: 'admin.center@olmera.health',
     department: 'Hospital Administration & EHR Governance',
     role: 'hospital_administrator',
     passwordHash: '', // computed on init
-    salt: 'salt_rajam_01',
+    salt: 'salt_center_01',
     status: 'active',
     failedAttempts: 0,
     lockedUntil: null,
@@ -177,11 +177,11 @@ const INITIAL_HOSPITAL_STAFF: HospitalStaffCredential[] = [
     fullName: 'Dr. Sandhya Varma',
     hospitalId: 'hosp-2',
     hospitalName: 'Olmera Apex Medical Institute',
-    email: 'director.vizag@olmera.health',
+    email: 'director.institute@olmera.health',
     department: 'Executive Medical Board',
     role: 'hospital_director',
     passwordHash: '',
-    salt: 'salt_vizag_02',
+    salt: 'salt_institute_02',
     status: 'active',
     failedAttempts: 0,
     lockedUntil: null,
@@ -194,11 +194,11 @@ const INITIAL_HOSPITAL_STAFF: HospitalStaffCredential[] = [
     fullName: 'Dr. P. Rajesh Kumar',
     hospitalId: 'hosp-3',
     hospitalName: 'Medicover Hospitals',
-    email: 'cmo.srikakulam@olmera.health',
+    email: 'cmo.care@olmera.health',
     department: 'Critical Care & Clinical Governance',
     role: 'chief_medical_officer',
     passwordHash: '',
-    salt: 'salt_srik_03',
+    salt: 'salt_care_03',
     status: 'active',
     failedAttempts: 0,
     lockedUntil: null,
@@ -228,7 +228,7 @@ const INITIAL_HOSPITAL_STAFF: HospitalStaffCredential[] = [
     fullName: 'Lakshmi Narayana',
     hospitalId: 'hosp-2',
     hospitalName: 'Olmera Apex Medical Institute',
-    email: 'compliance.vizag@olmera.health',
+    email: 'compliance.institute@olmera.health',
     department: 'Clinical Compliance & Privacy Audit',
     role: 'audit_compliance_officer',
     passwordHash: '',

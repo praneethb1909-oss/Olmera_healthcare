@@ -42,7 +42,7 @@ export const HOSPITAL_ROLES: Record<HospitalAdminRole, RoleDefinition> = {
     id: 'super_admin',
     title: 'Regional Health Director',
     badge: 'Super Admin',
-    description: 'Full regional command center governance across Rajam, Vizag, and Srikakulam hubs.',
+    description: 'Full network command center governance across all accredited hospital hubs.',
     level: 5,
     permissions: [
       'infra:view', 'infra:manage',

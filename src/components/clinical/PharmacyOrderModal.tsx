@@ -30,7 +30,7 @@ export function PharmacyOrderModal({
   const [selectedPharmacyId, setSelectedPharmacyId] = useState(NETWORK_PHARMACIES[0].id);
   const [address, setAddress] = useState({
     street: 'Plot 42, Sunrise Colony',
-    city: 'Rajam',
+    city: 'Primary Zone',
     postalCode: '532127',
     landmark: 'Opposite GMR Care Gate'
   });

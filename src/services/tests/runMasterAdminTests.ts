@@ -77,7 +77,7 @@ async function runMasterAdminSuite() {
 
   const nonMasterActor: MasterAdminActor = {
     staffId: 'OCH-ADM-01',
-    email: 'admin.rajam@olmera.health',
+    email: 'admin.center@olmera.health',
     fullName: 'Facility Admin',
     role: 'hospital_administrator',
   };
@@ -110,7 +110,7 @@ async function runMasterAdminSuite() {
   const initialSummary = masterAdminService.getCreditSummary();
   const allocRes = await masterAdminService.allocateCredits(masterActor, {
     amount: 25000,
-    recipientOrTarget: 'Olmera Care Hospital Srikakulam',
+    recipientOrTarget: 'Olmera Care Hospital',
     purpose: 'Monthly Diagnostic OCR Allocation',
   });
   assert(allocRes.success === true && allocRes.summary?.availableCredits === initialSummary.availableCredits + 25000, 'Credit allocation increased available balance by 25,000');
@@ -141,7 +141,7 @@ async function runMasterAdminSuite() {
     age: 30,
     gender: 'Male',
     bloodGroup: 'O+',
-    city: 'Vizag',
+    city: 'Metro Campus',
     status: 'active',
   });
   assert(invalidPatient.success === false, 'Input validation rejected malformed patient email/name');
@@ -153,13 +153,13 @@ async function runMasterAdminSuite() {
     age: 44,
     gender: 'Male',
     bloodGroup: 'B+',
-    city: 'Rajam',
+    city: 'Primary Campus',
     status: 'active',
   });
   assert(addedPatient.success === true && !!addedPatient.record, 'Patient added successfully');
 
-  const updatedPatient = await masterAdminService.updatePatient(masterActor, addedPatient.record!.id, { city: 'Visakhapatnam', age: 45 });
-  assert(updatedPatient.success === true && updatedPatient.record?.city === 'Visakhapatnam', 'Patient updated successfully');
+  const updatedPatient = await masterAdminService.updatePatient(masterActor, addedPatient.record!.id, { city: 'Metro Campus', age: 45 });
+  assert(updatedPatient.success === true && updatedPatient.record?.city === 'Metro Campus', 'Patient updated successfully');
 
   const deletedPatient = await masterAdminService.deletePatient(masterActor, addedPatient.record!.id);
   assert(deletedPatient.success === true && !masterAdminService.getPatients().some(p => p.id === addedPatient.record!.id), 'Patient deleted successfully');

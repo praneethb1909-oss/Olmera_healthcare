@@ -34,7 +34,7 @@ export function Footer({ setView }: FooterProps) {
               Care, quietly connected.
             </p>
             <p className="text-xs text-[var(--color-muted)] leading-relaxed font-ui">
-              A refined healthcare platform connecting patients, specialists, and clinical diagnostics across Rajam, Vizag, and Srikakulam.
+              A refined healthcare platform connecting patients, specialists, and clinical diagnostics across our accredited care network.
             </p>
           </div>
 

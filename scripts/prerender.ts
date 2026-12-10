@@ -75,7 +75,7 @@ async function prerender() {
       {
         path: '/doctors',
         title: 'Find a Specialist – Olmera Healthcare',
-        description: 'Search accredited specialists across cardiology, pediatrics, neurology, and internal medicine in Rajam, Vizag, and Srikakulam.',
+        description: 'Search accredited specialists across cardiology, pediatrics, neurology, and internal medicine.',
         renderComponent: () => React.createElement('div', { className: 'min-h-screen bg-slate-50 dark:bg-slate-950 p-4 sm:p-8' },
           React.createElement('main', { id: 'main-content' },
             React.createElement(FindDoctorPage, {
