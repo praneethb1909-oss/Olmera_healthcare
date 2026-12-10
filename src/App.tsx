@@ -1,7 +1,4 @@
 import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
-import { Capacitor } from '@capacitor/core';
-import { StatusBar, Style } from '@capacitor/status-bar';
-import { App as CapApp } from '@capacitor/app';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { LandingPage } from './components/LandingPage';
 import { MedicareWaveLoader } from './components/common/MedicareWaveLoader';
@@ -147,27 +144,6 @@ function AppContent() {
   useEffect(() => {
     currentViewRef.current = viewState.current;
   }, [viewState]);
-
-  // Native Mobile Configuration
-  useEffect(() => {
-    if (Capacitor.isNativePlatform()) {
-      StatusBar.setStyle({ style: Style.Dark });
-      StatusBar.setBackgroundColor({ color: '#0E4F4A' });
-
-      const backListener = CapApp.addListener('backButton', () => {
-        if (['dashboard', 'doctor-portal', 'admin-portal'].includes(currentViewRef.current)) {
-          CapApp.exitApp();
-        } else {
-          const homeView = role === 'doctor' ? 'doctor-portal' : role === 'admin' ? 'admin-portal' : 'dashboard';
-          setViewState({ current: homeView as View });
-        }
-      });
-
-      return () => {
-        backListener.then(l => l.remove());
-      };
-    }
-  }, [role]);
 
   // Handle Initial Role-Based Redirect
   useEffect(() => {

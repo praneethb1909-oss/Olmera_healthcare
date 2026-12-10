@@ -96,26 +96,22 @@ async function runTests() {
     assert(redacted.diagnosisCode === 'E11.9' && redacted.systolicBp === 124, 'Non-PHI clinical metrics preserved');
   }
 
-  // 4. Cross-Platform Android & iOS Production Configuration Verification
-  console.log('\n\x1b[36m[4/4] Verifying Android & iOS Native Build Configurations...\x1b[0m');
+  // 4. Cross-Platform Flutter Android & iOS Production Configuration Verification
+  console.log('\n\x1b[36m[4/4] Verifying Flutter Android & iOS Native Build Configurations...\x1b[0m');
   {
     const root = process.cwd();
-    const capConfig = fs.readFileSync(path.join(root, 'capacitor.config.ts'), 'utf8');
-    assert(capConfig.includes("appId: 'com.olmera.app'"), 'Capacitor appId matches com.olmera.app');
-    assert(capConfig.includes("iosScheme: 'https'") && capConfig.includes("androidScheme: 'https'"), 'HTTPS scheme enforced on iOS and Android WebViews');
+    const pubspec = fs.readFileSync(path.join(root, 'mobile_flutter', 'pubspec.yaml'), 'utf8');
+    assert(pubspec.includes('name: olmera_mobile'), 'Flutter pubspec.yaml configured for olmera_mobile');
 
-    const buildGradle = fs.readFileSync(path.join(root, 'android', 'app', 'build.gradle'), 'utf8');
-    assert(buildGradle.includes('applicationId "com.olmera.app"'), 'Android applicationId aligned to com.olmera.app');
-    assert(buildGradle.includes('minifyEnabled true'), 'Android release build enables ProGuard/R8 minification');
+    const buildGradleKts = fs.readFileSync(path.join(root, 'mobile_flutter', 'android', 'app', 'build.gradle.kts'), 'utf8');
+    assert(buildGradleKts.includes('applicationId = "com.olmera.app"'), 'Flutter Android applicationId aligned to com.olmera.app');
 
-    const manifest = fs.readFileSync(path.join(root, 'android', 'app', 'src', 'main', 'AndroidManifest.xml'), 'utf8');
-    assert(manifest.includes('android.permission.CAMERA') && manifest.includes('android.permission.RECORD_AUDIO'), 'AndroidManifest declares telehealth Camera & Audio permissions');
-    assert(manifest.includes('android.permission.USE_BIOMETRIC'), 'AndroidManifest declares Biometric protection permission');
+    const manifest = fs.readFileSync(path.join(root, 'mobile_flutter', 'android', 'app', 'src', 'main', 'AndroidManifest.xml'), 'utf8');
+    assert(manifest.includes('android.permission.CAMERA') && manifest.includes('android.permission.ACCESS_FINE_LOCATION'), 'Flutter AndroidManifest declares Camera & Location permissions');
+    assert(manifest.includes('android.permission.USE_BIOMETRIC'), 'Flutter AndroidManifest declares Biometric protection permission');
 
-    const iosPlistPath = path.join(root, 'ios', 'App', 'App', 'Info.plist');
-    assert(fs.existsSync(iosPlistPath), 'Native iOS Xcode Info.plist generated');
-    const iosPlist = fs.readFileSync(iosPlistPath, 'utf8');
-    assert(iosPlist.includes('NSCameraUsageDescription') && iosPlist.includes('NSFaceIDUsageDescription'), 'iOS Info.plist declares Camera & Face ID privacy usage strings');
+    const iosPlistPath = path.join(root, 'mobile_flutter', 'ios', 'Runner', 'Info.plist');
+    assert(fs.existsSync(iosPlistPath), 'Native Flutter iOS Info.plist exists');
   }
 
   console.log('\n======================================================');

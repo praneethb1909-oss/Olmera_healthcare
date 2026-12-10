@@ -1,6 +1,4 @@
 import { useEffect, useState, useCallback } from 'react';
-import { Capacitor } from '@capacitor/core';
-import { Haptics, ImpactStyle } from '@capacitor/haptics';
 
 export type MobilePlatform = 'ios' | 'android' | 'web';
 
@@ -14,46 +12,48 @@ export interface PlatformDesignTokens {
 }
 
 /**
- * Provides platform-specific design tokens & native haptic feedback
+ * Provides platform-specific design tokens & subtle tactile feedback
  * aligned with Apple Human Interface Guidelines (iOS) and Material Design 3 (Android).
  */
 export function usePlatformDesign(): PlatformDesignTokens {
   const [platform, setPlatform] = useState<MobilePlatform>('web');
 
   useEffect(() => {
-    try {
-      const detected = Capacitor.getPlatform();
-      if (detected === 'ios' || detected === 'android') {
-        setPlatform(detected);
-      } else if (typeof navigator !== 'undefined') {
-        // Responsive preview fallback for mobile web browsers
-        const ua = navigator.userAgent || '';
-        if (/iPad|iPhone|iPod/.test(ua)) {
-          setPlatform('ios');
-        } else if (/Android/i.test(ua)) {
-          setPlatform('android');
-        } else {
-          setPlatform('web');
-        }
+    if (typeof navigator !== 'undefined') {
+      const ua = navigator.userAgent || '';
+      if (/iPad|iPhone|iPod/.test(ua)) {
+        setPlatform('ios');
+      } else if (/Android/i.test(ua)) {
+        setPlatform('android');
+      } else {
+        setPlatform('web');
       }
-    } catch {
-      setPlatform('web');
     }
   }, []);
 
   const triggerTabHaptic = useCallback(() => {
-    if (!Capacitor.isNativePlatform()) return;
-    Haptics.selectionChanged().catch(() => {});
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate(8);
+      } catch {
+        // Ignore if blocked by browser policy
+      }
+    }
   }, []);
 
   const triggerActionHaptic = useCallback(() => {
-    if (!Capacitor.isNativePlatform()) return;
-    Haptics.impact({ style: ImpactStyle.Light }).catch(() => {});
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate(14);
+      } catch {
+        // Ignore if blocked by browser policy
+      }
+    }
   }, []);
 
   return {
     platform,
-    isNative: Capacitor.isNativePlatform(),
+    isNative: false,
     isIOS: platform === 'ios',
     isAndroid: platform === 'android',
     triggerTabHaptic,
