@@ -148,27 +148,6 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
     }
   ];
 
-  const featuredTestimonial = {
-    quote: "Scheduling my cardiology follow-up used to take three phone calls and a folder of loose paper. With Olmera, my ECG, lipid panel, and verified prescription were waiting in my vault before I even arrived home.",
-    author: "Venkata Satyanarayana",
-    role: "Cardiac Outpatient",
-    metric: "1 hr 40 min",
-    metricLabel: "Lab-to-vault turnaround"
-  };
-
-  const supportingTestimonials = [
-    {
-      quote: "When my father needed urgent admission, checking live ICU bed availability saved us critical hours on the road.",
-      author: "P. Radhika",
-      role: "Family Caregiver"
-    },
-    {
-      quote: "Telehealth eliminated the four-hour round trip for my mother's monthly check-up, while keeping her Senior Consultant notes synced.",
-      author: "K. Murali Krishna",
-      role: "Telehealth Patient"
-    }
-  ];
-
   return (
     <div className="min-h-screen bg-[var(--color-bg)] text-[var(--color-ink)] font-ui transition-colors duration-300">
       
@@ -741,73 +720,7 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
         </div>
       </section>
 
-      {/* 6. PATIENT VOICES - Editorial Lead Story + Supporting Notes */}
-      <section className="py-20 bg-[var(--color-surface)]">
-        <div className="w-full max-w-[1536px] mx-auto px-4 sm:px-6 lg:px-8">
-          
-          <div className="flex flex-col md:flex-row md:items-end justify-between mb-12 gap-4">
-            <div className="space-y-2 max-w-xl">
-              <h2 className="font-display text-3xl sm:text-4xl text-[var(--color-ink)]">
-                Patient Voices
-              </h2>
-            </div>
-            <p className="text-xs text-[var(--color-muted)] font-ui">
-              Verified feedback from patients and caregivers across our care network.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-            {/* Featured Lead Story */}
-            <div className="lg:col-span-7 card p-8 bg-[var(--color-bg)] border border-[var(--color-line)] flex flex-col justify-between shadow-sm">
-              <div className="space-y-4">
-                <div className="inline-flex items-center gap-3 px-3 py-1.5 rounded-xl bg-[var(--color-surface-subtle)] border border-[var(--color-line)]">
-                  <span className="font-display text-lg font-semibold text-[var(--color-primary)]">{featuredTestimonial.metric}</span>
-                  <span className="text-[11px] text-[var(--color-muted)]">{featuredTestimonial.metricLabel}</span>
-                </div>
-                <blockquote className="font-display text-lg sm:text-xl text-[var(--color-ink)] leading-relaxed">
-                  “{featuredTestimonial.quote}”
-                </blockquote>
-              </div>
-
-              <div className="pt-6 border-t border-[var(--color-line)] mt-6 flex items-center gap-3">
-                <div className="w-10 h-10 rounded-full bg-[var(--color-mist)] text-[var(--color-primary)] font-bold flex items-center justify-center text-sm">
-                  {featuredTestimonial.author[0]}
-                </div>
-                <div>
-                  <h4 className="font-semibold text-sm text-[var(--color-ink)] font-ui">{featuredTestimonial.author}</h4>
-                  <p className="text-xs text-[var(--color-muted)] font-ui">{featuredTestimonial.role}</p>
-                </div>
-              </div>
-            </div>
-
-            {/* Supporting Voices Stack */}
-            <div className="lg:col-span-5 flex flex-col gap-6 justify-between">
-              {supportingTestimonials.map((t, idx) => (
-                <div 
-                  key={idx} 
-                  className="card p-6 bg-[var(--color-bg)] border border-[var(--color-line)] flex flex-col justify-between shadow-sm flex-1"
-                >
-                  <p className="text-xs sm:text-sm text-[var(--color-ink)] leading-relaxed font-ui">
-                    “{t.quote}”
-                  </p>
-                  <div className="pt-4 border-t border-[var(--color-line)] mt-4 flex items-center gap-3">
-                    <div className="w-8 h-8 rounded-full bg-[var(--color-mist)] text-[var(--color-primary)] font-bold flex items-center justify-center text-xs">
-                      {t.author[0]}
-                    </div>
-                    <div>
-                      <h4 className="font-semibold text-xs text-[var(--color-ink)] font-ui">{t.author}</h4>
-                      <p className="text-[11px] text-[var(--color-muted)] font-ui">{t.role}</p>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-        </div>
-      </section>
-
-      {/* 7. CALL TO ACTION STRIP */}
+      {/* 6. CALL TO ACTION STRIP */}
       <section className="py-14 bg-[var(--color-primary)] text-white">
         <div className="w-full max-w-[1536px] mx-auto px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row items-center justify-between gap-6 text-center md:text-left">
           <div className="space-y-1.5 max-w-xl">

@@ -5,7 +5,7 @@ import {
   Smartphone, Award, FileText, ChevronRight, Activity, Terminal
 } from 'lucide-react';
 import { OlmeraWordmark } from '../brand/OlmeraWordmark';
-import { hospitalIdp, HospitalRecord, HospitalStaffProfile } from '../../services/auth/hospitalIdp';
+import { hospitalIdp, HospitalStaffProfile } from '../../services/auth/hospitalIdp';
 import { validateHospitalPassword, HOSPITAL_PASSWORD_RULES } from '../../services/auth/passwordPolicy';
 import { enforceServerAuthRateLimit } from '../../services/security/securityControls';
 import {
@@ -22,8 +22,6 @@ interface HospitalAdminLoginProps {
 }
 
 export function HospitalAdminLogin({ onSuccess, onBackToPublic }: HospitalAdminLoginProps) {
-  const [hospitals, setHospitals] = useState<HospitalRecord[]>([]);
-  const [selectedHospitalId, setSelectedHospitalId] = useState<string>('hosp-1');
   const [staffIdentifier, setStaffIdentifier] = useState<string>('');
   const [password, setPassword] = useState<string>('');
   const [securityToken, setSecurityToken] = useState<string>('');
@@ -47,11 +45,7 @@ export function HospitalAdminLogin({ onSuccess, onBackToPublic }: HospitalAdminL
   const [testReport, setTestReport] = useState<HospitalAuthTestSuiteReport | null>(null);
 
   useEffect(() => {
-    hospitalIdp.initialize().then(() => {
-      const list = hospitalIdp.getHospitals();
-      setHospitals(list);
-      if (list.length > 0) setSelectedHospitalId(list[0].id);
-    });
+    hospitalIdp.initialize();
   }, []);
 
   const refreshAdminOtp = useCallback((clearInput = false) => {
@@ -80,16 +74,10 @@ export function HospitalAdminLogin({ onSuccess, onBackToPublic }: HospitalAdminL
   }, [requiresMfaStep, otpExpiresAt, refreshAdminOtp]);
 
   const passwordEvaluation = validateHospitalPassword(password);
-  const selectedHospital = hospitals.find(h => h.id === selectedHospitalId);
 
   const handleInitialSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
-
-    if (!selectedHospitalId) {
-      setErrorMessage('Please select your accredited hospital facility.');
-      return;
-    }
 
     if (!staffIdentifier.trim()) {
       setErrorMessage('Please provide your official staff ID or institutional hospital email.');
@@ -121,7 +109,6 @@ export function HospitalAdminLogin({ onSuccess, onBackToPublic }: HospitalAdminL
 
     try {
       const res = await hospitalIdp.authenticate({
-        hospitalId: selectedHospitalId,
         staffIdOrEmail: staffIdentifier,
         password,
         securityToken: securityToken.trim()
@@ -213,26 +200,6 @@ export function HospitalAdminLogin({ onSuccess, onBackToPublic }: HospitalAdminL
               </p>
             </div>
 
-            {/* Selected Hospital Facility Card */}
-            {selectedHospital && (
-              <div className="card p-5 bg-[var(--color-surface)] border border-[var(--color-line)] shadow-sm space-y-2">
-                <div className="flex items-center gap-2.5 text-[var(--color-primary)]">
-                  <Building2 size={18} />
-                  <span className="text-xs font-semibold uppercase tracking-wider">Target Clinical Facility</span>
-                </div>
-                <h3 className="font-display text-lg font-semibold text-[var(--color-ink)]">
-                  {selectedHospital.name}
-                </h3>
-                <p className="text-xs text-[var(--color-muted)]">
-                  Regional Hub: {selectedHospital.city} • Code: {selectedHospital.code}
-                </p>
-                <div className="pt-2 border-t border-[var(--color-line)] flex items-center justify-between text-[11px] text-[var(--color-muted)]">
-                  <span>Authorized Domain:</span>
-                  <span className="font-mono text-[var(--color-primary)] font-semibold">@{selectedHospital.allowedDomain}</span>
-                </div>
-              </div>
-            )}
-
             {/* Hospital Security & Regulatory Notice */}
             <div className="card p-5 bg-[var(--color-surface)] border border-[var(--color-line)] shadow-sm space-y-3">
               <div className="flex items-center gap-2 text-[var(--color-primary)]">
@@ -300,32 +267,9 @@ export function HospitalAdminLogin({ onSuccess, onBackToPublic }: HospitalAdminL
                 </div>
               )}
 
-              {/* Step 1: Hospital Facility & Staff Credentials */}
+              {/* Step 1: Staff Credentials */}
               {!requiresMfaStep ? (
                 <form onSubmit={handleInitialSubmit} className="space-y-5 animate-fadeIn">
-                  
-                  {/* Hospital Facility Selector */}
-                  <div className="space-y-1.5">
-                    <label htmlFor="hosp-select" className="text-xs font-semibold text-[var(--color-muted)] block">
-                      Accredited Hospital Facility
-                    </label>
-                    <div className="relative">
-                      <Building2 className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--color-muted)]" size={17} />
-                      <select
-                        id="hosp-select"
-                        value={selectedHospitalId}
-                        onChange={(e) => setSelectedHospitalId(e.target.value)}
-                        className="input-field pl-10"
-                        required
-                      >
-                        {hospitals.map((h) => (
-                          <option key={h.id} value={h.id}>
-                            {h.name} — {h.city} ({h.code})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
 
                   {/* Staff ID or Institutional Email */}
                   <div className="space-y-1.5">

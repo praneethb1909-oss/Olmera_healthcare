@@ -511,7 +511,7 @@ export class HospitalIdentityProvider {
    * Authenticates users exclusively against the hospital's user database
    */
   public async authenticate(params: {
-    hospitalId: string;
+    hospitalId?: string;
     staffIdOrEmail: string;
     password: string;
     securityToken?: string;
@@ -520,14 +520,16 @@ export class HospitalIdentityProvider {
 
     const lookupKey = params.staffIdOrEmail.trim().toLowerCase();
     const upperKey = params.staffIdOrEmail.trim().toUpperCase();
-    const hospital = this.getHospitalById(params.hospitalId);
+    const explicitHospitalId = params.hospitalId?.trim();
 
-    if (!hospital) {
+    let hospital = explicitHospitalId ? this.getHospitalById(explicitHospitalId) : undefined;
+
+    if (explicitHospitalId && !hospital) {
       await auditLogger.logEvent({
         eventType: 'AUTH_FAILURE',
         status: 'failure',
         email: params.staffIdOrEmail,
-        details: `Rejected login: Hospital facility ID "${params.hospitalId}" not recognized.`
+        details: `Rejected login: Hospital facility ID "${explicitHospitalId}" not recognized.`
       });
       return {
         success: false,
@@ -542,14 +544,24 @@ export class HospitalIdentityProvider {
       await auditLogger.logEvent({
         eventType: 'AUTH_FAILURE',
         status: 'failure',
-        hospitalId: hospital.id,
-        hospitalName: hospital.name,
+        hospitalId: hospital?.id || 'unassigned',
+        hospitalName: hospital?.name || 'Olmera Network',
         email: params.staffIdOrEmail,
-        details: `Access Denied: Identifier "${params.staffIdOrEmail}" does not exist in ${hospital.name} personnel registry.`
+        details: `Access Denied: Identifier "${params.staffIdOrEmail}" does not exist in ${hospital?.name || 'Olmera'} personnel registry.`
       });
       return {
         success: false,
         error: 'Access Denied: Unrecognized hospital staff credentials. Only authorized hospital personnel may enter.'
+      };
+    }
+
+    if (!hospital) {
+      hospital = this.getHospitalById(staff.hospitalId) || {
+        id: staff.hospitalId,
+        name: staff.hospitalName,
+        city: 'Network Hub',
+        code: 'OLM',
+        allowedDomain: 'olmera.health'
       };
     }
 
