@@ -9,6 +9,7 @@ import {
 } from './icons/OlmeraIcons';
 import { OlmeraWordmark } from './brand/OlmeraWordmark';
 import { TrustFallback } from './3d/SceneFallbacks';
+import { masterAdminService, SpecialityCount, MasterDoctorRecord } from '../services/admin/masterAdminService';
 
 const ClinicalTrustScene = lazy(() => import('./3d/ClinicalTrustScene'));
 
@@ -48,105 +49,112 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
 
   const [searchQuery, setSearchQuery] = useState('');
   const [sosActive, setSosActive] = useState(false);
+  const [activeDoctors, setActiveDoctors] = useState<MasterDoctorRecord[]>(() =>
+    masterAdminService.getActiveDoctors()
+  );
+  const [specialityCounts, setSpecialityCounts] = useState<SpecialityCount[]>(() =>
+    masterAdminService.getSpecialityCounts()
+  );
 
-  const specialties = [
+  useEffect(() => {
+    const syncMaster = () => {
+      setActiveDoctors(masterAdminService.getActiveDoctors());
+      setSpecialityCounts(masterAdminService.getSpecialityCounts());
+    };
+    syncMaster();
+    return masterAdminService.subscribe(syncMaster);
+  }, []);
+
+  const PERSISTENT_DEPARTMENTS = [
     {
-      id: 'dept-1',
       name: 'Cardiology',
-      icon: OlmeraPulseIcon,
       desc: 'Coronary wellness, preventive heart care, and diagnostic cardiovascular evaluation.',
-      doctors: 8,
-      accent: '#0E4F4A',
-      accentBg: 'rgba(14, 79, 74, 0.08)',
       image: '/images/dept-cardiology.webp',
       srcSet: '/images/dept-cardiology-800.webp 800w, /images/dept-cardiology.webp 1600w',
-      alt: 'Cardiovascular coronary anatomy and human heart structure'
+      alt: 'Cardiovascular coronary anatomy and human heart structure',
     },
     {
-      id: 'dept-2',
       name: 'Neurology',
-      icon: OlmeraNeuroIcon,
       desc: 'Stroke recovery, cognitive health, cranial neuro-imaging, and clinical rehabilitation.',
-      doctors: 6,
-      accent: '#5B678A',
-      accentBg: 'rgba(91, 103, 138, 0.09)',
       image: '/images/dept-neurology.webp',
       srcSet: '/images/dept-neurology-800.webp 800w, /images/dept-neurology.webp 1600w',
-      alt: 'Clinical cranial neuro-imaging and cerebral brain anatomy'
+      alt: 'Clinical cranial neuro-imaging and cerebral brain anatomy',
     },
     {
-      id: 'dept-3',
       name: 'Pediatrics',
-      icon: OlmeraConsultIcon,
       desc: 'Childhood developmental wellness, neonatal monitoring, and pediatric cardiopulmonary care.',
-      doctors: 10,
-      accent: '#1D6E78',
-      accentBg: 'rgba(29, 110, 120, 0.08)',
       image: '/images/dept-pediatrics.webp',
       srcSet: '/images/dept-pediatrics-800.webp 800w, /images/dept-pediatrics.webp 1600w',
-      alt: 'Pediatric clinical examination and infant care'
+      alt: 'Pediatric clinical examination and infant care',
     },
     {
-      id: 'dept-4',
       name: 'Orthopedics & Spine',
-      icon: OlmeraOrthoIcon,
       desc: 'Spinal column health, joint mobility, trauma rehabilitation, and bone structure care.',
-      doctors: 7,
-      accent: '#0E4F4A',
-      accentBg: 'rgba(14, 79, 74, 0.08)',
       image: '/images/dept-orthopedics.webp',
       srcSet: '/images/dept-orthopedics-800.webp 800w, /images/dept-orthopedics.webp 1600w',
-      alt: 'Human vertebral spinal column, skeletal joints, and bone structure'
+      alt: 'Human vertebral spinal column, skeletal joints, and bone structure',
     },
     {
-      id: 'dept-14',
       name: 'Maternal & Women’s Health',
-      icon: OlmeraCareRingIcon,
       desc: 'Comprehensive prenatal obstetrics, fetal ultrasound monitoring, and maternal care.',
-      doctors: 9,
-      accent: '#C85C4B',
-      accentBg: 'rgba(200, 92, 75, 0.09)',
       image: '/images/dept-maternal.webp',
       srcSet: '/images/dept-maternal-800.webp 800w, /images/dept-maternal.webp 1600w',
-      alt: 'Obstetric prenatal ultrasound diagnostic screen showing fetal monitoring'
+      alt: 'Obstetric prenatal ultrasound diagnostic screen showing fetal monitoring',
     },
     {
-      id: 'dept-5',
       name: 'Internal Medicine',
-      icon: OlmeraSpecialistIcon,
       desc: 'Evidence-based pulmonary diagnosis, vital organ assessment, and metabolic health.',
-      doctors: 12,
-      accent: '#0E4F4A',
-      accentBg: 'rgba(14, 79, 74, 0.08)',
       image: '/images/dept-internal-medicine.webp',
       srcSet: '/images/dept-internal-medicine-800.webp 800w, /images/dept-internal-medicine.webp 1600w',
-      alt: 'Thoracic chest radiograph displaying human lungs and internal vital organs'
+      alt: 'Thoracic chest radiograph displaying human lungs and internal vital organs',
     },
     {
-      id: 'dept-11',
       name: 'Oncology & Diagnostics',
-      icon: OlmeraRecordIcon,
       desc: 'Multi-disciplinary cellular screening, high-resolution oncology imaging, and therapies.',
-      doctors: 5,
-      accent: '#5B678A',
-      accentBg: 'rgba(91, 103, 138, 0.09)',
       image: '/images/dept-oncology.webp',
       srcSet: '/images/dept-oncology-800.webp 800w, /images/dept-oncology.webp 1600w',
-      alt: 'High-magnification microscopic cellular histopathology and oncology diagnostic scan'
+      alt: 'High-magnification microscopic cellular histopathology and oncology diagnostic scan',
     },
     {
-      id: 'telemedicine',
       name: 'Telehealth (24/7)',
-      icon: OlmeraVideoIcon,
       desc: 'Private high-fidelity video consultations with certified specialists and live vital monitoring.',
-      doctors: 15,
-      accent: '#1D6E78',
-      accentBg: 'rgba(29, 110, 120, 0.08)',
       image: '/images/dept-telemedicine.webp',
       srcSet: '/images/dept-telemedicine-800.webp 800w, /images/dept-telemedicine.webp 1600w',
-      alt: 'Clinical digital monitor with physician examining patient telemetry remotely'
-    }
+      alt: 'Clinical digital monitor with physician examining patient telemetry remotely',
+    },
   ];
+
+  const countForDept = (deptName: string): number => {
+    const target = deptName.trim().toLowerCase();
+    return activeDoctors.filter((d) => {
+      const spec = (d.specialization || '').trim().toLowerCase();
+      const dept = (d.department || '').trim().toLowerCase();
+      return spec === target || dept === target;
+    }).length;
+  };
+
+  const persistentNamesLower = new Set(PERSISTENT_DEPARTMENTS.map((d) => d.name.toLowerCase()));
+  const extraSpecialties = specialityCounts
+    .filter((item) => !persistentNamesLower.has(item.name.trim().toLowerCase()))
+    .map((item) => ({
+      name: item.name,
+      desc: `Verified ${item.name} consultations and coordinated care managed through the Master Portal.`,
+      image: '/images/dept-internal-medicine.webp',
+      srcSet: '/images/dept-internal-medicine-800.webp 800w, /images/dept-internal-medicine.webp 1600w',
+      alt: `${item.name} clinical specialty`,
+      doctors: item.count,
+    }));
+
+  const specialties = [
+    ...PERSISTENT_DEPARTMENTS.map((dept) => ({
+      ...dept,
+      doctors: countForDept(dept.name),
+    })),
+    ...extraSpecialties,
+  ].map((dept) => ({
+    id: dept.name,
+    ...dept,
+  }));
 
   return (
     <div className="min-h-screen bg-[var(--color-bg)] text-[var(--color-ink)] font-ui transition-colors duration-300">
@@ -563,9 +571,14 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
         <div className="w-full max-w-[1536px] mx-auto px-4 sm:px-6 lg:px-8">
           
           <div className="flex flex-col md:flex-row md:items-end justify-between mb-10 gap-4">
-            <h2 className="font-display text-3xl sm:text-4xl text-[var(--color-ink)]">
-              Clinical Departments
-            </h2>
+            <div>
+              <h2 className="font-display text-3xl sm:text-4xl text-[var(--color-ink)]">
+                Clinical Departments
+              </h2>
+              <p className="text-xs sm:text-sm text-[var(--color-muted)] mt-1.5 font-ui">
+                {activeDoctors.length} active {activeDoctors.length === 1 ? 'specialist' : 'specialists'} across {specialties.length} {specialties.length === 1 ? 'speciality' : 'specialities'}
+              </p>
+            </div>
 
             <button
               onClick={() => onNavigateToView ? onNavigateToView('services-contact') : onOpenAuth('patient')}
@@ -580,7 +593,7 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
               return (
                 <div
                   key={spec.id}
-                  onClick={() => onNavigateToView ? onNavigateToView('doctors', { department: spec.id }) : onOpenAuth('patient')}
+                  onClick={() => onNavigateToView ? onNavigateToView('doctors', { department: spec.name }) : onOpenAuth('patient')}
                   className="card overflow-hidden bg-[var(--color-surface)] border border-[var(--color-line)] hover:shadow-lg hover:-translate-y-0.5 transition-all duration-300 cursor-pointer group flex flex-col justify-between"
                 >
                   <div className="p-5">
@@ -610,7 +623,7 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
                   </div>
 
                   <div className="p-4 pt-3 border-t border-[var(--color-line)]/50 flex items-center justify-between text-xs font-semibold text-[var(--color-muted)] group-hover:text-[var(--color-primary)] transition-colors font-ui">
-                    <span>{spec.doctors} specialists</span>
+                    <span>{spec.doctors} doctors</span>
                     <span className="flex items-center gap-1">Consult <OlmeraChevronRightIcon size={13} /></span>
                   </div>
                 </div>

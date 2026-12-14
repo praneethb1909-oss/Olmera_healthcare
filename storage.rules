@@ -1,16 +1,99 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    match /clinical_documents/{userId}/{fileName} {
-      allow read: if request.auth != null && (
-        request.auth.uid == userId ||
-        firestore.exists(/databases/(default)/documents/doctors/$(request.auth.uid)) ||
-        firestore.exists(/databases/(default)/documents/admins/$(request.auth.uid))
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isDoctor() {
+      return isSignedIn() && (
+        request.auth.token.role == 'doctor' ||
+        firestore.exists(/databases/(default)/documents/doctors/$(request.auth.uid))
       );
-      allow write: if request.auth != null &&
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+        firestore.exists(/databases/(default)/documents/admins/$(request.auth.uid));
+    }
+
+    function hasRole(roleName) {
+      return isSignedIn() && (
+        request.auth.token.role == roleName ||
+        (
+          firestore.exists(/databases/(default)/documents/user_roles/$(request.auth.uid)) &&
+          firestore.get(/databases/(default)/documents/user_roles/$(request.auth.uid)).data.role == roleName &&
+          firestore.get(/databases/(default)/documents/user_roles/$(request.auth.uid)).data.status != 'revoked' &&
+          firestore.get(/databases/(default)/documents/user_roles/$(request.auth.uid)).data.status != 'suspended' &&
+          firestore.get(/databases/(default)/documents/user_roles/$(request.auth.uid)).data.status == 'active'
+        )
+      );
+    }
+
+    function isLabTechnician() {
+      return hasRole('lab_technician');
+    }
+
+    function isPharmacist() {
+      return hasRole('pharmacist');
+    }
+
+    function isValidClinicalFile() {
+      return request.resource.size <= 25 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/(jpeg|png|webp)|application/pdf');
+    }
+
+    match /clinical_documents/{userId}/{fileName} {
+      allow read: if isSignedIn() && (
+        request.auth.uid == userId ||
+        isDoctor() ||
+        isAdmin()
+      );
+      allow write: if isSignedIn() &&
         request.auth.uid == userId &&
         request.resource.size <= 15 * 1024 * 1024 &&
         request.resource.contentType.matches('image/(jpeg|png)|application/pdf');
+    }
+
+    match /reports/{userId}/{fileName} {
+      allow read: if isSignedIn() && (
+        request.auth.uid == userId ||
+        isDoctor() ||
+        isLabTechnician() ||
+        isAdmin()
+      );
+      allow write: if isSignedIn() && (
+        request.auth.uid == userId ||
+        isDoctor() ||
+        isLabTechnician() ||
+        isAdmin()
+      ) && isValidClinicalFile();
+    }
+
+    match /lab_reports/{requisitionId}/{fileName} {
+      allow read: if isSignedIn() && (
+        isAdmin() ||
+        isDoctor() ||
+        isLabTechnician() ||
+        (
+          firestore.exists(/databases/(default)/documents/lab_requisitions/$(requisitionId)) &&
+          firestore.get(/databases/(default)/documents/lab_requisitions/$(requisitionId)).data.patientId == request.auth.uid
+        )
+      );
+      allow write: if (isLabTechnician() || isDoctor() || isAdmin()) && isValidClinicalFile();
+    }
+
+    match /pharmacy_docs/{orderId}/{fileName} {
+      allow read: if isSignedIn() && (
+        isAdmin() ||
+        isDoctor() ||
+        isPharmacist() ||
+        (
+          firestore.exists(/databases/(default)/documents/pharmacy_orders/$(orderId)) &&
+          firestore.get(/databases/(default)/documents/pharmacy_orders/$(orderId)).data.patientId == request.auth.uid
+        )
+      );
+      allow write: if (isPharmacist() || isDoctor() || isAdmin()) && isValidClinicalFile();
     }
 
     match /{allPaths=**} {

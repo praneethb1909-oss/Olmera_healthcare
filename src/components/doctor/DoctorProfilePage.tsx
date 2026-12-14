@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
-  User, Mail, Phone, Building2, Award, ShieldCheck, Stethoscope, Clock,
+  User, Mail, Phone, Building2, Award, ShieldCheck, Clock,
   Edit3, Save, Camera, UserPlus, CheckCircle2, XCircle, AlertTriangle,
   FileText, Pill, ClipboardList, Activity, Lock, RefreshCw, Eye, Send,
   History, UserCheck, UserX, MessageSquare
@@ -13,11 +13,12 @@ import {
   DoctorActivityEntry,
   SubmissionType
 } from '../../services/clinical/doctorManagementService';
+import { masterAdminService } from '../../services/admin/masterAdminService';
 
 type ProfileTab = 'profile' | 'junior_team' | 'clinical_reviews' | 'activity_audit';
 
 export function DoctorProfilePage() {
-  const { user, loginAsDemo } = useAuth();
+  const { user } = useAuth();
   const [activeTab, setActiveTab] = useState<ProfileTab>('profile');
   const [activeDoctor, setActiveDoctor] = useState<DoctorAccount>(() =>
     doctorManagementService.resolveActiveDoctor(user?.email, user?.uid)
@@ -178,7 +179,7 @@ export function DoctorProfilePage() {
     setShowJuniorModal(true);
   };
 
-  const handleSaveJuniorDoctor = (e: React.FormEvent) => {
+  const handleSaveJuniorDoctor = async (e: React.FormEvent) => {
     e.preventDefault();
     if (editingJuniorId) {
       const res = doctorManagementService.updateJuniorDoctor(activeDoctor, editingJuniorId, {
@@ -202,7 +203,18 @@ export function DoctorProfilePage() {
         showToast('error', res.error || 'Failed to register Junior Doctor.');
         return;
       }
-      showToast('success', `Registered Junior Doctor ${juniorForm.fullName} with individual login.`);
+      await masterAdminService.submitDoctorRegistrationRequest({
+        fullName: juniorForm.fullName,
+        email: juniorForm.email,
+        phone: juniorForm.phone,
+        specialization: juniorForm.specialization,
+        qualification: juniorForm.qualification,
+        experienceYears: juniorForm.experienceYears,
+        hospitalName: activeDoctor.hospitalName,
+        hierarchyRole: 'junior_resident',
+        licenseNumber: juniorForm.licenseNumber,
+      });
+      showToast('success', `Submitted Junior Doctor ${juniorForm.fullName} for Master Admin approval.`);
     }
     setShowJuniorModal(false);
     reloadAll();
@@ -315,12 +327,9 @@ export function DoctorProfilePage() {
   };
 
   const handleSwitchDoctorSession = (target: DoctorAccount) => {
-    doctorManagementService.setActiveDoctorSession(target);
-    loginAsDemo('doctor', target.email, target.fullName, target.hospitalId);
-    reloadAll(target);
     showToast(
-      'success',
-      `Signed in as ${target.fullName} (${target.hierarchyRole === 'senior_consultant' ? 'Senior Doctor' : 'Junior Doctor'}).`
+      'error',
+      `Direct session switching is disabled. Please sign out and sign in with ${target.email}'s credentials.`
     );
   };
 
@@ -444,7 +453,7 @@ export function DoctorProfilePage() {
             {
               id: 'junior_team',
               label: isSenior ? `Junior Doctors (${juniorDoctors.length})` : 'Supervision & Team',
-              icon: Stethoscope,
+              icon: Activity,
             },
             {
               id: 'clinical_reviews',
@@ -580,7 +589,7 @@ export function DoctorProfilePage() {
                 </div>
                 <div className="p-4 rounded-2xl bg-[var(--color-surface-subtle)] border border-[var(--color-line)]">
                   <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-muted)]">Specialization</p>
-                  <p className="font-semibold text-[var(--color-ink)] mt-1 flex items-center gap-2"><Stethoscope size={14} className="text-[var(--color-primary)]" /> {activeDoctor.specialization}</p>
+                  <p className="font-semibold text-[var(--color-ink)] mt-1 flex items-center gap-2"><Activity size={14} className="text-[var(--color-primary)]" /> {activeDoctor.specialization}</p>
                 </div>
                 <div className="sm:col-span-2 p-4 rounded-2xl bg-[var(--color-surface-subtle)] border border-[var(--color-line)]">
                   <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-muted)]">Clinical Biography</p>

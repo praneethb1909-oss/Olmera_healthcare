@@ -1,11 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import {
   Settings, Bell, Shield, Clock, Video, Save, CheckCircle2,
-  AlertTriangle, Key, Moon, Sun, Lock, Stethoscope, Smartphone, Plus, Trash2, MapPin
+  AlertTriangle, Key, Moon, Sun, Lock, Activity, Smartphone, Plus, Trash2, MapPin
 } from 'lucide-react';
 import { doc, setDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
+import { masterAdminService } from '../../services/admin/masterAdminService';
 import { doctorManagementService, DoctorAccount } from '../../services/clinical/doctorManagementService';
 import {
   ConsultationSlotType,
@@ -105,6 +106,11 @@ export function DoctorSettingsPage() {
     }
 
     localStorage.setItem(`olmera_doctor_settings_${activeDoctor.id}`, JSON.stringify(prefs));
+
+    await masterAdminService.updateDoctorSchedule(activeDoctor.email || activeDoctor.id, {
+      slot_duration_minutes: prefs.consultationDurationMins,
+      slot_windows: prefs.slotWindows,
+    });
 
     const targetUid = user?.uid || activeDoctor.id;
     if (targetUid) {
@@ -239,7 +245,7 @@ export function DoctorSettingsPage() {
       {/* Tabs */}
       <div className="flex flex-wrap gap-2">
         {[
-          { id: 'preferences', label: 'Practice Preferences', icon: Stethoscope },
+          { id: 'preferences', label: 'Practice Preferences', icon: Activity },
           { id: 'security', label: 'Security & Password', icon: Shield },
           { id: 'notifications', label: 'Clinical Notifications', icon: Bell },
         ].map((tab) => (

@@ -13,6 +13,9 @@ export interface StoredClinicalFile {
   patient_id?: string;
   patient_name?: string;
   report_type?: string;
+  uploaded_by_role?: string;
+  uploaded_by_id?: string;
+  requisition_id?: string;
   url: string; // http(s) URL, data URL, or blob URL
   storage_type: 'cloud' | 'local_indexeddb' | 'data_url';
 }
@@ -160,12 +163,20 @@ export async function processClinicalFileUpload(
   file: File,
   params: {
     userId: string;
+    patientId?: string;
     userName?: string;
     title?: string;
     reportType?: string;
+    uploadedByRole?: string;
+    uploadedById?: string;
+    requisitionId?: string;
     onProgress?: (percent: number) => void;
   }
 ): Promise<StoredClinicalFile> {
+  const targetPatientId = params.patientId || params.userId;
+  const uploadedByRole = sanitizePlainText(params.uploadedByRole || 'patient', 40);
+  const uploadedById = params.uploadedById || params.userId;
+  const requisitionId = params.requisitionId ? sanitizePlainText(params.requisitionId, 80) : undefined;
   const validation = await validateUploadedFile(file, { maxSizeMb: 15, allowPdf: true });
   if (!validation.valid) {
     throw new Error(validation.error || 'File upload failed security validation.');
@@ -198,8 +209,10 @@ export async function processClinicalFileUpload(
       size: file.size,
       type: file.type,
       uploaded_at: new Date().toISOString(),
-      patient_id: params.userId,
-      report_type: reportType
+      patient_id: targetPatientId,
+      report_type: reportType,
+      uploaded_by_role: uploadedByRole,
+      ...(requisitionId ? { requisition_id: requisitionId } : {})
     });
   } catch (idbErr) {
     console.warn('IndexedDB indexing notice:', idbErr);
@@ -275,9 +288,12 @@ export async function processClinicalFileUpload(
     size: file.size,
     type: file.type,
     uploaded_at: new Date().toISOString(),
-    patient_id: params.userId,
+    patient_id: targetPatientId,
     patient_name: params.userName || 'Verified Patient',
     report_type: reportType,
+    uploaded_by_role: uploadedByRole,
+    uploaded_by_id: uploadedById,
+    ...(requisitionId ? { requisition_id: requisitionId } : {}),
     url: finalUrl,
     storage_type: storageType
   };
@@ -288,17 +304,28 @@ export async function processClinicalFileUpload(
       ? finalUrl 
       : (storageType === 'data_url' ? finalUrl : `vault://${fileId}`);
 
-    addDoc(collection(db, 'medical_reports'), {
+    const firestorePayload: Record<string, any> = {
       file_id: fileId,
-      patient_id: params.userId,
+      patient_id: targetPatientId,
       title,
       report_type: reportType,
       file_name: file.name,
       file_size: file.size,
       file_url: firestoreUrl,
       storage_type: storageType,
+      uploaded_by_role: uploadedByRole,
+      uploaded_by_id: uploadedById,
       uploaded_at: storedItem.uploaded_at
-    }).catch(e => console.warn('Firestore async save notice:', e));
+    };
+    if (requisitionId) {
+      firestorePayload.requisition_id = requisitionId;
+    }
+
+    if (isFirebaseConfigured) {
+      await addDoc(collection(db, 'medical_reports'), firestorePayload).catch(e =>
+        console.warn('Firestore async save notice:', e)
+      );
+    }
   } catch (dbErr) {
     console.warn('Firestore metadata recording notice:', dbErr);
   }
@@ -323,6 +350,8 @@ export async function processClinicalFileUpload(
   onProgress(100);
   return storedItem;
 }
+
+export const uploadReport = processClinicalFileUpload;
 
 /**
  * Resolves a clinical file URL for preview or download

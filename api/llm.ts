@@ -7,8 +7,9 @@
  * checks, local Firebase Admin JWT verification, input validation, and sanitized errors.
  */
 
-import { getApps, getApp, initializeApp, cert } from 'firebase-admin/app';
+import { getApps, getApp, initializeApp, cert, type App } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 
 const PRODUCTION_ORIGINS = [
   'https://olmera.health',
@@ -89,65 +90,48 @@ class RedisRestRateLimitStore implements PersistentRateLimitStore {
 }
 
 /**
- * Persistent Firestore REST rate-limit store (shared across all serverless instances).
- * Uses Firestore's atomic `documents:commit` fieldTransform (`increment`) so concurrent
- * requests for the same rate-limit key never overwrite each other.
- *
- * Firestore never expires documents on its own, so each write also stamps an `expireAt`
- * timestamp (now + window). A TTL policy on the `rate_limits` collection targeting
- * `expireAt` then deletes stale counters, preventing unbounded storage growth:
- *   gcloud firestore fields ttls update expireAt \
- *     --collection-group=rate_limits --enable-ttl
+ * Persistent Firestore Admin SDK rate-limit store (shared across all serverless instances).
+ * Uses Firebase Admin SDK (`FieldValue.increment(1)`) so it operates with server privileges
+ * without needing public write access to `rate_limits` in `firestore.rules`.
  */
-class FirestoreRestRateLimitStore implements PersistentRateLimitStore {
-  constructor(private readonly projectId: string, private readonly apiKey?: string) {}
-
+class FirestoreAdminRateLimitStore implements PersistentRateLimitStore {
   async incrementAndCount(key: string, windowMs: number): Promise<number> {
     const docId = key.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const querySuffix = this.apiKey ? `?key=${encodeURIComponent(this.apiKey)}` : '';
-    const dbPath = `projects/${encodeURIComponent(this.projectId)}/databases/(default)`;
-    const commitUrl = `https://firestore.googleapis.com/v1/${dbPath}/documents:commit${querySuffix}`;
-    const documentPath = `projects/${this.projectId}/databases/(default)/documents/rate_limits/${docId}`;
-    const expireAt = new Date(Date.now() + windowMs).toISOString();
+    const db = getFirestore(getFirebaseAdminApp());
+    const docRef = db.collection('rate_limits').doc(docId);
+    const expireAt = new Date(Date.now() + windowMs);
 
-    const commitRes = await fetch(commitUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        writes: [
+    const nextCount = await db.runTransaction(async tx => {
+      const snap = await tx.get(docRef);
+      const data = snap.exists ? snap.data() : undefined;
+      const prevExpire = data?.expireAt?.toDate ? data.expireAt.toDate().getTime() : 0;
+      // A missing/unparseable expireAt (0) is treated as expired so the window is
+      // (re)initialised; otherwise the fixed window ends when expireAt is reached.
+      const isExpired = !snap.exists || prevExpire <= Date.now();
+      const next = isExpired ? 1 : Number(data?.count || 0) + 1;
+
+      if (isExpired) {
+        // Only (re)initialisation moves expireAt forward — this preserves
+        // fixed-window semantics instead of sliding the window on every request.
+        tx.set(docRef, {
+          count: 1,
+          expireAt,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      } else {
+        // Increment within the existing window; expireAt is intentionally untouched.
+        tx.set(
+          docRef,
           {
-            transform: {
-              document: documentPath,
-              fieldTransforms: [
-                { fieldPath: 'count', increment: { integerValue: '1' } },
-                { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
-              ],
-            },
+            count: FieldValue.increment(1),
+            updatedAt: FieldValue.serverTimestamp(),
           },
-          {
-            update: {
-              name: documentPath,
-              fields: { expireAt: { timestampValue: expireAt } },
-            },
-            updateMask: { fieldPaths: ['expireAt'] },
-          },
-        ],
-      }),
+          { merge: true }
+        );
+      }
+      return next;
     });
 
-    if (!commitRes.ok) {
-      throw new Error(`Firestore rate-limit commit failed with status ${commitRes.status}`);
-    }
-
-    const payload = (await commitRes.json()) as {
-      writeResults?: Array<{
-        transformResults?: Array<{ integerValue?: string | number }>;
-      }>;
-    };
-    const nextCount = Number(payload?.writeResults?.[0]?.transformResults?.[0]?.integerValue ?? 0);
-    if (!Number.isFinite(nextCount) || nextCount <= 0) {
-      throw new Error('Firestore rate-limit commit returned invalid counter value.');
-    }
     return nextCount;
   }
 }
@@ -167,6 +151,27 @@ class DevInMemoryRateLimitStore implements PersistentRateLimitStore {
   }
 }
 
+function hasFirebaseAdminCredentials(): boolean {
+  const projectId = process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID;
+  if (!projectId || projectId === 'your-project-id') return false;
+  return Boolean(
+    process.env.FIREBASE_SERVICE_ACCOUNT_JSON ||
+      (process.env.FIREBASE_CLIENT_EMAIL && process.env.FIREBASE_PRIVATE_KEY)
+  );
+}
+
+/**
+ * Production / serverless runtime detection.
+ *
+ * In-memory rate-limit buckets are scoped to a single serverless instance, so in
+ * production they are effectively unenforceable: an attacker bypasses them simply
+ * by distributing requests across workers. Production must therefore fail closed
+ * whenever no shared store is available.
+ */
+export function isProductionRuntime(): boolean {
+  return process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+}
+
 function resolvePersistentRateLimitStore(): PersistentRateLimitStore | null {
   const redisUrl = process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL;
   const redisToken = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN;
@@ -174,18 +179,23 @@ function resolvePersistentRateLimitStore(): PersistentRateLimitStore | null {
     return new RedisRestRateLimitStore(redisUrl, redisToken);
   }
 
-  const firebaseProjectId = process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID;
-  if (firebaseProjectId && firebaseProjectId !== 'your-project-id') {
-    return new FirestoreRestRateLimitStore(firebaseProjectId, process.env.VITE_FIREBASE_API_KEY);
+  if (hasFirebaseAdminCredentials() || getApps().length > 0) {
+    return new FirestoreAdminRateLimitStore();
   }
 
-  // Local non-production development fallback when Redis/Firestore env vars are not configured.
-  // Production (VERCEL or NODE_ENV=production) still fails closed if no distributed store is configured.
-  if (process.env.NODE_ENV !== 'production' && !process.env.VERCEL) {
-    return new DevInMemoryRateLimitStore();
+  if (isProductionRuntime()) {
+    // Fail closed: no distributed store is configured, so we cannot enforce a
+    // correct global limit. Returning null makes callers reject the request.
+    console.error(
+      '[rate-limit] No distributed rate-limit store configured in production. ' +
+        'Set UPSTASH_REDIS_REST_URL/TOKEN (or KV_REST_API_*) or Firebase Admin credentials. Failing closed.'
+    );
+    return null;
   }
 
-  return null;
+  // Local development only: graceful in-memory fallback when neither Redis nor
+  // Firebase Admin credentials are configured.
+  return new DevInMemoryRateLimitStore();
 }
 
 export async function checkPersistentRateLimit(
@@ -195,9 +205,9 @@ export async function checkPersistentRateLimit(
   maxReqs = RATE_LIMIT_MAX_REQS,
   windowMs = RATE_LIMIT_WINDOW_MS
 ): Promise<{ limited: boolean; count: number }> {
+  // Fail closed: without a shared store there is no correct global limit to enforce.
   if (!store) {
-    // Fail-closed / explicit error when no distributed store is configured in production
-    throw new Error('Persistent rate limit store is not configured.');
+    return { limited: true, count: maxReqs + 1 };
   }
 
   const bucketSlot = Math.floor(Date.now() / windowMs);
@@ -207,13 +217,20 @@ export async function checkPersistentRateLimit(
     const count = await store.incrementAndCount(key, windowMs);
     return { limited: count > maxReqs, count };
   } catch (err) {
-    // In local non-production development, fall back to in-memory store if unauthenticated
-    // Firestore REST calls are blocked by security rules. Production still fails closed.
-    if (process.env.NODE_ENV !== 'production' && !process.env.VERCEL && !(store instanceof DevInMemoryRateLimitStore)) {
-      const count = await new DevInMemoryRateLimitStore().incrementAndCount(key, windowMs);
-      return { limited: count > maxReqs, count };
+    if (store instanceof DevInMemoryRateLimitStore) {
+      throw err;
     }
-    throw err;
+    if (isProductionRuntime()) {
+      // Fail closed: a transient distributed-store outage must not silently
+      // downgrade production to bypassable per-instance limits.
+      console.error('[rate-limit] Distributed store unavailable in production; failing closed:', err);
+      return { limited: true, count: maxReqs + 1 };
+    }
+    // Local development only: degrade to in-memory when the distributed store
+    // fails transiently.
+    console.warn('[rate-limit] Distributed store unavailable, falling back to in-memory (dev only):', err);
+    const count = await new DevInMemoryRateLimitStore().incrementAndCount(key, windowMs);
+    return { limited: count > maxReqs, count };
   }
 }
 
@@ -249,33 +266,33 @@ export function validateDoubleSubmitCsrf(req: any): { valid: boolean; error?: st
   return { valid: true };
 }
 
-function getFirebaseAdminAuth() {
+export function getFirebaseAdminApp(): App {
+  if (getApps().length > 0) return getApp();
+
   const projectId = process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID;
   if (!projectId || projectId === 'your-project-id') {
     throw new Error('Firebase projectId not configured.');
   }
 
-  const app = getApps().length > 0
-    ? getApp()
-    : (() => {
-        const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
-        if (serviceAccountJson) {
-          return initializeApp({ credential: cert(JSON.parse(serviceAccountJson)), projectId });
-        }
-        const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
-        const privateKey = process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n');
-        if (clientEmail && privateKey) {
-          return initializeApp({ credential: cert({ projectId, clientEmail, privateKey }), projectId });
-        }
-        if (process.env.NODE_ENV === 'production' || process.env.VERCEL === '1') {
-          throw new Error(
-            'Firebase Admin service account credentials (FIREBASE_SERVICE_ACCOUNT_JSON or FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY) are required in production.'
-          );
-        }
-        return initializeApp({ projectId });
-      })();
+  const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+  if (serviceAccountJson) {
+    return initializeApp({ credential: cert(JSON.parse(serviceAccountJson)), projectId });
+  }
+  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
+  const privateKey = process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n');
+  if (clientEmail && privateKey) {
+    return initializeApp({ credential: cert({ projectId, clientEmail, privateKey }), projectId });
+  }
+  if (process.env.NODE_ENV === 'production' || process.env.VERCEL === '1') {
+    throw new Error(
+      'Firebase Admin service account credentials (FIREBASE_SERVICE_ACCOUNT_JSON or FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY) are required in production.'
+    );
+  }
+  return initializeApp({ projectId });
+}
 
-  return getAuth(app);
+function getFirebaseAdminAuth() {
+  return getAuth(getFirebaseAdminApp());
 }
 
 /**

@@ -9,8 +9,17 @@
  */
 
 import { auditLogger } from '../auth/auditLogger';
-import { HospitalAdminRole } from '../auth/rbac';
-import { sanitizePlainText, validateEmailAddress } from '../security/securityControls';
+import { HospitalAdminRole, hasHospitalPermission } from '../auth/rbac';
+import { doctorManagementService } from '../clinical/doctorManagementService';
+import { DoctorSlotWindow } from '../clinical/slotManagement';
+import { e2eeService } from '../security/e2eeService';
+import {
+  sanitizePlainText,
+  validateEmailAddress,
+  hashPasswordPBKDF2,
+  verifyPasswordPBKDF2,
+} from '../security/securityControls';
+import { validateHospitalPassword } from '../auth/passwordPolicy';
 import { db, isFirebaseConfigured } from '../../lib/firebase';
 import { collection, doc, getDoc, getDocs, setDoc, deleteDoc } from 'firebase/firestore';
 
@@ -20,6 +29,21 @@ export interface MasterAdminActor {
   fullName: string;
   role: HospitalAdminRole | string;
 }
+
+export interface SpecialityCount {
+  name: string;
+  count: number;
+  label: string;
+}
+
+export interface HospitalDoctorCount {
+  hospital: MasterHospitalRecord;
+  doctorCount: number;
+  label: string;
+}
+
+export const MASTER_SYNC_EVENT = 'olmera:master-sync';
+const MASTER_SYNC_CHANNEL = 'olmera_master_admin_sync';
 
 export interface CreditSummary {
   availableCredits: number;
@@ -53,17 +77,61 @@ export interface MasterPatientRecord {
   updatedAt: string;
 }
 
+export interface DoctorDocumentItem {
+  name: string;
+  type: string;
+  uploadedAt: string;
+}
+
+export interface DoctorStatusHistoryEntry {
+  id: string;
+  fromStatus: string;
+  toStatus: string;
+  actorEmail: string;
+  actorRole: string;
+  notes?: string;
+  timestamp: string;
+}
+
+export interface DoctorNotificationRecord {
+  id: string;
+  doctorId: string;
+  toEmail: string;
+  subject: string;
+  body: string;
+  status: 'sent';
+  sentAt: string;
+}
+
 export interface MasterDoctorRecord {
   id: string;
   fullName: string;
   email: string;
   phone: string;
+  department?: string;
   specialization: string;
   qualification: string;
   experienceYears: number;
   hospitalName: string;
+  isCustomHospital?: boolean;
+  customHospitalName?: string;
   hierarchyRole: 'senior_consultant' | 'junior_resident';
-  status: 'active' | 'deactivated';
+  status: 'active' | 'pending_approval' | 'rejected' | 'deactivated';
+  licenseNumber?: string;
+  uploadedDocuments?: DoctorDocumentItem[];
+  requestedAt?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  rejectionReason?: string;
+  isDeleted?: boolean;
+  deletedAt?: string;
+  deletedBy?: string;
+  statusHistory?: DoctorStatusHistoryEntry[];
+  available_days?: string[];
+  available_hours_start?: string;
+  available_hours_end?: string;
+  slot_duration_minutes?: number;
+  slot_windows?: DoctorSlotWindow[];
   createdAt: string;
   updatedAt: string;
 }
@@ -85,6 +153,23 @@ const CREDITS_SUMMARY_KEY = 'olmera_master_credits_summary_v1';
 const CREDITS_HISTORY_KEY = 'olmera_master_credits_history_v1';
 const PATIENTS_KEY = 'olmera_master_patients_v1';
 const DOCTORS_KEY = 'olmera_master_doctors_v1';
+const DOCTORS_ENC_KEY = 'olmera_master_doctors_enc_v1';
+const USER_PASSWORDS_KEY = 'olmera_user_passwords_v1';
+
+export interface ManagedUserPasswordRecord {
+  accountId: string;
+  email: string;
+  fullName: string;
+  accountType: 'patient' | 'doctor';
+  passwordHash: string;
+  passwordSalt: string;
+  mustChangePassword: boolean;
+  resetToken?: string;
+  resetTokenExpiresAt?: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+const DOCTOR_NOTIFICATIONS_KEY = 'olmera_doctor_notifications_v1';
 const HOSPITALS_KEY = 'olmera_master_hospitals_v1';
 
 const DEFAULT_CREDITS_SUMMARY: CreditSummary = {
@@ -172,10 +257,11 @@ const DEFAULT_PATIENTS: MasterPatientRecord[] = [
 const DEFAULT_DOCTORS: MasterDoctorRecord[] = [
   {
     id: 'doc-sr-01',
-    fullName: 'Dr. A Suresh',
+    fullName: 'Dr. Suresh',
     email: 'suresh.a@olmera.health',
     phone: '+91 891 274 8810',
-    specialization: 'Interventional Cardiology',
+    department: 'Cardiology',
+    specialization: 'Cardiology',
     qualification: 'MBBS, MD, DM (Cardiology)',
     experienceYears: 18,
     hospitalName: 'Olmera Institute of Medical Sciences',
@@ -185,32 +271,19 @@ const DEFAULT_DOCTORS: MasterDoctorRecord[] = [
     updatedAt: '2026-11-20T09:30:00.000Z',
   },
   {
-    id: 'doc-jr-01',
-    fullName: 'Dr. Rahul Varma',
-    email: 'rahul.varma@olmera.health',
+    id: 'doc-sr-02',
+    fullName: 'Dr. Abhilash',
+    email: 'abhilash@olmera.health',
     phone: '+91 98480 41209',
+    department: 'Internal Medicine',
     specialization: 'Internal Medicine',
-    qualification: 'MBBS, MD Resident',
-    experienceYears: 3,
-    hospitalName: 'Olmera Institute of Medical Sciences',
-    hierarchyRole: 'junior_resident',
+    qualification: 'MBBS, MD (Internal Medicine)',
+    experienceYears: 12,
+    hospitalName: 'Olmera Center for Health',
+    hierarchyRole: 'senior_consultant',
     status: 'active',
     createdAt: '2026-02-14T10:00:00.000Z',
     updatedAt: '2026-11-21T14:20:00.000Z',
-  },
-  {
-    id: 'doc-jr-02',
-    fullName: 'Dr. Sneha Reddy',
-    email: 'sneha.reddy@olmera.health',
-    phone: '+91 98491 77320',
-    specialization: 'Preventive Cardiology',
-    qualification: 'MBBS, DNB Resident',
-    experienceYears: 2,
-    hospitalName: 'Olmera Center for Health',
-    hierarchyRole: 'junior_resident',
-    status: 'active',
-    createdAt: '2026-04-02T09:15:00.000Z',
-    updatedAt: '2026-11-22T11:00:00.000Z',
   },
 ];
 
@@ -266,6 +339,131 @@ const DEFAULT_HOSPITALS: MasterHospitalRecord[] = [
 ];
 
 const memoryAdminStore = new Map<string, unknown>();
+const masterListeners = new Set<() => void>();
+let syncChannel: BroadcastChannel | null = null;
+
+if (typeof window !== 'undefined') {
+  if (typeof BroadcastChannel !== 'undefined') {
+    try {
+      syncChannel = new BroadcastChannel(MASTER_SYNC_CHANNEL);
+      syncChannel.onmessage = (event) => {
+        if (event?.data?.key && event?.data?.payload !== undefined) {
+          memoryAdminStore.set(event.data.key, cloneValue(event.data.payload));
+        }
+        masterListeners.forEach((cb) => {
+          try { cb(); } catch { /* ignore listener errors */ }
+        });
+      };
+    } catch {
+      syncChannel = null;
+    }
+  }
+}
+
+function notifyMasterListeners(key?: string, payload?: unknown): void {
+  masterListeners.forEach((cb) => {
+    try { cb(); } catch { /* ignore listener errors */ }
+  });
+  if (typeof window !== 'undefined') {
+    try {
+      window.dispatchEvent(new CustomEvent(MASTER_SYNC_EVENT, { detail: { key } }));
+    } catch { /* ignore */ }
+  }
+  if (syncChannel && key) {
+    try {
+      syncChannel.postMessage({ key, payload: cloneValue(payload) });
+    } catch { /* ignore */ }
+  }
+}
+
+export function buildDefaultDoctorSlotWindows(
+  hospitalName: string,
+  durationMinutes = 20
+): DoctorSlotWindow[] {
+  const safeDuration = Number.isFinite(Number(durationMinutes)) ? Math.max(5, Math.min(120, Number(durationMinutes))) : 20;
+  const facility = (hospitalName || 'Olmera Center for Health').trim();
+  return [
+    {
+      id: 'default-in-person',
+      slotType: 'In-person',
+      startTime: '09:00',
+      endTime: '13:00',
+      durationMinutes: safeDuration,
+      locationName: facility,
+    },
+    {
+      id: 'default-tele',
+      slotType: 'Tele-consultation',
+      startTime: '17:00',
+      endTime: '20:00',
+      durationMinutes: safeDuration,
+      locationName: 'Tele-consultation (Remote PSTN / Video)',
+    },
+  ];
+}
+
+function normalizeDoctorRecord(item: MasterDoctorRecord): MasterDoctorRecord {
+  const legacy = item as unknown as Record<string, any>;
+  const specialization = item.specialization || legacy.specialty || item.department || 'General Medicine';
+  const hospitalName = item.hospitalName || legacy.hospital_name || 'Olmera Network Facility';
+  const duration = Number.isFinite(Number(item.slot_duration_minutes)) ? Number(item.slot_duration_minutes) : 20;
+  const availableDays =
+    Array.isArray(item.available_days) && item.available_days.length > 0
+      ? item.available_days
+      : ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const slotWindows =
+    Array.isArray(item.slot_windows) && item.slot_windows.length > 0
+      ? item.slot_windows
+      : buildDefaultDoctorSlotWindows(hospitalName, duration);
+  return {
+    ...item,
+    fullName: item.fullName || legacy.name || 'Specialist',
+    email: item.email || '',
+    phone: item.phone || '',
+    department: item.department || specialization,
+    specialization,
+    qualification: item.qualification || legacy.education || 'MBBS, MD',
+    experienceYears: Number.isFinite(Number(item.experienceYears)) ? Number(item.experienceYears) : 0,
+    hospitalName,
+    hierarchyRole: item.hierarchyRole || 'senior_consultant',
+    status: item.status || 'active',
+    available_days: availableDays,
+    available_hours_start: item.available_hours_start || '09:00',
+    available_hours_end: item.available_hours_end || '17:00',
+    slot_duration_minutes: duration,
+    slot_windows: slotWindows,
+  };
+}
+
+function deduplicateDoctors(list: MasterDoctorRecord[]): MasterDoctorRecord[] {
+  const seen = new Set<string>();
+  const result: MasterDoctorRecord[] = [];
+  for (const rawItem of list) {
+    if (!rawItem) continue;
+    const item = normalizeDoctorRecord(rawItem);
+    const emailKey = (item.email || '').trim().toLowerCase();
+    const idKey = (item.id || '').trim().toLowerCase();
+    const key = emailKey || idKey;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    result.push(item);
+  }
+  return result;
+}
+
+function deduplicateHospitals(list: MasterHospitalRecord[]): MasterHospitalRecord[] {
+  const seen = new Set<string>();
+  const result: MasterHospitalRecord[] = [];
+  for (const item of list) {
+    const codeKey = (item.code || '').trim().toLowerCase();
+    const nameKey = (item.name || '').trim().toLowerCase();
+    const key = nameKey || codeKey || item.id;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    result.push(item);
+  }
+  return result;
+}
 
 function cloneValue<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
@@ -281,13 +479,39 @@ function readStore<T>(key: string, fallback: T): T {
 }
 
 function writeStore<T>(key: string, value: T): void {
-  memoryAdminStore.set(key, cloneValue(value));
+  const cloned = cloneValue(value);
+  memoryAdminStore.set(key, cloned);
+  if (key === DOCTORS_KEY && typeof localStorage !== 'undefined' && typeof crypto !== 'undefined' && crypto.subtle) {
+    e2eeService
+      .encryptWithPassphrase(JSON.stringify(value), 'olmera-master-admin-vault-v1')
+      .then((envelope) => {
+        localStorage.setItem(DOCTORS_ENC_KEY, JSON.stringify(envelope));
+      })
+      .catch(() => {});
+  }
+  notifyMasterListeners(key, cloned);
+}
+
+function stripUndefined<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map(item => stripUndefined(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    const cleaned: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        cleaned[k] = stripUndefined(v);
+      }
+    }
+    return cleaned as T;
+  }
+  return value;
 }
 
 async function persistFirestoreDoc(collectionName: string, docId: string, data: Record<string, any>): Promise<void> {
   if (!isFirebaseConfigured) return;
   try {
-    await setDoc(doc(db, collectionName, docId), data, { merge: true });
+    await setDoc(doc(db, collectionName, docId), stripUndefined(data), { merge: true });
   } catch (e) {
     console.warn(`Firestore write skipped (${collectionName}/${docId}):`, e);
   }
@@ -337,7 +561,34 @@ export class MasterAdminService {
       }
       const drsSnap = await getDocs(collection(db, 'doctors'));
       if (!drsSnap.empty) {
-        writeStore(DOCTORS_KEY, drsSnap.docs.map(d => ({ id: d.id, ...d.data() })) as MasterDoctorRecord[]);
+        const rawDocs = drsSnap.docs.map(d => ({ id: d.id, ...d.data() })) as MasterDoctorRecord[];
+        const verifiedDocs = rawDocs.filter(d => {
+          const isLegacySeedId = /^doc-\d+$/i.test(d.id || '');
+          const hasMasterRole = Boolean(d.hierarchyRole);
+          const nameLower = (d.fullName || (d as any).name || '').toLowerCase();
+          const isBaselineVerified =
+            d.id === 'doc-sr-01' ||
+            d.id === 'doc-sr-02' ||
+            nameLower.includes('suresh') ||
+            nameLower.includes('abhilash');
+          return isBaselineVerified || (hasMasterRole && !isLegacySeedId);
+        });
+        const mergedDocs = [...verifiedDocs];
+        for (const baseDoc of DEFAULT_DOCTORS) {
+          const baseKey = baseDoc.id === 'doc-sr-01' ? 'suresh' : 'abhilash';
+          const alreadyExists = mergedDocs.some(d => {
+            const nameLower = (d.fullName || (d as any).name || '').toLowerCase();
+            return (
+              d.id === baseDoc.id ||
+              (d.email && d.email.toLowerCase() === baseDoc.email.toLowerCase()) ||
+              nameLower.includes(baseKey)
+            );
+          });
+          if (!alreadyExists) {
+            mergedDocs.push(baseDoc);
+          }
+        }
+        writeStore(DOCTORS_KEY, mergedDocs);
       }
       const hospSnap = await getDocs(collection(db, 'hospitals'));
       if (!hospSnap.empty) {
@@ -369,6 +620,85 @@ export class MasterAdminService {
       return 'Access Denied: Restricted exclusively to Master Admin users.';
     }
     return null;
+  }
+
+  private async enforceDoctorPermission(
+    actor: MasterAdminActor,
+    permission: 'doctors:manage' | 'doctors:approve' | 'doctors:delete',
+    actionDesc: string
+  ): Promise<string | null> {
+    if (this.isMasterAdmin(actor)) return null;
+    if (hasHospitalPermission(actor?.role as HospitalAdminRole, permission)) return null;
+    await auditLogger.logEvent({
+      eventType: 'ACCESS_DENIED',
+      status: 'blocked',
+      staffId: actor?.staffId || 'UNKNOWN',
+      email: actor?.email || 'UNKNOWN',
+      role: String(actor?.role || 'unauthorized'),
+      details: `RBAC Denied: Role "${actor?.role || 'unauthorized'}" lacks "${permission}" for "${actionDesc}".`,
+    });
+    return `Access Denied: Missing "${permission}" permission for ${actionDesc}.`;
+  }
+
+  private appendStatusHistory(
+    existing: DoctorStatusHistoryEntry[] | undefined,
+    fromStatus: string,
+    toStatus: string,
+    actorEmail: string,
+    actorRole: string,
+    notes?: string
+  ): DoctorStatusHistoryEntry[] {
+    const entry: DoctorStatusHistoryEntry = {
+      id: `dsh-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      fromStatus,
+      toStatus,
+      actorEmail,
+      actorRole,
+      ...(notes ? { notes } : {}),
+      timestamp: new Date().toISOString(),
+    };
+    return [entry, ...(existing || [])];
+  }
+
+  private async dispatchStatusNotification(
+    record: MasterDoctorRecord,
+    newStatus: MasterDoctorRecord['status'],
+    notes?: string
+  ): Promise<DoctorNotificationRecord> {
+    const subjectMap: Record<MasterDoctorRecord['status'], string> = {
+      active: 'Olmera Doctor Portal Registration Approved',
+      rejected: 'Olmera Doctor Portal Registration Update',
+      deactivated: 'Olmera Doctor Portal Account Deactivated',
+      pending_approval: 'Olmera Doctor Portal Registration Received',
+    };
+    const bodyMap: Record<MasterDoctorRecord['status'], string> = {
+      active: `Dear ${record.fullName}, your registration as ${record.hierarchyRole === 'senior_consultant' ? 'Senior Consultant' : 'Junior Resident'} has been approved by the Master Admin. You may now sign in to the Doctor Portal.`,
+      rejected: `Dear ${record.fullName}, your registration request was declined by the Master Admin.${notes ? ` Review notes: ${notes}` : ''}`,
+      deactivated: `Dear ${record.fullName}, your Doctor Portal access has been deactivated by the Master Admin.`,
+      pending_approval: `Dear ${record.fullName}, your registration request has been received and queued for Master Admin approval.`,
+    };
+    const notification: DoctorNotificationRecord = {
+      id: `notif-${Date.now().toString(36)}`,
+      doctorId: record.id,
+      toEmail: record.email,
+      subject: subjectMap[newStatus],
+      body: bodyMap[newStatus],
+      status: 'sent',
+      sentAt: new Date().toISOString(),
+    };
+    const history = readStore<DoctorNotificationRecord[]>(DOCTOR_NOTIFICATIONS_KEY, []);
+    history.unshift(notification);
+    writeStore(DOCTOR_NOTIFICATIONS_KEY, history);
+    await persistFirestoreDoc('mail', notification.id, {
+      to: [notification.toEmail],
+      message: { subject: notification.subject, text: notification.body },
+      sentAt: notification.sentAt,
+    });
+    return notification;
+  }
+
+  public getDoctorNotifications(): DoctorNotificationRecord[] {
+    return readStore<DoctorNotificationRecord[]>(DOCTOR_NOTIFICATIONS_KEY, []);
   }
 
   // -------------------------------------------------------------------------
@@ -628,22 +958,86 @@ export class MasterAdminService {
   // -------------------------------------------------------------------------
   // DOCTORS CRUD
   // -------------------------------------------------------------------------
-  public getDoctors(): MasterDoctorRecord[] {
-    return readStore<MasterDoctorRecord[]>(DOCTORS_KEY, DEFAULT_DOCTORS);
+  public subscribe(listener: () => void): () => void {
+    masterListeners.add(listener);
+    return () => {
+      masterListeners.delete(listener);
+    };
+  }
+
+  public getDoctors(includeArchived = false): MasterDoctorRecord[] {
+    const all = deduplicateDoctors(readStore<MasterDoctorRecord[]>(DOCTORS_KEY, DEFAULT_DOCTORS));
+    return includeArchived ? all : all.filter(d => !d.isDeleted);
+  }
+
+  public getActiveDoctors(): MasterDoctorRecord[] {
+    return this.getDoctors(false).filter(d => d.status === 'active' && !d.isDeleted);
+  }
+
+  public getSpecialityCounts(): SpecialityCount[] {
+    const active = this.getActiveDoctors();
+    const map = new Map<string, { name: string; count: number }>();
+    for (const doc of active) {
+      const raw = (doc.specialization || doc.department || '').trim();
+      if (!raw) continue;
+      const key = raw.toLowerCase();
+      const existing = map.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        map.set(key, { name: raw, count: 1 });
+      }
+    }
+    return Array.from(map.values())
+      .filter(item => item.count > 0)
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+      .map(item => ({
+        name: item.name,
+        count: item.count,
+        label: `${item.name} – ${item.count}`,
+      }));
+  }
+
+  public getActiveSpecialityNames(): string[] {
+    return this.getSpecialityCounts().map(s => s.name);
+  }
+
+  public getHospitalDoctorCounts(): HospitalDoctorCount[] {
+    const hospitals = this.getHospitals().filter(h => h.status === 'operational');
+    const activeDoctors = this.getActiveDoctors();
+    return hospitals.map(hospital => {
+      const hName = hospital.name.trim().toLowerCase();
+      const doctorCount = activeDoctors.filter(
+        d => (d.hospitalName || '').trim().toLowerCase() === hName
+      ).length;
+      return {
+        hospital,
+        doctorCount,
+        label: `${hospital.name} – ${doctorCount}`,
+      };
+    });
+  }
+
+  public getArchivedDoctors(): MasterDoctorRecord[] {
+    return deduplicateDoctors(readStore<MasterDoctorRecord[]>(DOCTORS_KEY, DEFAULT_DOCTORS)).filter(
+      d => d.isDeleted === true
+    );
   }
 
   public async addDoctor(
     actor: MasterAdminActor,
     input: Omit<MasterDoctorRecord, 'id' | 'createdAt' | 'updatedAt'>
   ): Promise<{ success: boolean; record?: MasterDoctorRecord; error?: string }> {
-    const rbacError = await this.enforceMasterRbac(actor, 'ADD_DOCTOR');
+    const rbacError = await this.enforceDoctorPermission(actor, 'doctors:manage', 'ADD_DOCTOR');
     if (rbacError) return { success: false, error: rbacError };
 
     const fullName = sanitizePlainText(input.fullName, 120);
     const email = sanitizePlainText(input.email, 254).toLowerCase();
     const specialization = sanitizePlainText(input.specialization, 100);
+    const department = sanitizePlainText(input.department || input.specialization, 100);
     const qualification = sanitizePlainText(input.qualification, 120);
     const hospitalName = sanitizePlainText(input.hospitalName, 140);
+    const licenseNumber = sanitizePlainText(input.licenseNumber || '', 60);
     const exp = Number(input.experienceYears);
 
     if (fullName.length < 2) return { success: false, error: 'Doctor full name is required.' };
@@ -651,29 +1045,43 @@ export class MasterAdminService {
     if (specialization.length < 2) return { success: false, error: 'Specialization is required.' };
     if (!Number.isFinite(exp) || exp < 0 || exp > 65) return { success: false, error: 'Experience years must be between 0 and 65.' };
 
-    const list = this.getDoctors();
-    if (list.some(d => d.email.toLowerCase() === email)) {
+    const list = this.getDoctors(true);
+    if (list.some(d => !d.isDeleted && d.email.toLowerCase() === email)) {
       return { success: false, error: 'A doctor with this email is already registered.' };
     }
 
     const now = new Date().toISOString();
+    const initialStatus = input.status || 'active';
     const record: MasterDoctorRecord = {
       id: `doc-${Date.now().toString(36)}`,
       fullName,
       email,
       phone: sanitizePlainText(input.phone || '+91 891 000 0000', 30),
+      department,
       specialization,
       qualification: qualification || 'MBBS, MD',
       experienceYears: exp,
       hospitalName: hospitalName || 'Olmera Institute of Medical Sciences',
       hierarchyRole: input.hierarchyRole || 'senior_consultant',
-      status: input.status || 'active',
+      status: initialStatus,
+      ...(licenseNumber ? { licenseNumber } : {}),
+      ...(input.uploadedDocuments ? { uploadedDocuments: input.uploadedDocuments } : {}),
+      isDeleted: false,
+      statusHistory: this.appendStatusHistory(
+        undefined,
+        'none',
+        initialStatus,
+        actor.email,
+        String(actor.role),
+        'Doctor account created via Master Admin Portal'
+      ),
       createdAt: now,
       updatedAt: now,
     };
 
     list.unshift(record);
     writeStore(DOCTORS_KEY, list);
+    doctorManagementService.syncDoctorFromMasterAdmin(record);
     await persistFirestoreDoc('doctors', record.id, record as unknown as Record<string, any>);
 
     await auditLogger.logEvent({
@@ -682,43 +1090,259 @@ export class MasterAdminService {
       staffId: actor.staffId,
       email: actor.email,
       role: String(actor.role),
-      details: `Added doctor "${record.fullName}" (${record.specialization}, ${record.id}).`,
+      details: `Added doctor "${record.fullName}" (${record.specialization}, ${record.id}, status: ${record.status}).`,
     });
 
     return { success: true, record };
   }
 
-  public async updateDoctor(
-    actor: MasterAdminActor,
-    id: string,
-    updates: Partial<Omit<MasterDoctorRecord, 'id' | 'createdAt' | 'updatedAt'>>
-  ): Promise<{ success: boolean; record?: MasterDoctorRecord; error?: string }> {
-    const rbacError = await this.enforceMasterRbac(actor, 'EDIT_DOCTOR');
-    if (rbacError) return { success: false, error: rbacError };
+  /**
+   * Submit a new doctor or junior doctor registration request for Master Admin approval.
+   * Newly registered doctors CANNOT log in until approved by the Master Admin.
+   */
+  public validateHospitalNameUnique(name: string): { valid: boolean; normalized: string; error?: string } {
+    const normalized = sanitizePlainText(name, 140).trim();
+    if (normalized.length < 3) {
+      return {
+        valid: false,
+        normalized,
+        error: 'Please enter a valid full hospital name (at least 3 characters).',
+      };
+    }
+    const lower = normalized.toLowerCase();
+    const duplicate = this.getHospitals().find(h => h.name.trim().toLowerCase() === lower);
+    if (duplicate) {
+      return {
+        valid: false,
+        normalized,
+        error: `Hospital "${duplicate.name}" already exists in the official hospital list.`,
+      };
+    }
+    return { valid: true, normalized };
+  }
 
-    const list = this.getDoctors();
-    const idx = list.findIndex(d => d.id === id);
-    if (idx === -1) return { success: false, error: 'Doctor record not found.' };
+  public async submitDoctorRegistrationRequest(input: {
+    fullName: string;
+    email: string;
+    phone?: string;
+    department?: string;
+    specialization?: string;
+    qualification?: string;
+    experienceYears?: number;
+    hospitalName?: string;
+    isCustomHospital?: boolean;
+    customHospitalName?: string;
+    hierarchyRole?: 'senior_consultant' | 'junior_resident';
+    licenseNumber?: string;
+    uploadedDocuments?: DoctorDocumentItem[];
+  }): Promise<{ success: boolean; record?: MasterDoctorRecord; error?: string }> {
+    const fullName = sanitizePlainText(input.fullName, 120);
+    const email = sanitizePlainText(input.email, 254).toLowerCase();
+    const specialization = sanitizePlainText(input.specialization || 'General Medicine', 100);
+    const department = sanitizePlainText(input.department || specialization, 100);
+    const qualification = sanitizePlainText(input.qualification || 'MBBS', 120);
+    const isCustomHospital = Boolean(input.isCustomHospital);
+    let hospitalName = sanitizePlainText(input.hospitalName || 'Olmera Institute of Medical Sciences', 140);
+    let customHospitalName: string | undefined;
 
-    if (updates.email && !validateEmailAddress(updates.email)) {
-      return { success: false, error: 'Invalid email address.' };
+    if (isCustomHospital) {
+      const check = this.validateHospitalNameUnique(input.customHospitalName || input.hospitalName || '');
+      if (!check.valid) {
+        return { success: false, error: check.error };
+      }
+      hospitalName = check.normalized;
+      customHospitalName = check.normalized;
     }
 
+    const licenseNumber = sanitizePlainText(input.licenseNumber || '', 60);
+    const exp = Number.isFinite(Number(input.experienceYears)) ? Number(input.experienceYears) : 1;
+
+    if (fullName.length < 2) return { success: false, error: 'Doctor full name is required.' };
+    if (!validateEmailAddress(email)) return { success: false, error: 'Valid doctor email is required.' };
+
+    const list = this.getDoctors(true);
+    const existingIdx = list.findIndex(d => !d.isDeleted && d.email.toLowerCase() === email);
+    const now = new Date().toISOString();
+
+    if (existingIdx !== -1) {
+      const existing = list[existingIdx];
+      if (existing.status === 'active') {
+        return { success: false, error: 'A doctor account with this email is already active.' };
+      }
+      if (existing.status === 'pending_approval') {
+        return { success: false, error: 'Your registration request is already pending Master Admin approval.' };
+      }
+      const prevStatus = existing.status;
+      list[existingIdx] = {
+        ...existing,
+        fullName,
+        phone: sanitizePlainText(input.phone || existing.phone, 30),
+        department,
+        specialization,
+        qualification,
+        experienceYears: exp,
+        hospitalName,
+        isCustomHospital,
+        ...(customHospitalName ? { customHospitalName } : { customHospitalName: undefined }),
+        hierarchyRole: input.hierarchyRole || existing.hierarchyRole,
+        ...(licenseNumber ? { licenseNumber } : {}),
+        ...(input.uploadedDocuments ? { uploadedDocuments: input.uploadedDocuments } : {}),
+        status: 'pending_approval',
+        requestedAt: now,
+        rejectionReason: undefined,
+        statusHistory: this.appendStatusHistory(
+          existing.statusHistory,
+          prevStatus,
+          'pending_approval',
+          email,
+          input.hierarchyRole || existing.hierarchyRole,
+          'Re-submitted registration request'
+        ),
+        updatedAt: now,
+      };
+      writeStore(DOCTORS_KEY, list);
+      doctorManagementService.syncDoctorFromMasterAdmin(list[existingIdx]);
+      await this.dispatchStatusNotification(list[existingIdx], 'pending_approval');
+      await persistFirestoreDoc('doctors', list[existingIdx].id, list[existingIdx] as unknown as Record<string, any>);
+      return { success: true, record: list[existingIdx] };
+    }
+
+    const record: MasterDoctorRecord = {
+      id: `doc-req-${Date.now().toString(36)}`,
+      fullName,
+      email,
+      phone: sanitizePlainText(input.phone || '+91 00000 00000', 30),
+      department,
+      specialization,
+      qualification,
+      experienceYears: Math.max(0, Math.min(65, exp)),
+      hospitalName,
+      ...(isCustomHospital ? { isCustomHospital: true, customHospitalName } : {}),
+      hierarchyRole: input.hierarchyRole || 'junior_resident',
+      status: 'pending_approval',
+      ...(licenseNumber ? { licenseNumber } : {}),
+      uploadedDocuments: input.uploadedDocuments || [
+        { name: `${fullName.replace(/\s+/g, '_')}_Medical_License.pdf`, type: 'Medical License', uploadedAt: now }
+      ],
+      requestedAt: now,
+      isDeleted: false,
+      statusHistory: this.appendStatusHistory(
+        undefined,
+        'unregistered',
+        'pending_approval',
+        email,
+        input.hierarchyRole || 'junior_resident',
+        'Submitted registration request for Master Admin review'
+      ),
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    list.unshift(record);
+    writeStore(DOCTORS_KEY, list);
+    doctorManagementService.syncDoctorFromMasterAdmin(record);
+    await this.dispatchStatusNotification(record, 'pending_approval');
+    await persistFirestoreDoc('doctors', record.id, record as unknown as Record<string, any>);
+
+    await auditLogger.logEvent({
+      eventType: 'ELEVATED_ACTION',
+      status: 'success',
+      email: record.email,
+      role: record.hierarchyRole,
+      details: `Doctor registration request submitted by "${record.fullName}" (${record.email}, ${record.hierarchyRole}) — pending Master Admin approval.`,
+    });
+
+    return { success: true, record };
+  }
+
+  public getPendingDoctorRequests(): MasterDoctorRecord[] {
+    return this.getDoctors().filter(d => d.status === 'pending_approval');
+  }
+
+  public async approveDoctor(
+    actor: MasterAdminActor,
+    id: string,
+    notes?: string
+  ): Promise<{
+    success: boolean;
+    record?: MasterDoctorRecord;
+    hospitalRecord?: MasterHospitalRecord;
+    hospitalAdded?: boolean;
+    error?: string;
+  }> {
+    const rbacError = await this.enforceDoctorPermission(actor, 'doctors:approve', 'APPROVE_DOCTOR');
+    if (rbacError) return { success: false, error: rbacError };
+
+    const list = this.getDoctors(true);
+    const idx = list.findIndex(d => d.id === id);
+    if (idx === -1) return { success: false, error: 'Doctor registration record not found.' };
+
+    const target = list[idx];
+    let hospitalRecord: MasterHospitalRecord | undefined;
+    let hospitalAdded = false;
+
+    if (target.isCustomHospital && (target.customHospitalName || target.hospitalName)) {
+      const requestedHospital = target.customHospitalName || target.hospitalName;
+      const uniqueCheck = this.validateHospitalNameUnique(requestedHospital);
+      if (uniqueCheck.valid) {
+        const currentHospitals = this.getHospitals();
+        const codePrefix = uniqueCheck.normalized
+          .replace(/[^A-Za-z]/g, '')
+          .slice(0, 4)
+          .toUpperCase() || 'HOSP';
+        const uniqueCode = `${codePrefix}-${String(currentHospitals.length + 1).padStart(2, '0')}`;
+        const hospNow = new Date().toISOString();
+        hospitalRecord = {
+          id: `hosp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+          name: uniqueCheck.normalized,
+          city: 'Partner Campus',
+          code: uniqueCode,
+          totalBeds: 100,
+          icuBeds: 15,
+          contactEmail: target.email,
+          status: 'operational',
+          createdAt: hospNow,
+          updatedAt: hospNow,
+        };
+        currentHospitals.unshift(hospitalRecord);
+        writeStore(HOSPITALS_KEY, currentHospitals);
+        await persistFirestoreDoc('hospitals', hospitalRecord.id, hospitalRecord as unknown as Record<string, any>);
+        hospitalAdded = true;
+
+        await auditLogger.logEvent({
+          eventType: 'ELEVATED_ACTION',
+          status: 'success',
+          staffId: actor.staffId,
+          email: actor.email,
+          role: String(actor.role),
+          details: `Approved custom hospital "${hospitalRecord.name}" (${hospitalRecord.code}) from doctor registration "${target.fullName}" and added to official hospital list.`,
+        });
+      }
+    }
+
+    const prevStatus = list[idx].status;
+    const now = new Date().toISOString();
     list[idx] = {
       ...list[idx],
-      ...(updates.fullName !== undefined ? { fullName: sanitizePlainText(updates.fullName, 120) } : {}),
-      ...(updates.email !== undefined ? { email: sanitizePlainText(updates.email, 254).toLowerCase() } : {}),
-      ...(updates.phone !== undefined ? { phone: sanitizePlainText(updates.phone, 30) } : {}),
-      ...(updates.specialization !== undefined ? { specialization: sanitizePlainText(updates.specialization, 100) } : {}),
-      ...(updates.qualification !== undefined ? { qualification: sanitizePlainText(updates.qualification, 120) } : {}),
-      ...(updates.experienceYears !== undefined ? { experienceYears: Number(updates.experienceYears) } : {}),
-      ...(updates.hospitalName !== undefined ? { hospitalName: sanitizePlainText(updates.hospitalName, 140) } : {}),
-      ...(updates.hierarchyRole !== undefined ? { hierarchyRole: updates.hierarchyRole } : {}),
-      ...(updates.status !== undefined ? { status: updates.status } : {}),
-      updatedAt: new Date().toISOString(),
+      isDeleted: false,
+      status: 'active',
+      reviewedBy: actor.email,
+      reviewedAt: now,
+      rejectionReason: undefined,
+      statusHistory: this.appendStatusHistory(
+        list[idx].statusHistory,
+        prevStatus,
+        'active',
+        actor.email,
+        String(actor.role),
+        notes || 'Approved by Master Admin'
+      ),
+      updatedAt: now,
     };
 
     writeStore(DOCTORS_KEY, list);
+    doctorManagementService.syncDoctorFromMasterAdmin(list[idx]);
+    await this.dispatchStatusNotification(list[idx], 'active', notes);
     await persistFirestoreDoc('doctors', list[idx].id, list[idx] as unknown as Record<string, any>);
 
     await auditLogger.logEvent({
@@ -727,25 +1351,48 @@ export class MasterAdminService {
       staffId: actor.staffId,
       email: actor.email,
       role: String(actor.role),
-      details: `Updated doctor record "${list[idx].fullName}" (${id}).`,
+      details: `Approved doctor registration for "${list[idx].fullName}" (${list[idx].email}, ${list[idx].hierarchyRole}). Notification email dispatched.`,
     });
 
-    return { success: true, record: list[idx] };
+    return { success: true, record: list[idx], hospitalRecord, hospitalAdded };
   }
 
-  public async deleteDoctor(
+  public async rejectDoctor(
     actor: MasterAdminActor,
-    id: string
-  ): Promise<{ success: boolean; error?: string }> {
-    const rbacError = await this.enforceMasterRbac(actor, 'DELETE_DOCTOR');
+    id: string,
+    reason?: string
+  ): Promise<{ success: boolean; record?: MasterDoctorRecord; error?: string }> {
+    const rbacError = await this.enforceDoctorPermission(actor, 'doctors:approve', 'REJECT_DOCTOR');
     if (rbacError) return { success: false, error: rbacError };
 
-    const list = this.getDoctors();
-    const target = list.find(d => d.id === id);
-    if (!target) return { success: false, error: 'Doctor record not found.' };
+    const list = this.getDoctors(true);
+    const idx = list.findIndex(d => d.id === id);
+    if (idx === -1) return { success: false, error: 'Doctor registration record not found.' };
 
-    writeStore(DOCTORS_KEY, list.filter(d => d.id !== id));
-    await deleteFirestoreDoc('doctors', id);
+    const prevStatus = list[idx].status;
+    const cleanReason = sanitizePlainText(reason || 'Registration declined by Master Admin.', 240);
+    const now = new Date().toISOString();
+    list[idx] = {
+      ...list[idx],
+      status: 'rejected',
+      reviewedBy: actor.email,
+      reviewedAt: now,
+      rejectionReason: cleanReason,
+      statusHistory: this.appendStatusHistory(
+        list[idx].statusHistory,
+        prevStatus,
+        'rejected',
+        actor.email,
+        String(actor.role),
+        cleanReason
+      ),
+      updatedAt: now,
+    };
+
+    writeStore(DOCTORS_KEY, list);
+    doctorManagementService.syncDoctorFromMasterAdmin(list[idx]);
+    await this.dispatchStatusNotification(list[idx], 'rejected', cleanReason);
+    await persistFirestoreDoc('doctors', list[idx].id, list[idx] as unknown as Record<string, any>);
 
     await auditLogger.logEvent({
       eventType: 'ELEVATED_ACTION',
@@ -753,17 +1400,313 @@ export class MasterAdminService {
       staffId: actor.staffId,
       email: actor.email,
       role: String(actor.role),
-      details: `Deleted doctor record "${target.fullName}" (${id}).`,
+      details: `Rejected doctor registration for "${list[idx].fullName}" (${list[idx].email}): ${cleanReason}. Notification email dispatched.`,
     });
 
-    return { success: true };
+    return { success: true, record: list[idx] };
+  }
+
+  /**
+   * Authoritative Master Admin gate for Doctor Portal login access.
+   * Only non-archived doctors with status === 'active' may access the Doctor Portal.
+   */
+  public checkDoctorLoginAccess(email: string): {
+    allowed: boolean;
+    status?: MasterDoctorRecord['status'];
+    reason?: string;
+    record?: MasterDoctorRecord;
+  } {
+    const cleanEmail = sanitizePlainText(email, 254).toLowerCase();
+    if (!cleanEmail) {
+      return { allowed: false, reason: 'Doctor email is required.' };
+    }
+
+    const record = this.getDoctors(true).find(d => d.email.toLowerCase() === cleanEmail);
+    if (!record) {
+      return {
+        allowed: false,
+        reason: 'No approved doctor account found for this email. Please submit a registration request and wait for Master Admin approval.',
+      };
+    }
+
+    if (record.isDeleted) {
+      return {
+        allowed: false,
+        status: 'deactivated',
+        record,
+        reason: 'This doctor account has been archived by the Master Admin and can no longer access the Doctor Portal.',
+      };
+    }
+
+    if (record.status === 'pending_approval') {
+      return {
+        allowed: false,
+        status: 'pending_approval',
+        record,
+        reason: 'Your doctor registration is pending Master Admin approval. You cannot access the Doctor Portal until approved.',
+      };
+    }
+
+    if (record.status === 'rejected') {
+      return {
+        allowed: false,
+        status: 'rejected',
+        record,
+        reason: record.rejectionReason
+          ? `Your doctor registration was rejected: ${record.rejectionReason}`
+          : 'Your doctor registration request was rejected by the Master Admin.',
+      };
+    }
+
+    if (record.status === 'deactivated') {
+      return {
+        allowed: false,
+        status: 'deactivated',
+        record,
+        reason: 'Your doctor account has been deactivated by the Master Admin.',
+      };
+    }
+
+    return { allowed: true, status: 'active', record };
+  }
+
+  /**
+   * API endpoint guard for Doctor Portal operations.
+   */
+  public assertDoctorPortalApiAccess(email: string): {
+    allowed: boolean;
+    statusCode: 200 | 403;
+    error?: string;
+    record?: MasterDoctorRecord;
+  } {
+    const check = this.checkDoctorLoginAccess(email);
+    if (!check.allowed) {
+      return {
+        allowed: false,
+        statusCode: 403,
+        error: check.reason || '403 Forbidden: Doctor account is not approved for Doctor Portal API access.',
+      };
+    }
+    return { allowed: true, statusCode: 200, record: check.record };
+  }
+
+  public async updateDoctorSchedule(
+    doctorIdOrEmail: string,
+    schedule: {
+      available_days?: string[];
+      available_hours_start?: string;
+      available_hours_end?: string;
+      slot_duration_minutes?: number;
+      slot_windows?: DoctorSlotWindow[];
+    }
+  ): Promise<{ success: boolean; record?: MasterDoctorRecord; error?: string }> {
+    const key = (doctorIdOrEmail || '').trim().toLowerCase();
+    if (!key) return { success: false, error: 'Doctor identifier is required.' };
+
+    const list = this.getDoctors(true);
+    const idx = list.findIndex(
+      d => d.id.toLowerCase() === key || (d.email || '').trim().toLowerCase() === key
+    );
+    if (idx === -1) return { success: false, error: 'Doctor record not found.' };
+
+    const now = new Date().toISOString();
+    list[idx] = normalizeDoctorRecord({
+      ...list[idx],
+      ...(schedule.available_days ? { available_days: schedule.available_days } : {}),
+      ...(schedule.available_hours_start ? { available_hours_start: schedule.available_hours_start } : {}),
+      ...(schedule.available_hours_end ? { available_hours_end: schedule.available_hours_end } : {}),
+      ...(schedule.slot_duration_minutes ? { slot_duration_minutes: schedule.slot_duration_minutes } : {}),
+      ...(schedule.slot_windows ? { slot_windows: schedule.slot_windows } : {}),
+      updatedAt: now,
+    });
+
+    writeStore(DOCTORS_KEY, list);
+    await persistFirestoreDoc('doctors', list[idx].id, list[idx] as unknown as Record<string, any>);
+    return { success: true, record: list[idx] };
+  }
+
+  public async updateDoctor(
+    actor: MasterAdminActor,
+    id: string,
+    updates: Partial<Omit<MasterDoctorRecord, 'id' | 'createdAt' | 'updatedAt'>>
+  ): Promise<{ success: boolean; record?: MasterDoctorRecord; error?: string }> {
+    const rbacError = await this.enforceDoctorPermission(actor, 'doctors:manage', 'EDIT_DOCTOR');
+    if (rbacError) return { success: false, error: rbacError };
+
+    const list = this.getDoctors(true);
+    const idx = list.findIndex(d => d.id === id);
+    if (idx === -1) return { success: false, error: 'Doctor record not found.' };
+
+    if (updates.email && !validateEmailAddress(updates.email)) {
+      return { success: false, error: 'Invalid email address.' };
+    }
+
+    const prevStatus = list[idx].status;
+    const nextStatus = updates.status ?? prevStatus;
+    const statusChanged = nextStatus !== prevStatus;
+
+    list[idx] = {
+      ...list[idx],
+      ...(updates.fullName !== undefined ? { fullName: sanitizePlainText(updates.fullName, 120) } : {}),
+      ...(updates.email !== undefined ? { email: sanitizePlainText(updates.email, 254).toLowerCase() } : {}),
+      ...(updates.phone !== undefined ? { phone: sanitizePlainText(updates.phone, 30) } : {}),
+      ...(updates.department !== undefined ? { department: sanitizePlainText(updates.department, 100) } : {}),
+      ...(updates.specialization !== undefined ? { specialization: sanitizePlainText(updates.specialization, 100) } : {}),
+      ...(updates.qualification !== undefined ? { qualification: sanitizePlainText(updates.qualification, 120) } : {}),
+      ...(updates.experienceYears !== undefined ? { experienceYears: Number(updates.experienceYears) } : {}),
+      ...(updates.hospitalName !== undefined ? { hospitalName: sanitizePlainText(updates.hospitalName, 140) } : {}),
+      ...(updates.licenseNumber !== undefined ? { licenseNumber: sanitizePlainText(updates.licenseNumber, 60) } : {}),
+      ...(updates.hierarchyRole !== undefined ? { hierarchyRole: updates.hierarchyRole } : {}),
+      ...(updates.status !== undefined ? { status: updates.status } : {}),
+      ...(statusChanged
+        ? {
+            statusHistory: this.appendStatusHistory(
+              list[idx].statusHistory,
+              prevStatus,
+              nextStatus,
+              actor.email,
+              String(actor.role),
+              'Account status updated by administrator'
+            ),
+          }
+        : {}),
+      updatedAt: new Date().toISOString(),
+    };
+
+    writeStore(DOCTORS_KEY, list);
+    doctorManagementService.syncDoctorFromMasterAdmin(list[idx]);
+    if (statusChanged) {
+      await this.dispatchStatusNotification(list[idx], nextStatus);
+    }
+    await persistFirestoreDoc('doctors', list[idx].id, list[idx] as unknown as Record<string, any>);
+
+    await auditLogger.logEvent({
+      eventType: 'ELEVATED_ACTION',
+      status: 'success',
+      staffId: actor.staffId,
+      email: actor.email,
+      role: String(actor.role),
+      details: `Updated doctor record "${list[idx].fullName}" (${id})${statusChanged ? ` [status: ${prevStatus} -> ${nextStatus}]` : ''}.`,
+    });
+
+    return { success: true, record: list[idx] };
+  }
+
+  /**
+   * Soft-deletes and archives a doctor account while preserving immutable status history.
+   */
+  public async deleteDoctor(
+    actor: MasterAdminActor,
+    id: string
+  ): Promise<{ success: boolean; record?: MasterDoctorRecord; error?: string }> {
+    const rbacError = await this.enforceDoctorPermission(actor, 'doctors:delete', 'DELETE_DOCTOR');
+    if (rbacError) return { success: false, error: rbacError };
+
+    const list = this.getDoctors(true);
+    const idx = list.findIndex(d => d.id === id);
+    if (idx === -1) {
+      await auditLogger.logEvent({
+        eventType: 'ELEVATED_ACTION',
+        status: 'failure',
+        staffId: actor.staffId,
+        email: actor.email,
+        role: String(actor.role),
+        details: `Soft-delete failed: doctor record (${id}) not found.`,
+      });
+      return { success: false, error: 'Doctor record not found.' };
+    }
+
+    const target = list[idx];
+    if (target.isDeleted) {
+      return { success: false, error: `Doctor record "${target.fullName}" is already archived.` };
+    }
+    const now = new Date().toISOString();
+    const prevStatus = target.status;
+
+    list[idx] = {
+      ...target,
+      isDeleted: true,
+      deletedAt: now,
+      deletedBy: actor.email,
+      status: 'deactivated',
+      statusHistory: this.appendStatusHistory(
+        target.statusHistory,
+        prevStatus,
+        'archived',
+        actor.email,
+        String(actor.role),
+        'Soft-deleted and archived by Master Admin'
+      ),
+      updatedAt: now,
+    };
+
+    writeStore(DOCTORS_KEY, list);
+    doctorManagementService.removeDoctorByEmailOrId(id, target.email);
+    await persistFirestoreDoc('doctors', id, list[idx] as unknown as Record<string, any>);
+
+    await auditLogger.logEvent({
+      eventType: 'ELEVATED_ACTION',
+      status: 'warning',
+      staffId: actor.staffId,
+      email: actor.email,
+      role: String(actor.role),
+      details: `Archived (soft-deleted) doctor record "${target.fullName}" (${id}).`,
+    });
+
+    return { success: true, record: list[idx] };
+  }
+
+  public async restoreDoctor(
+    actor: MasterAdminActor,
+    id: string
+  ): Promise<{ success: boolean; record?: MasterDoctorRecord; error?: string }> {
+    const rbacError = await this.enforceDoctorPermission(actor, 'doctors:approve', 'RESTORE_DOCTOR');
+    if (rbacError) return { success: false, error: rbacError };
+
+    const list = this.getDoctors(true);
+    const idx = list.findIndex(d => d.id === id);
+    if (idx === -1) return { success: false, error: 'Archived doctor record not found.' };
+
+    const now = new Date().toISOString();
+    list[idx] = {
+      ...list[idx],
+      isDeleted: false,
+      deletedAt: undefined,
+      deletedBy: undefined,
+      status: 'active',
+      statusHistory: this.appendStatusHistory(
+        list[idx].statusHistory,
+        'archived',
+        'active',
+        actor.email,
+        String(actor.role),
+        'Restored and reactivated by Master Admin'
+      ),
+      updatedAt: now,
+    };
+
+    writeStore(DOCTORS_KEY, list);
+    doctorManagementService.syncDoctorFromMasterAdmin(list[idx]);
+    await this.dispatchStatusNotification(list[idx], 'active');
+    await persistFirestoreDoc('doctors', id, list[idx] as unknown as Record<string, any>);
+
+    await auditLogger.logEvent({
+      eventType: 'ELEVATED_ACTION',
+      status: 'success',
+      staffId: actor.staffId,
+      email: actor.email,
+      role: String(actor.role),
+      details: `Restored archived doctor "${list[idx].fullName}" (${id}) to active status.`,
+    });
+
+    return { success: true, record: list[idx] };
   }
 
   // -------------------------------------------------------------------------
   // HOSPITALS CRUD
   // -------------------------------------------------------------------------
   public getHospitals(): MasterHospitalRecord[] {
-    return readStore<MasterHospitalRecord[]>(HOSPITALS_KEY, DEFAULT_HOSPITALS);
+    return deduplicateHospitals(readStore<MasterHospitalRecord[]>(HOSPITALS_KEY, DEFAULT_HOSPITALS));
   }
 
   public async addHospital(
@@ -789,6 +1732,10 @@ export class MasterAdminService {
     }
 
     const list = this.getHospitals();
+    const uniqueCheck = this.validateHospitalNameUnique(name);
+    if (!uniqueCheck.valid) {
+      return { success: false, error: uniqueCheck.error };
+    }
     if (list.some(h => h.code.toUpperCase() === code)) {
       return { success: false, error: `Hospital code "${code}" is already registered.` };
     }
@@ -887,6 +1834,309 @@ export class MasterAdminService {
       email: actor.email,
       role: String(actor.role),
       details: `Deleted hospital "${target.name}" (${id}).`,
+    });
+
+    return { success: true };
+  }
+
+  // -------------------------------------------------------------------------
+  // PASSWORD GENERATION & RESET (PATIENTS & DOCTORS)
+  // -------------------------------------------------------------------------
+  private getPasswordRecords(): ManagedUserPasswordRecord[] {
+    if (typeof localStorage !== 'undefined') {
+      try {
+        const raw = localStorage.getItem(USER_PASSWORDS_KEY);
+        if (raw) return JSON.parse(raw);
+      } catch {
+        // ignore
+      }
+    }
+    return readStore<ManagedUserPasswordRecord[]>(USER_PASSWORDS_KEY, []);
+  }
+
+  private savePasswordRecords(records: ManagedUserPasswordRecord[]): void {
+    writeStore(USER_PASSWORDS_KEY, records);
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem(USER_PASSWORDS_KEY, JSON.stringify(records));
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  public searchAccountsForPasswordManagement(queryText: string): Array<{
+    id: string;
+    fullName: string;
+    email: string;
+    accountType: 'patient' | 'doctor';
+    status: string;
+    mustChangePassword: boolean;
+  }> {
+    const q = (queryText || '').trim().toLowerCase();
+    const pwRecords = this.getPasswordRecords();
+    const all = [
+      ...this.getPatients().map((p) => ({
+        id: p.id,
+        fullName: p.fullName,
+        email: p.email,
+        accountType: 'patient' as const,
+        status: p.status,
+      })),
+      ...this.getDoctors(false).map((d) => ({
+        id: d.id,
+        fullName: d.fullName,
+        email: d.email,
+        accountType: 'doctor' as const,
+        status: d.status,
+      })),
+    ];
+
+    return all
+      .filter((acc) => {
+        if (!q) return true;
+        return (
+          acc.id.toLowerCase().includes(q) ||
+          acc.email.toLowerCase().includes(q) ||
+          acc.fullName.toLowerCase().includes(q)
+        );
+      })
+      .map((acc) => {
+        const pw = pwRecords.find(
+          (r) => r.accountId === acc.id || r.email.toLowerCase() === acc.email.toLowerCase()
+        );
+        return {
+          ...acc,
+          mustChangePassword: Boolean(pw?.mustChangePassword),
+        };
+      });
+  }
+
+  private createCryptographicTempPassword(): string {
+    const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+    const lower = 'abcdefghijkmnopqrstuvwxyz';
+    const digits = '23456789';
+    const special = '!@#$%^&*';
+    const all = upper + lower + digits + special;
+    const bytes = new Uint8Array(14);
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+      crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    const chars = [
+      upper[bytes[0] % upper.length],
+      lower[bytes[1] % lower.length],
+      digits[bytes[2] % digits.length],
+      special[bytes[3] % special.length],
+    ];
+    for (let i = 4; i < 14; i++) {
+      chars.push(all[bytes[i] % all.length]);
+    }
+    return chars.join('');
+  }
+
+  public async generateTemporaryPasswordForAccount(
+    actor: MasterAdminActor,
+    accountIdOrEmail: string
+  ): Promise<{
+    success: boolean;
+    temporaryPassword?: string;
+    record?: ManagedUserPasswordRecord;
+    error?: string;
+  }> {
+    const rbacError = await this.enforceMasterRbac(actor, 'GENERATE_TEMP_PASSWORD');
+    if (rbacError) return { success: false, error: rbacError };
+
+    const target = this.searchAccountsForPasswordManagement(accountIdOrEmail).find(
+      (a) =>
+        a.id.toLowerCase() === accountIdOrEmail.trim().toLowerCase() ||
+        a.email.toLowerCase() === accountIdOrEmail.trim().toLowerCase()
+    );
+    if (!target) {
+      return { success: false, error: 'Patient or doctor account not found.' };
+    }
+
+    const tempPassword = this.createCryptographicTempPassword();
+    const { hash: passwordHash, salt: passwordSalt } = await hashPasswordPBKDF2(tempPassword);
+    const now = new Date().toISOString();
+
+    const record: ManagedUserPasswordRecord = {
+      accountId: target.id,
+      email: target.email.toLowerCase(),
+      fullName: target.fullName,
+      accountType: target.accountType,
+      passwordHash,
+      passwordSalt,
+      mustChangePassword: true,
+      updatedAt: now,
+      updatedBy: actor.email,
+    };
+
+    const records = this.getPasswordRecords().filter(
+      (r) => r.accountId !== target.id && r.email.toLowerCase() !== target.email.toLowerCase()
+    );
+    records.unshift(record);
+    this.savePasswordRecords(records);
+
+    await persistFirestoreDoc('mail', `pw-temp-${Date.now().toString(36)}`, {
+      to: [record.email],
+      message: {
+        subject: 'Olmera Healthcare — Temporary Password Issued',
+        text: `A Master Admin issued a temporary password for your ${record.accountType} account (${record.accountId}). You will be required to set a new unique password on first login.`,
+      },
+      sentAt: now,
+    });
+
+    await auditLogger.logEvent({
+      eventType: 'PASSWORD_RESET',
+      status: 'success',
+      staffId: actor.staffId,
+      email: actor.email,
+      role: String(actor.role),
+      details: `Generated temporary password for ${target.accountType} account ${target.id} (${target.email}). First-login password change enforced.`,
+    });
+
+    return { success: true, temporaryPassword: tempPassword, record };
+  }
+
+  public async initiateUserPasswordReset(
+    actor: MasterAdminActor,
+    accountIdOrEmail: string
+  ): Promise<{
+    success: boolean;
+    resetToken?: string;
+    expiresAt?: string;
+    error?: string;
+  }> {
+    const rbacError = await this.enforceMasterRbac(actor, 'INITIATE_USER_PASSWORD_RESET');
+    if (rbacError) return { success: false, error: rbacError };
+
+    const target = this.searchAccountsForPasswordManagement(accountIdOrEmail).find(
+      (a) =>
+        a.id.toLowerCase() === accountIdOrEmail.trim().toLowerCase() ||
+        a.email.toLowerCase() === accountIdOrEmail.trim().toLowerCase()
+    );
+    if (!target) {
+      return { success: false, error: 'Patient or doctor account not found.' };
+    }
+
+    const bytes = new Uint8Array(16);
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+      crypto.getRandomValues(bytes);
+    }
+    const resetToken = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 3600 * 1000).toISOString();
+
+    const existing = this.getPasswordRecords();
+    const idx = existing.findIndex(
+      (r) => r.accountId === target.id || r.email.toLowerCase() === target.email.toLowerCase()
+    );
+    const updatedRecord: ManagedUserPasswordRecord = {
+      accountId: target.id,
+      email: target.email.toLowerCase(),
+      fullName: target.fullName,
+      accountType: target.accountType,
+      passwordHash: idx !== -1 ? existing[idx].passwordHash : '',
+      passwordSalt: idx !== -1 ? existing[idx].passwordSalt : '',
+      mustChangePassword: true,
+      resetToken,
+      resetTokenExpiresAt: expiresAt,
+      updatedAt: now.toISOString(),
+      updatedBy: actor.email,
+    };
+
+    const next = existing.filter(
+      (r) => r.accountId !== target.id && r.email.toLowerCase() !== target.email.toLowerCase()
+    );
+    next.unshift(updatedRecord);
+    this.savePasswordRecords(next);
+
+    await persistFirestoreDoc('mail', `pw-reset-${Date.now().toString(36)}`, {
+      to: [updatedRecord.email],
+      message: {
+        subject: 'Olmera Healthcare — Password Reset Instructions',
+        text: `A Master Admin initiated a password reset for your ${updatedRecord.accountType} account (${updatedRecord.accountId}). Use reset token ${resetToken} within 1 hour.`,
+      },
+      sentAt: now.toISOString(),
+    });
+
+    await auditLogger.logEvent({
+      eventType: 'PASSWORD_RESET',
+      status: 'success',
+      staffId: actor.staffId,
+      email: actor.email,
+      role: String(actor.role),
+      details: `Initiated password reset for ${target.accountType} account ${target.id} (${target.email}).`,
+    });
+
+    return { success: true, resetToken, expiresAt };
+  }
+
+  public async verifyManagedPasswordLogin(
+    email: string,
+    password: string
+  ): Promise<{ matched: boolean; mustChangePassword: boolean; accountType?: 'patient' | 'doctor' }> {
+    const cleanEmail = (email || '').trim().toLowerCase();
+    const record = this.getPasswordRecords().find((r) => r.email.toLowerCase() === cleanEmail);
+    if (!record || !record.passwordHash || !record.passwordSalt) {
+      return { matched: false, mustChangePassword: false };
+    }
+    const ok = await verifyPasswordPBKDF2(password, record.passwordHash, record.passwordSalt);
+    if (!ok) {
+      return { matched: false, mustChangePassword: false };
+    }
+    return {
+      matched: true,
+      mustChangePassword: record.mustChangePassword,
+      accountType: record.accountType,
+    };
+  }
+
+  public async completeFirstLoginPasswordChange(
+    email: string,
+    newPassword: string
+  ): Promise<{ success: boolean; error?: string }> {
+    const cleanEmail = (email || '').trim().toLowerCase();
+    const policy = validateHospitalPassword(newPassword);
+    if (!policy.valid) {
+      return { success: false, error: policy.errors.join(' ') };
+    }
+
+    const records = this.getPasswordRecords();
+    const idx = records.findIndex((r) => r.email.toLowerCase() === cleanEmail);
+    if (idx === -1) {
+      return { success: false, error: 'Account password record not found.' };
+    }
+
+    if (
+      records[idx].passwordHash &&
+      records[idx].passwordSalt &&
+      (await verifyPasswordPBKDF2(newPassword, records[idx].passwordHash, records[idx].passwordSalt))
+    ) {
+      return { success: false, error: 'New password must be different from your temporary password.' };
+    }
+
+    const { hash: newHash, salt: newSalt } = await hashPasswordPBKDF2(newPassword);
+    records[idx] = {
+      ...records[idx],
+      passwordHash: newHash,
+      passwordSalt: newSalt,
+      mustChangePassword: false,
+      resetToken: undefined,
+      resetTokenExpiresAt: undefined,
+      updatedAt: new Date().toISOString(),
+      updatedBy: cleanEmail,
+    };
+    this.savePasswordRecords(records);
+
+    await auditLogger.logEvent({
+      eventType: 'PASSWORD_RESET',
+      status: 'success',
+      email: cleanEmail,
+      role: records[idx].accountType,
+      details: `User ${records[idx].accountId} completed mandatory first-login password change.`,
     });
 
     return { success: true };

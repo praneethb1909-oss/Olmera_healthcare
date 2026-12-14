@@ -2,6 +2,30 @@
  * Olmera Healthcare - Multi-Medicine Prescription Protocol Helper
  */
 
+export type FoodInteractionType =
+  | 'before_food'
+  | 'after_food'
+  | 'with_food'
+  | 'empty_stomach'
+  | 'any';
+
+export const FOOD_INTERACTION_OPTIONS: Array<{ value: FoodInteractionType; label: string }> = [
+  { value: 'after_food', label: 'After Food' },
+  { value: 'before_food', label: 'Before Food' },
+  { value: 'with_food', label: 'With Food' },
+  { value: 'empty_stomach', label: 'Empty Stomach' },
+  { value: 'any', label: 'Any Time (Food Independent)' },
+];
+
+export interface ConsultationAttachment {
+  id: string;
+  title: string;
+  fileName: string;
+  fileUrl: string;
+  docType: 'handwritten_prescription' | 'test_request' | 'supporting_document';
+  uploadedAt: string;
+}
+
 export interface PrescriptionMedicineItem {
   id: string;
   medicineName: string;
@@ -10,6 +34,10 @@ export interface PrescriptionMedicineItem {
   quantity: string;
   duration: string;
   instructions: string;
+  timing?: string;
+  foodInteraction?: FoodInteractionType;
+  precautions?: string;
+  doctorNotes?: string;
 }
 
 export const FREQUENCY_PRESET_OPTIONS = [
@@ -42,6 +70,10 @@ export function createEmptyMedicineItem(index = 1): PrescriptionMedicineItem {
     quantity: '',
     duration: '',
     instructions: '',
+    timing: '',
+    foodInteraction: 'after_food',
+    precautions: '',
+    doctorNotes: '',
   };
 }
 

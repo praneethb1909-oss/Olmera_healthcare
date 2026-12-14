@@ -1,27 +1,138 @@
-import React, { useState, useMemo, useRef } from 'react';
-import { 
-  Pill, Clock, Calendar, CheckCircle2, XCircle, AlertTriangle, 
+import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { collection, getDocs, query, where } from 'firebase/firestore';
+import { db } from '../lib/firebase';
+import {
+  Pill, Clock, Calendar, CheckCircle2, XCircle, AlertTriangle,
   Upload, Camera, RefreshCw, Plus, Shield, Search, ArrowRight, User,
   FileText, Trash2, Check, AlertCircle, FileUp
 } from 'lucide-react';
-import { 
-  parsePrescriptionText, checkDrugInteractions, 
-  ParsedMedication, DrugInteraction 
+import {
+  parsePrescriptionText, checkDrugInteractions,
+  ParsedMedication, DrugInteraction
 } from '../services/ai/prescriptionParser';
-import { 
-  processPrescriptionDocument, 
-  EditablePrescriptionItem, 
-  OcrExtractionResult 
+import {
+  processPrescriptionDocument,
+  EditablePrescriptionItem,
+  OcrExtractionResult
 } from '../services/ai/prescriptionOcrEngine';
 import { useAuth } from '../contexts/AuthContext';
 import { MedicareWaveLoader } from './common/MedicareWaveLoader';
 import { PharmacyOrderModal } from './clinical/PharmacyOrderModal';
+import { pharmacyOrderService, PharmacyOrder } from '../services/clinical/pharmacyOrderService';
 
 export function SmartMedicationSchedule() {
   const { user } = useAuth();
+  const [pharmacyOrders, setPharmacyOrders] = useState<PharmacyOrder[]>([]);
   const [medications, setMedications] = useState<ParsedMedication[]>(() => {
-    return parsePrescriptionText(''); // Default calibrated medications
+    return parsePrescriptionText(''); // Default calibrated medications until Firestore loads
   });
+
+  useEffect(() => {
+    if (!user?.uid) return;
+    const loadOrders = () => {
+      setPharmacyOrders(pharmacyOrderService.getOrdersForPatient(user.uid));
+    };
+    loadOrders();
+    return pharmacyOrderService.subscribeOrders(loadOrders);
+  }, [user?.uid]);
+
+  useEffect(() => {
+    if (!user?.uid) return;
+    let cancelled = false;
+
+    const loadPatientPrescriptions = async () => {
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'prescriptions'), where('patient_id', '==', user.uid))
+        );
+        if (cancelled || snap.empty) return;
+
+        const mapped: ParsedMedication[] = [];
+        snap.docs.forEach((docSnap) => {
+          const data = docSnap.data();
+          if (data.status === 'cancelled') return;
+          const drName = data.doctor_name || 'Attending Physician';
+          const createdDate = data.created_at ? String(data.created_at).slice(0, 10) : undefined;
+          const items = Array.isArray(data.items) ? data.items : [];
+
+          if (items.length > 0) {
+            items.forEach((item: any, idx: number) => {
+              const freq = String(item.frequency || 'Once daily');
+              const lowerFreq = freq.toLowerCase();
+              const slots: ('morning' | 'afternoon' | 'evening' | 'night')[] = [];
+              const times: string[] = [];
+              if (lowerFreq.includes('morning') || lowerFreq.includes('1-0-0') || lowerFreq.includes('once')) {
+                slots.push('morning');
+                times.push('08:00');
+              }
+              if (lowerFreq.includes('twice') || lowerFreq.includes('1-0-1') || lowerFreq.includes('bd')) {
+                if (!slots.includes('morning')) { slots.push('morning'); times.push('08:00'); }
+                slots.push('night');
+                times.push('20:00');
+              }
+              if (lowerFreq.includes('thrice') || lowerFreq.includes('1-1-1') || lowerFreq.includes('tds')) {
+                slots.splice(0, slots.length, 'morning', 'afternoon', 'night');
+                times.splice(0, times.length, '08:00', '14:00', '20:00');
+              }
+              if (lowerFreq.includes('night') || lowerFreq.includes('bedtime') || lowerFreq.includes('0-0-1')) {
+                if (!slots.includes('night')) { slots.push('night'); times.push('21:00'); }
+              }
+              if (slots.length === 0) {
+                slots.push('morning');
+                times.push('08:00');
+              }
+
+              const durMatch = String(item.duration || '7 days').match(/\d+/);
+              const durationDays = durMatch ? Number(durMatch[0]) : 7;
+
+              mapped.push({
+                id: `${docSnap.id}-${item.id || idx}`,
+                name: item.medicineName || 'Prescribed Medication',
+                dosage: item.dosage || 'As directed',
+                form: 'tablet',
+                frequency: freq,
+                timing: String(item.instructions || '').toLowerCase().includes('before')
+                  ? 'before_food'
+                  : 'after_food',
+                scheduleSlots: slots,
+                defaultTimes: times,
+                durationDays,
+                instructions: item.instructions || 'Take as prescribed by your physician.',
+                prescribingDoctor: drName,
+                prescribedDate: createdDate,
+              });
+            });
+          } else if (data.medications) {
+            mapped.push({
+              id: docSnap.id,
+              name: String(data.medications),
+              dosage: String(data.dosage || 'As directed'),
+              form: 'tablet',
+              frequency: 'As prescribed',
+              timing: 'after_food',
+              scheduleSlots: ['morning'],
+              defaultTimes: ['08:00'],
+              durationDays: 7,
+              instructions: String(data.instructions || 'Follow physician instructions.'),
+              prescribingDoctor: drName,
+              prescribedDate: createdDate,
+            });
+          }
+        });
+
+        if (!cancelled && mapped.length > 0) {
+          setMedications(mapped);
+        }
+      } catch (err) {
+        console.warn('[SmartMedicationSchedule] Firestore prescriptions load fallback:', err);
+      }
+    };
+
+    loadPatientPrescriptions();
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.uid]);
 
   const [activeSlot, setActiveSlot] = useState<'all' | 'morning' | 'afternoon' | 'night'>('all');
   const [takenStatus, setTakenStatus] = useState<Record<string, 'taken' | 'missed'>>({});
@@ -93,7 +204,7 @@ export function SmartMedicationSchedule() {
   const processSelectedFile = (file: File) => {
     const allowed = ['image/jpeg', 'image/png', 'image/jpg', 'application/pdf'];
     const isExtensionMatch = /\.(jpe?g|png|pdf)$/i.test(file.name);
-    
+
     if (!allowed.includes(file.type) && !isExtensionMatch) {
       alert('Unsupported file format. Please upload a JPG, JPEG, PNG image or a PDF document.');
       return;
@@ -204,7 +315,7 @@ export function SmartMedicationSchedule() {
 
     setMedications(prev => [...prev, ...newMeds]);
     setApprovalNotice(`Successfully approved and added ${newMeds.length} prescription medications to your daily schedule.`);
-    
+
     // Reset modal state
     handleCloseModal();
 
@@ -235,7 +346,7 @@ export function SmartMedicationSchedule() {
 
   return (
     <div className="space-y-6 animate-fadeIn font-ui text-[var(--color-ink)]">
-      
+
       {/* Approval Success Banner */}
       {approvalNotice && (
         <div className="p-4 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 rounded-2xl flex items-center justify-between text-emerald-900 dark:text-emerald-200 text-xs sm:text-sm animate-fadeIn">
@@ -243,7 +354,7 @@ export function SmartMedicationSchedule() {
             <CheckCircle2 size={18} className="text-emerald-600 shrink-0" />
             <span>{approvalNotice}</span>
           </div>
-          <button 
+          <button
             onClick={() => setApprovalNotice(null)}
             className="text-emerald-700 hover:text-emerald-900 text-xs font-semibold px-2"
           >
@@ -276,16 +387,82 @@ export function SmartMedicationSchedule() {
             <p className="text-sm font-semibold text-[var(--color-ink)]">
               {adherenceStats.taken} of {adherenceStats.total} Doses Confirmed
             </p>
-            <button
-              onClick={() => setShowPharmacyModal(true)}
-              className="mt-2 flex items-center gap-1.5 px-3 py-1.5 bg-[var(--color-primary)] text-white text-xs font-semibold rounded-xl hover:opacity-90 shadow-sm transition-all"
-            >
-              <Pill size={13} />
-              <span>Order Medicines (Pharmacy Partner Pickup)</span>
-            </button>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button
+                onClick={() => setShowPharmacyModal(true)}
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--color-primary)] text-white text-xs font-semibold rounded-xl hover:opacity-90 shadow-sm transition-all min-h-[38px]"
+              >
+                <Pill size={13} />
+                <span>Order Medicines</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const lines = [
+                    'OLMERA HEALTHCARE - PRESCRIPTION HISTORY',
+                    `Patient: ${user?.displayName || user?.email || 'Patient'}`,
+                    `Exported: ${new Date().toLocaleString()}`,
+                    '----------------------------------------',
+                    ...medications.map((m, i) =>
+                      `${i + 1}. ${m.name} (${m.dosage})\n   Frequency: ${m.frequency} | Timing: ${m.defaultTimes?.join(', ') || 'As directed'} | Food: ${m.timing.replace('_', ' ')}\n   Duration: ${m.durationDays} days | Doctor: ${m.prescribingDoctor || 'Attending Physician'}\n   Instructions: ${m.instructions}`
+                    ),
+                  ].join('\n\n');
+                  const blob = new Blob([lines], { type: 'text/plain;charset=utf-8' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `olmera-prescriptions-${new Date().toISOString().slice(0, 10)}.txt`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+                className="flex items-center gap-1.5 px-3 py-1.5 border border-[var(--color-line)] bg-[var(--color-surface)] text-[var(--color-ink)] text-xs font-semibold rounded-xl hover:bg-[var(--color-surface-subtle)] transition-all min-h-[38px]"
+              >
+                <FileText size={13} />
+                <span>Download Rx History</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
+
+      {/* Live Pharmacy Order & Availability Tracking */}
+      {pharmacyOrders.length > 0 && (
+        <div className="card p-5 bg-[var(--color-surface)] border border-[var(--color-line)] rounded-2xl space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--color-primary)]">
+              Live Pharmacy Fulfillment & Order Tracking ({pharmacyOrders.length})
+            </h3>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {pharmacyOrders.slice(0, 4).map(order => (
+              <div
+                key={order.id}
+                className="p-3.5 rounded-xl bg-[var(--color-surface-subtle)] border border-[var(--color-line)] text-xs space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-[var(--color-ink)]">Order #{order.id}</span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-[var(--color-primary-subtle)] text-[var(--color-primary)]">
+                    {(order.status || 'pending').replace(/_/g, ' ')}
+                  </span>
+                </div>
+                <p className="text-[var(--color-muted)]">
+                  {order.items.length} item(s) • {String(order.fulfillmentType).replace(/_/g, ' ')} • Payment: {(order.paymentStatus || 'pending').replace(/_/g, ' ')}
+                </p>
+                {order.availabilityStatus && order.availabilityStatus !== 'pending_check' && (
+                  <p className="text-[11px] font-medium text-[var(--color-ink)]">
+                    Stock Check: {order.availabilityStatus.replace(/_/g, ' ')}
+                  </p>
+                )}
+                {order.pickupOtp && order.status !== 'fulfilled' && (
+                  <p className="text-[11px] font-mono font-bold text-[var(--color-primary)]">
+                    Collection OTP: {order.pickupOtp}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Drug-Drug Interaction Safety Alert (if detected) */}
       {interactions.length > 0 && (
@@ -317,11 +494,10 @@ export function SmartMedicationSchedule() {
             <button
               key={tab.id}
               onClick={() => setActiveSlot(tab.id as any)}
-              className={`px-3.5 py-1.5 rounded-lg transition-all ${
-                activeSlot === tab.id 
-                  ? 'bg-[var(--color-surface)] text-[var(--color-primary)] shadow-sm font-semibold' 
-                  : 'text-[var(--color-muted)] hover:text-[var(--color-ink)]'
-              }`}
+              className={`px-3.5 py-1.5 rounded-lg transition-all ${activeSlot === tab.id
+                ? 'bg-[var(--color-surface)] text-[var(--color-primary)] shadow-sm font-semibold'
+                : 'text-[var(--color-muted)] hover:text-[var(--color-ink)]'
+                }`}
             >
               {tab.label}
             </button>
@@ -347,13 +523,12 @@ export function SmartMedicationSchedule() {
           return (
             <div
               key={med.id}
-              className={`card p-5 bg-[var(--color-surface)] border rounded-2xl transition-all shadow-sm ${
-                status === 'taken' 
-                  ? 'border-emerald-500/40 bg-emerald-50/20 dark:bg-emerald-950/10' 
-                  : status === 'missed'
+              className={`card p-5 bg-[var(--color-surface)] border rounded-2xl transition-all shadow-sm ${status === 'taken'
+                ? 'border-emerald-500/40 bg-emerald-50/20 dark:bg-emerald-950/10'
+                : status === 'missed'
                   ? 'border-rose-500/40 bg-rose-50/20 dark:bg-rose-950/10'
                   : 'border-[var(--color-line)]'
-              }`}
+                }`}
             >
               <div className="flex items-start justify-between gap-4">
                 <div className="space-y-1">
@@ -366,7 +541,7 @@ export function SmartMedicationSchedule() {
                     </span>
                   </div>
                   <p className="text-xs text-[var(--color-muted)]">
-                    {med.frequency} • {med.timing.replace('_', ' ')}
+                    {med.frequency} • {(med.timing || 'scheduled').replace(/_/g, ' ')}
                   </p>
                   <p className="text-xs text-[var(--color-ink)]/80 pt-1">
                     {med.instructions}
@@ -387,21 +562,19 @@ export function SmartMedicationSchedule() {
               <div className="flex items-center gap-2 mt-4 pt-3 border-t border-[var(--color-line)] text-xs">
                 <button
                   onClick={() => handleMarkDose(med.id, 'taken')}
-                  className={`flex-1 py-2 rounded-xl font-semibold flex items-center justify-center gap-1.5 transition-all min-h-[44px] ${
-                    status === 'taken'
-                      ? 'bg-emerald-600 text-white shadow-sm'
-                      : 'border border-[var(--color-line)] hover:bg-[var(--color-surface-subtle)] text-[var(--color-ink)]'
-                  }`}
+                  className={`flex-1 py-2 rounded-xl font-semibold flex items-center justify-center gap-1.5 transition-all min-h-[44px] ${status === 'taken'
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'border border-[var(--color-line)] hover:bg-[var(--color-surface-subtle)] text-[var(--color-ink)]'
+                    }`}
                 >
                   <CheckCircle2 size={15} /> Taken
                 </button>
                 <button
                   onClick={() => handleMarkDose(med.id, 'missed')}
-                  className={`flex-1 py-2 rounded-xl font-semibold flex items-center justify-center gap-1.5 transition-all min-h-[44px] ${
-                    status === 'missed'
-                      ? 'bg-rose-600 text-white shadow-sm'
-                      : 'border border-[var(--color-line)] hover:bg-[var(--color-surface-subtle)] text-[var(--color-ink)]'
-                  }`}
+                  className={`flex-1 py-2 rounded-xl font-semibold flex items-center justify-center gap-1.5 transition-all min-h-[44px] ${status === 'missed'
+                    ? 'bg-rose-600 text-white shadow-sm'
+                    : 'border border-[var(--color-line)] hover:bg-[var(--color-surface-subtle)] text-[var(--color-ink)]'
+                    }`}
                 >
                   <XCircle size={15} /> Missed
                 </button>
@@ -414,8 +587,8 @@ export function SmartMedicationSchedule() {
       {/* REAL OCR PRESCRIPTION MODAL */}
       {showScannerModal && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-          <div className="bg-[var(--color-surface)] text-[var(--color-ink)] w-full max-w-2xl rounded-3xl p-6 sm:p-8 shadow-2xl border border-[var(--color-line)] animate-scaleIn space-y-5 my-8 max-h-[90vh] flex flex-col">
-            
+          <div className="bg-[var(--color-surface)] text-[var(--color-ink)] w-full max-w-2xl rounded-3xl p-6 sm:p-8 shadow-2xl border border-[var(--color-line)] animate-scaleIn space-y-5 max-h-[90vh] flex flex-col overflow-hidden">
+
             {/* Modal Header */}
             <div className="flex items-center justify-between pb-3 border-b border-[var(--color-line)] shrink-0">
               <div className="flex items-center gap-3">
@@ -425,13 +598,13 @@ export function SmartMedicationSchedule() {
                 <div>
                   <h3 className="font-display font-semibold text-lg">Real Prescription OCR & Analysis</h3>
                   <p className="text-xs text-[var(--color-muted)]">
-                    {currentStep === 'upload' 
-                      ? 'Upload doctor prescription file (JPG, JPEG, PNG, or PDF)' 
+                    {currentStep === 'upload'
+                      ? 'Upload doctor prescription file (JPG, JPEG, PNG, or PDF)'
                       : 'Mandatory Review: Verify extracted details before approving'}
                   </p>
                 </div>
               </div>
-              <button 
+              <button
                 onClick={handleCloseModal}
                 className="p-2 text-[var(--color-muted)] hover:text-[var(--color-ink)] rounded-lg min-h-[44px] min-w-[44px] flex items-center justify-center"
                 aria-label="Close modal"
@@ -442,7 +615,7 @@ export function SmartMedicationSchedule() {
 
             {/* STEP 1: FILE UPLOAD SCREEN */}
             {currentStep === 'upload' && (
-              <div className="space-y-4 overflow-y-auto pr-1">
+              <div className="space-y-4 overflow-y-auto pr-1 flex-1 min-h-0">
                 <div
                   onDrop={handleDrop}
                   onDragOver={handleDragOver}
@@ -477,9 +650,9 @@ export function SmartMedicationSchedule() {
                   <div className="p-4 bg-[var(--color-surface)] border border-[var(--color-line)] rounded-2xl flex items-center justify-between gap-4">
                     <div className="flex items-center gap-3">
                       {filePreviewUrl ? (
-                        <img 
-                          src={filePreviewUrl} 
-                          alt="Prescription preview" 
+                        <img
+                          src={filePreviewUrl}
+                          alt="Prescription preview"
                           className="w-12 h-12 object-cover rounded-xl border border-[var(--color-line)]"
                         />
                       ) : (
@@ -518,7 +691,7 @@ export function SmartMedicationSchedule() {
                       <span className="font-mono">{scanProgress}%</span>
                     </div>
                     <div className="w-full bg-[var(--color-line)] h-2 rounded-full overflow-hidden">
-                      <div 
+                      <div
                         className="bg-[var(--color-primary)] h-full transition-all duration-300"
                         style={{ width: `${scanProgress}%` }}
                       />
@@ -562,14 +735,14 @@ export function SmartMedicationSchedule() {
 
             {/* STEP 2: MANDATORY REVIEW & APPROVAL SCREEN */}
             {currentStep === 'review' && (
-              <div className="space-y-4 overflow-y-auto pr-1 flex-1">
+              <div className="space-y-4 overflow-y-auto pr-1 flex-1 min-h-0">
                 {/* Mandatory Approval Warning Banner */}
                 <div className="p-3.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700/60 rounded-xl text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2.5">
                   <AlertCircle size={16} className="text-amber-600 shrink-0 mt-0.5" />
                   <div>
                     <strong>Mandatory Patient Approval Required:</strong>
                     <p className="mt-0.5 text-amber-800/90 dark:text-amber-300/90">
-                      The items below were extracted from your uploaded prescription. Please carefully verify and correct any medicine names, dosages, or instructions. 
+                      The items below were extracted from your uploaded prescription. Please carefully verify and correct any medicine names, dosages, or instructions.
                       <strong> No medications will be saved to your schedule until you click "Approve & Add to Daily Schedule" below.</strong>
                     </p>
                   </div>
@@ -606,7 +779,7 @@ export function SmartMedicationSchedule() {
                   </div>
 
                   {reviewItems.map((item, idx) => (
-                    <div 
+                    <div
                       key={item.id || idx}
                       className="p-4 bg-[var(--color-surface-subtle)] border border-[var(--color-line)] rounded-2xl space-y-3 text-xs"
                     >

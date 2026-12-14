@@ -38,6 +38,47 @@ service cloud.firestore {
       );
     }
 
+    function hasRole(roleName) {
+      return isSignedIn() && (
+        request.auth.token.role == roleName ||
+        (
+          exists(/databases/$(database)/documents/user_roles/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/user_roles/$(request.auth.uid)).data.role == roleName &&
+          get(/databases/$(database)/documents/user_roles/$(request.auth.uid)).data.status != 'revoked' &&
+          get(/databases/$(database)/documents/user_roles/$(request.auth.uid)).data.status != 'suspended' &&
+          get(/databases/$(database)/documents/user_roles/$(request.auth.uid)).data.status == 'active'
+        )
+      );
+    }
+
+    function isLabTechnician() {
+      return hasRole('lab_technician');
+    }
+
+    function isPharmacist() {
+      return hasRole('pharmacist');
+    }
+
+    function isAppointmentDoctor() {
+      return isDoctor() && (
+        resource.data.doctor_id == request.auth.uid ||
+        resource.data.doctor_user_id == request.auth.uid ||
+        (
+          exists(/databases/$(database)/documents/doctors/$(resource.data.doctor_id)) &&
+          get(/databases/$(database)/documents/doctors/$(resource.data.doctor_id)).data.user_id == request.auth.uid
+        )
+      );
+    }
+
+    function validDoctorAppointmentTransition(prevStatus, nextStatus) {
+      return (
+        ((prevStatus == 'scheduled' || prevStatus == 'pending') && nextStatus in ['confirmed', 'cancelled']) ||
+        (prevStatus == 'confirmed' && nextStatus in ['checked_in', 'in_progress', 'completed', 'cancelled']) ||
+        (prevStatus == 'checked_in' && nextStatus in ['in_progress', 'completed', 'cancelled']) ||
+        (prevStatus == 'in_progress' && nextStatus in ['completed', 'cancelled'])
+      );
+    }
+
     // Public catalog collections (read-only metadata, no patient PII)
     match /hospitals/{hospitalId} {
       allow read: if true;
@@ -47,6 +88,37 @@ service cloud.firestore {
     match /departments/{deptId} {
       allow read: if true;
       allow write: if isAdmin();
+    }
+
+    match /medical_types/{typeId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // User roles & basic user profiles (no public self-registration for lab/pharmacy staff)
+    match /user_roles/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isAdmin() || (
+        isOwner(userId) &&
+        request.resource.data.role in ['patient', 'doctor']
+      );
+      allow update, delete: if isAdmin();
+    }
+
+    // Prospective Laboratory & Pharmacy staff access requests (Admin approval required)
+    match /staff_access_requests/{requestId} {
+      allow read: if isAdmin() || (
+        isSignedIn() && resource.data.email == request.auth.token.email
+      );
+      allow create: if request.resource.data.role in ['lab_technician', 'pharmacist'] &&
+        request.resource.data.status == 'pending';
+      allow update, delete: if isAdmin();
+    }
+
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create, update: if isOwner(userId) || isAdmin();
+      allow delete: if isAdmin();
     }
 
     // Hospital Admin profiles - strictly locked to self or active super-admin
@@ -84,20 +156,199 @@ service cloud.firestore {
       allow delete: if isOwner(patientId) || isAdmin();
     }
 
-    // Appointments
+    // Atomic slot locks to prevent concurrent double-booking
+    match /appointment_slots/{slotId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() &&
+        request.resource.data.patient_id == request.auth.uid &&
+        request.resource.data.status in ['scheduled', 'pending', 'confirmed'];
+      allow update: if isSignedIn() && (
+        resource.data.patient_id == request.auth.uid ||
+        isDoctor() ||
+        isAdmin()
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Appointments - role-based lifecycle transitions & doctor_id / doctor_user_id support
     match /appointments/{appointmentId} {
       allow read: if isSignedIn() && (
         resource.data.patient_id == request.auth.uid ||
         (isDoctor() && resource.data.doctor_id == request.auth.uid) ||
+        isAppointmentDoctor() ||
         isAdmin()
       );
-      allow create: if isSignedIn() && request.resource.data.patient_id == request.auth.uid;
+      allow create: if isSignedIn() &&
+        request.resource.data.patient_id == request.auth.uid &&
+        request.resource.data.status in ['scheduled', 'pending'];
       allow update: if isSignedIn() && (
+        isAdmin() ||
+        (
+          resource.data.patient_id == request.auth.uid &&
+          resource.data.status in ['scheduled', 'pending', 'confirmed'] &&
+          request.resource.data.status == 'cancelled' &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updated_at', 'updatedAt', 'cancelled_at', 'cancellation_reason'])
+        ) ||
+        (
+          (
+            (isDoctor() && resource.data.doctor_id == request.auth.uid) ||
+            isAppointmentDoctor()
+          ) &&
+          (!('hospital_id' in resource.data) || resource.data.hospital_id == null || sameHospital(resource.data.hospital_id)) &&
+          validDoctorAppointmentTransition(resource.data.status, request.resource.data.status)
+        )
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Medical reports - patient owner, doctors, admins, and lab technicians (for lab uploads)
+    match /medical_reports/{reportId} {
+      allow read: if isSignedIn() && (
         resource.data.patient_id == request.auth.uid ||
-        (isDoctor() && resource.data.doctor_id == request.auth.uid && 'hospital_id' in resource.data && sameHospital(resource.data.hospital_id)) ||
+        isDoctor() ||
+        isLabTechnician() ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() && (
+        request.resource.data.patient_id == request.auth.uid ||
+        isDoctor() ||
+        isAdmin() ||
+        (isLabTechnician() && request.resource.data.uploaded_by_role == 'lab_technician')
+      );
+      allow update: if isAdmin() || isDoctor() || (
+        isLabTechnician() && resource.data.uploaded_by_role == 'lab_technician'
+      );
+      allow delete: if isOwner(resource.data.patient_id) || isAdmin();
+    }
+
+    // Prescriptions - patient owner, doctors, pharmacists, admins
+    match /prescriptions/{rxId} {
+      allow read: if isSignedIn() && (
+        resource.data.patient_id == request.auth.uid ||
+        isDoctor() ||
+        isPharmacist() ||
+        isAdmin()
+      );
+      allow create, update: if isDoctor() || isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Diagnostic Lab Requisitions - strict RBAC for lab_technician
+    match /lab_requisitions/{reqId} {
+      allow read: if isSignedIn() && (
+        resource.data.patientId == request.auth.uid ||
+        isDoctor() ||
+        isLabTechnician() ||
+        isAdmin()
+      );
+      allow create: if isDoctor() || isAdmin();
+      allow update: if isDoctor() || isAdmin() || (
+        isLabTechnician() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'acceptedAt', 'sampleCollectedAt', 'completedAt', 'summaryReport',
+          'biomarkers', 'biomarkersRecorded', 'reportUrl', 'reportFileUrl', 'reportFileName',
+          'reportId', 'auditTrail', 'updatedAt'
+        ])
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Pharmacy Orders - strict RBAC for pharmacist
+    match /pharmacy_orders/{orderId} {
+      allow read: if isSignedIn() && (
+        resource.data.patientId == request.auth.uid ||
+        isDoctor() ||
+        isPharmacist() ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() && (
+        request.resource.data.patientId == request.auth.uid ||
+        isDoctor() ||
+        isAdmin()
+      );
+      allow update: if isAdmin() || (
+        isSignedIn() &&
+        resource.data.patientId == request.auth.uid &&
+        request.resource.data.status == 'cancelled'
+      ) || (
+        isPharmacist() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'updatedAt', 'courierTracking', 'pharmacyNotes',
+          'dispensedBy', 'pharmacyDocs', 'documents', 'verifiedAt', 'packedAt',
+          'dispatchedAt', 'deliveredAt', 'collectedAt', 'items',
+          'availabilityStatus', 'availabilityNote', 'paymentStatus', 'fulfillmentHistory'
+        ])
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Notifications, messages, emergency requests, case notes, vitals, support chats
+    match /notifications/{notifId} {
+      allow read: if isSignedIn() && (
+        resource.data.user_id == request.auth.uid ||
+        resource.data.recipient_id == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isSignedIn();
+      allow update: if isSignedIn() && (
+        resource.data.user_id == request.auth.uid ||
+        resource.data.recipient_id == request.auth.uid ||
         isAdmin()
       );
       allow delete: if isAdmin();
+    }
+
+    match /messages/{msgId} {
+      allow read: if isSignedIn() && (
+        resource.data.sender_id == request.auth.uid ||
+        resource.data.recipient_id == request.auth.uid ||
+        isDoctor() ||
+        isAdmin()
+      );
+      allow create: if isSignedIn();
+      allow update, delete: if isAdmin();
+    }
+
+    match /emergency_requests/{reqId} {
+      allow read: if isSignedIn() && (
+        resource.data.patient_id == request.auth.uid ||
+        isDoctor() ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() && request.resource.data.patient_id == request.auth.uid;
+      allow update: if isDoctor() || isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    match /case_notes/{noteId} {
+      allow read, create, update: if isDoctor() || isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    match /patient_vitals/{vitalId} {
+      allow read: if isSignedIn() && (
+        resource.data.patient_id == request.auth.uid ||
+        isDoctor() ||
+        isAdmin()
+      );
+      allow create, update: if isSignedIn() && (
+        request.resource.data.patient_id == request.auth.uid ||
+        isDoctor() ||
+        isAdmin()
+      );
+      allow delete: if isAdmin();
+    }
+
+    match /support_chats/{chatId} {
+      allow read: if isSignedIn() && (resource.data.user_id == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && request.resource.data.user_id == request.auth.uid;
+      allow update: if isSignedIn() && (resource.data.user_id == request.auth.uid || isAdmin());
+      allow delete: if isAdmin();
+    }
+
+    // Rate limit counters (Backend Admin SDK ONLY)
+    match /rate_limits/{limitId} {
+      allow read, write: if false;
     }
 
     // Transactions - enforce positive validated numeric amount & owner isolation

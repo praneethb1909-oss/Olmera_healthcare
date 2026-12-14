@@ -1,21 +1,8 @@
 import { useEffect, useState, useCallback } from 'react';
-import { db } from '../lib/firebase';
-import { collection, query, where, getDocs, doc, getDoc, orderBy } from 'firebase/firestore';
-import { User, Mail, Phone, Calendar, ArrowLeft, ChevronRight, Lock, ShieldCheck } from 'lucide-react';
+import { User, Mail, Phone, Building2, ArrowLeft, ChevronRight, Lock } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { MedicareWaveLoader } from './common/MedicareWaveLoader';
 import { maskEmail, maskPhone } from '../utils/masking';
-
-interface Doctor {
-  id: string;
-  name: string;
-  specialization: string | null;
-  email: string | null;
-  phone: string | null;
-  available_days: string[];
-  available_hours_start: string;
-  available_hours_end: string;
-}
+import { masterAdminService, MasterDoctorRecord } from '../services/admin/masterAdminService';
 
 interface DoctorListProps {
   departmentId: string;
@@ -25,72 +12,43 @@ interface DoctorListProps {
 }
 
 export function DoctorList({ departmentId, hospitalId, onSelectDoctor, onBack }: DoctorListProps) {
-  const [doctors, setDoctors] = useState<Doctor[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [departmentName, setDepartmentName] = useState('');
+  const [doctors, setDoctors] = useState<MasterDoctorRecord[]>([]);
+  const { user } = useAuth();
 
-  const { user, role } = useAuth();
+  const departmentName = departmentId || 'Specialty';
 
-  const loadDoctors = useCallback(async () => {
-    try {
-      const deptDoc = await getDoc(doc(db, 'departments', departmentId));
-      if (deptDoc.exists()) {
-        setDepartmentName(deptDoc.data().name);
-      } else {
-        setDepartmentName('Department');
+  const loadDoctors = useCallback(() => {
+    const active = masterAdminService.getActiveDoctors();
+    const targetSpec = (departmentId || '').trim().toLowerCase();
+    const specMatches = targetSpec
+      ? active.filter(
+          (d) =>
+            (d.specialization || '').trim().toLowerCase() === targetSpec ||
+            (d.department || '').trim().toLowerCase() === targetSpec
+        )
+      : active;
+
+    let filtered = specMatches;
+    if (hospitalId) {
+      const hospitals = masterAdminService.getHospitals();
+      const matchedHospital = hospitals.find((h) => h.id === hospitalId || h.name.toLowerCase() === hospitalId.toLowerCase());
+      const hospName = (matchedHospital?.name || hospitalId).trim().toLowerCase();
+      const hospFiltered = specMatches.filter(
+        (d) => (d.hospitalName || '').trim().toLowerCase() === hospName
+      );
+      if (hospFiltered.length > 0) {
+        filtered = hospFiltered;
       }
-
-      // First attempt: filter by both department and hospital (no orderBy to avoid index requirements)
-      const primaryQuery = hospitalId
-        ? query(
-            collection(db, 'doctors'),
-            where('department_id', '==', departmentId),
-            where('hospital_id', '==', hospitalId)
-          )
-        : query(
-            collection(db, 'doctors'),
-            where('department_id', '==', departmentId)
-          );
-
-      const querySnapshot = await getDocs(primaryQuery);
-      let doctorsData = querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Doctor));
-
-      // Fallback: if filtering by hospital yields no result, broaden to department-only
-      if (doctorsData.length === 0 && hospitalId) {
-        const fallbackQuery = query(
-          collection(db, 'doctors'),
-          where('department_id', '==', departmentId)
-        );
-        const fallbackSnap = await getDocs(fallbackQuery);
-        doctorsData = fallbackSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Doctor));
-      }
-
-      // In-memory sort by name for UX
-      doctorsData.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
-
-      setDoctors(doctorsData);
-    } catch (error) {
-      console.error('Error loading doctors:', error);
-      setDoctors([]);
-    } finally {
-      setLoading(false);
     }
+
+    filtered.sort((a, b) => a.fullName.localeCompare(b.fullName));
+    setDoctors(filtered);
   }, [departmentId, hospitalId]);
 
   useEffect(() => {
     loadDoctors();
+    return masterAdminService.subscribe(loadDoctors);
   }, [loadDoctors]);
-
-  if (loading) {
-    return (
-      <MedicareWaveLoader 
-        variant="card" 
-        text="Loading Department Specialists..." 
-        subtitle="Verifying physician availability and consultation slots"
-        className="my-12 min-h-[300px]"
-      />
-    );
-  }
 
   return (
     <div className="animate-fadeIn">
@@ -123,12 +81,12 @@ export function DoctorList({ departmentId, hospitalId, onSelectDoctor, onBack }:
               className="card p-6 hover:border-blue-200 group transition-all duration-300"
             >
               <div className="flex items-start gap-5 mb-6">
-                <div className="w-16 h-16 bg-blue-50 rounded-2xl flex items-center justify-center text-blue-600 group-hover:bg-blue-600 group-hover:text-white transition-colors duration-300 shadow-sm">
+                <div className="w-16 h-16 bg-[var(--color-primary-subtle)] rounded-2xl flex items-center justify-center text-[var(--color-primary)] group-hover:bg-[var(--color-primary)] group-hover:text-white transition-colors duration-300 shadow-sm">
                   <User size={32} />
                 </div>
                 <div className="flex-1">
-                  <h3 className="text-xl font-bold text-slate-900 mb-1 group-hover:text-blue-600 transition-colors">{doctor.name}</h3>
-                  <div className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-50 text-blue-600 uppercase tracking-wider">
+                  <h3 className="text-xl font-bold text-slate-900 mb-1 group-hover:text-[var(--color-primary)] transition-colors">{doctor.fullName}</h3>
+                  <div className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-[var(--color-primary-subtle)] text-[var(--color-primary)] uppercase tracking-wider">
                     {doctor.specialization || 'General Specialist'}
                   </div>
                 </div>
@@ -153,15 +111,15 @@ export function DoctorList({ departmentId, hospitalId, onSelectDoctor, onBack }:
                 </div>
                 <div className="col-span-2 flex items-center gap-3 text-sm text-slate-500">
                   <div className="w-8 h-8 rounded-lg bg-slate-50 flex items-center justify-center text-slate-400">
-                    <Calendar size={14} />
+                    <Building2 size={14} />
                   </div>
-                  <span>Available: {doctor.available_days?.join(', ') || 'Contact for schedule'}</span>
+                  <span>{doctor.hospitalName} • {doctor.qualification}</span>
                 </div>
               </div>
 
               <button
                 onClick={() => onSelectDoctor(doctor.id)}
-                className="w-full btn-primary flex items-center justify-center gap-2 group/btn"
+                className="w-full btn-primary flex items-center justify-center gap-2 group/btn min-h-[44px]"
               >
                 <span>Book Appointment</span>
                 <ChevronRight size={18} className="group-hover/btn:translate-x-1 transition-transform" />

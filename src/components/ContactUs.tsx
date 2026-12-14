@@ -78,7 +78,7 @@ export function ContactUs() {
 
         {/* Contact Form */}
         <div className="flex-1">
-          <div className="card p-8 lg:p-12 bg-white/80 backdrop-blur-md relative overflow-hidden">
+          <div className="card p-8 lg:p-12 relative overflow-hidden">
             <div className="absolute top-0 right-0 p-8 opacity-5">
               <MessageCircle size={200} strokeWidth={1} />
             </div>

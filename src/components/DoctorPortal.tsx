@@ -17,12 +17,22 @@ import {
   fetchDoctorPhoneStatus,
   startDoctorPhoneReverification,
 } from '../services/telecalling/telecallingClient';
+import {
+  emergencyAppointmentService,
+  EmergencyAppointmentRequest,
+} from '../services/clinical/emergencyAppointmentService';
+import {
+  AppointmentStatus,
+  normalizeAppointmentStatus,
+  transitionAppointmentStatus,
+} from '../services/clinical/appointmentService';
+import { partnerService } from '../services/clinical/partnerService';
 
 interface Appointment {
   id: string;
   appointment_date: string;
   appointment_time: string;
-  status: string;
+  status: AppointmentStatus;
   notes: string | null;
   patient_id: string;
   patient: {
@@ -43,6 +53,46 @@ export function DoctorPortal() {
   const [maskedDoctorPhone, setMaskedDoctorPhone] = useState<string | null>(null);
   const [showPhoneModal, setShowPhoneModal] = useState(false);
   const [isReverifyingPhone, setIsReverifyingPhone] = useState(false);
+  const [emergencyRequests, setEmergencyRequests] = useState<EmergencyAppointmentRequest[]>([]);
+  const [emgResponseNotes, setEmgResponseNotes] = useState<Record<string, string>>({});
+  const [labModalApt, setLabModalApt] = useState<Appointment | null>(null);
+  const [labTestName, setLabTestName] = useState('');
+  const [labInstructions, setLabInstructions] = useState('');
+  const [labUrgency, setLabUrgency] = useState<'routine' | 'urgent' | 'stat'>('routine');
+  const [labToast, setLabToast] = useState<string | null>(null);
+  const [completedLabCount, setCompletedLabCount] = useState(0);
+
+  useEffect(() => {
+    const syncLabs = () => {
+      const completed = partnerService.getRequisitions().filter(r => r.status === 'completed');
+      setCompletedLabCount(completed.length);
+    };
+    syncLabs();
+    return partnerService.subscribe(syncLabs);
+  }, []);
+
+  useEffect(() => {
+    const loadEmg = () => {
+      setEmergencyRequests(
+        emergencyAppointmentService.getAllRequests().filter((r) => r.status === 'pending')
+      );
+    };
+    loadEmg();
+    return emergencyAppointmentService.subscribe(loadEmg);
+  }, []);
+
+  const handleRespondEmergency = async (reqId: string, decision: 'accepted' | 'rejected') => {
+    await emergencyAppointmentService.respondToEmergencyRequest(
+      reqId,
+      {
+        id: user?.uid || 'doc-sr-01',
+        name: doctorInfo?.name || user?.displayName || 'Attending Physician',
+        email: user?.email || undefined,
+      },
+      decision,
+      emgResponseNotes[reqId]
+    );
+  };
 
   // Stats
   const [stats, setStats] = useState({
@@ -176,7 +226,7 @@ export function DoctorPortal() {
           id: appointmentDoc.id,
           appointment_date: aptData.appointment_date || '',
           appointment_time: aptData.appointment_time || '',
-          status: aptData.status || 'pending',
+          status: normalizeAppointmentStatus(aptData.status),
           notes: aptData.notes || null,
           patient_id: aptData.patient_id || '',
           patient: {
@@ -211,16 +261,55 @@ export function DoctorPortal() {
     loadAppointments();
   }, [loadDoctorInfo, loadAppointments]);
 
-  const updateAppointmentStatus = async (appointmentId: string, newStatus: string) => {
+  const updateAppointmentStatus = async (appointmentId: string, newStatus: AppointmentStatus) => {
     try {
-      const appointmentRef = doc(db, 'appointments', appointmentId);
-      await updateDoc(appointmentRef, { status: newStatus });
-      setAppointments(appointments.map(apt =>
-        apt.id === appointmentId ? { ...apt, status: newStatus } : apt
-      ));
+      const res = await transitionAppointmentStatus(
+        appointmentId,
+        newStatus,
+        'doctor',
+        user?.uid || doctorInfo?.id || 'doctor'
+      );
+      if (!res.success) {
+        setError(res.error || 'Unable to update appointment status.');
+        return;
+      }
+      setAppointments(prev => {
+        const updated = prev.map(apt =>
+          apt.id === appointmentId ? { ...apt, status: newStatus } : apt
+        );
+        const todayStr = new Date().toISOString().split('T')[0];
+        setStats({
+          today: updated.filter(d => d.appointment_date === todayStr).length,
+          upcoming: updated.filter(d => d.appointment_date > todayStr && d.status !== 'cancelled').length,
+          completed: updated.filter(d => d.status === 'completed').length,
+        });
+        return updated;
+      });
     } catch (error) {
       console.error('Error updating appointment:', error);
     }
+  };
+
+  const handleSubmitLabRequest = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!labModalApt || !labTestName.trim()) return;
+    const req = partnerService.createRequisition({
+      patientId: labModalApt.patient_id,
+      patientName: labModalApt.patient.full_name,
+      referringDoctorId: doctorInfo?.id || user?.uid || 'doc-1',
+      referringDoctorName: doctorInfo?.name || user?.displayName || 'Attending Physician',
+      hospitalId: hospitalId || undefined,
+      appointmentId: labModalApt.id,
+      testName: labTestName.trim(),
+      doctorInstructions: labInstructions.trim() || undefined,
+      urgency: labUrgency,
+    });
+    setLabToast(`Lab request (${req.id}) sent to Diagnostics Lab for ${labModalApt.patient.full_name}.`);
+    setLabModalApt(null);
+    setLabTestName('');
+    setLabInstructions('');
+    setLabUrgency('routine');
+    setTimeout(() => setLabToast(null), 4000);
   };
 
   const formatTime = (timeString: string) => timeString.slice(0, 5);
@@ -343,9 +432,71 @@ export function DoctorPortal() {
         ))}
       </div>
 
+      {emergencyRequests.length > 0 && (
+        <div className="card p-6 bg-rose-50/60 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-800 rounded-3xl space-y-4 relative z-10">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-lg font-display font-semibold text-rose-900 dark:text-rose-200 flex items-center gap-2">
+                <AlertCircle size={18} /> Emergency Appointment Requests Queue ({emergencyRequests.length})
+              </h2>
+              <p className="text-xs text-rose-800/80 dark:text-rose-300/80">
+                Pending urgent requests submitted for Sundays or non-working days. Explicit approval is required to confirm.
+              </p>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {emergencyRequests.map((req) => (
+              <div key={req.id} className="p-4 rounded-2xl bg-[var(--color-surface)] border border-[var(--color-line)] space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="font-semibold text-sm text-[var(--color-ink)]">{req.patientName}</p>
+                    <p className="text-xs text-[var(--color-muted)]">
+                      Requested: {req.requestedDate} at {req.requestedTime}
+                    </p>
+                  </div>
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                    req.isLifeThreatening ? 'bg-rose-600 text-white' : 'bg-amber-100 text-amber-800'
+                  }`}>
+                    {req.severity}
+                  </span>
+                </div>
+                <div className="text-xs text-[var(--color-ink)] space-y-1">
+                  <p><strong>Problem:</strong> {req.problem}</p>
+                  <p><strong>Symptoms:</strong> {req.symptoms}</p>
+                  <p><strong>Started:</strong> {req.symptomStart} • <strong>Immediate care:</strong> {req.immediateAttentionRequired ? 'Yes' : 'No'}</p>
+                </div>
+                <input
+                  type="text"
+                  value={emgResponseNotes[req.id] || ''}
+                  onChange={(e) => setEmgResponseNotes((prev) => ({ ...prev, [req.id]: e.target.value }))}
+                  placeholder="Optional note to patient..."
+                  className="w-full px-3 py-2 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface-subtle)] text-xs"
+                />
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleRespondEmergency(req.id, 'accepted')}
+                    className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold min-h-[38px]"
+                  >
+                    Accept Request
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleRespondEmergency(req.id, 'rejected')}
+                    className="flex-1 py-2 rounded-xl border border-rose-300 text-rose-600 hover:bg-rose-50 text-xs font-semibold min-h-[38px]"
+                  >
+                    Reject
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 relative z-10">
         <div className="lg:col-span-2 space-y-8">
-          <div className="card p-8 bg-white/50 backdrop-blur-md">
+          <div className="card p-8">
              <div className="flex items-center justify-between mb-8">
                 <div>
                   <h3 className="font-black text-slate-900 dark:text-white flex items-center gap-2 text-xl tracking-tight">
@@ -374,23 +525,61 @@ export function DoctorPortal() {
                              </div>
                              <div>
                                 <h4 className="font-black text-slate-900 dark:text-white tracking-tight text-lg">{apt.patient.full_name}</h4>
-                                <div className="flex items-center gap-4 mt-1 text-[10px] font-black text-slate-400 uppercase tracking-widest">
-                                   <span className="flex items-center gap-1.5 bg-blue-50 dark:bg-blue-900/20 px-2 py-1 rounded-lg text-blue-600"><Clock size={12} /> {formatTime(apt.appointment_time)}</span>
-                                   <span>•</span>
-                                   <span className="flex items-center gap-1.5"><MessageCircle size={12} className="text-emerald-500" /> General Consultation</span>
+                                <div className="flex flex-wrap items-center gap-2 mt-1 text-[10px] font-black text-slate-400 uppercase tracking-widest">
+                                   <span className="flex items-center gap-1.5 bg-[var(--color-surface-subtle)] px-2 py-1 rounded-lg text-[var(--color-primary)]"><Clock size={12} /> {formatTime(apt.appointment_time)}</span>
+                                   <span className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg ${
+                                     apt.status === 'completed' ? 'bg-emerald-100 text-emerald-700' :
+                                     apt.status === 'in_progress' ? 'bg-[var(--color-primary)]/15 text-[var(--color-primary)]' :
+                                     apt.status === 'confirmed' || apt.status === 'checked_in' ? 'bg-emerald-50 text-emerald-600' :
+                                     'bg-amber-50 text-amber-700'
+                                   }`}>
+                                     {apt.status === 'completed' && <Check size={11} />}
+                                     {apt.status.replace('_', ' ')}
+                                   </span>
                                 </div>
                              </div>
                           </div>
-                          <div className="flex gap-2">
+                          <div className="flex flex-wrap gap-2">
+                             {apt.status === 'scheduled' && (
+                               <button
+                                 onClick={() => updateAppointmentStatus(apt.id, 'confirmed')}
+                                 className="btn-primary px-4 py-2.5 text-xs font-bold uppercase tracking-wider rounded-xl min-h-[40px]"
+                               >
+                                 Confirm
+                               </button>
+                             )}
+                             {(apt.status === 'confirmed' || apt.status === 'checked_in') && (
+                               <button
+                                 onClick={() => updateAppointmentStatus(apt.id, 'in_progress')}
+                                 className="btn-primary px-4 py-2.5 text-xs font-bold uppercase tracking-wider rounded-xl min-h-[40px]"
+                               >
+                                 Start
+                               </button>
+                             )}
+                             {(apt.status === 'confirmed' || apt.status === 'checked_in' || apt.status === 'in_progress') && (
+                               <button
+                                 onClick={() => updateAppointmentStatus(apt.id, 'completed')}
+                                 className="px-4 py-2.5 text-xs font-bold uppercase tracking-wider rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white min-h-[40px] inline-flex items-center gap-1"
+                               >
+                                 <Check size={13} /> Complete
+                               </button>
+                             )}
+                             <button
+                               onClick={() => setLabModalApt(apt)}
+                               className="btn-outline px-3.5 py-2.5 text-xs font-bold uppercase tracking-wider rounded-xl min-h-[40px] inline-flex items-center gap-1"
+                               title="Order Lab Test"
+                             >
+                               <TestTube2 size={13} /> Order Lab
+                             </button>
                              <button 
                                onClick={() => handleHistory(apt.patient_id)}
-                               className="btn-secondary px-6 py-3 text-xs font-black uppercase tracking-widest rounded-xl transform hover:-translate-y-0.5 transition-all"
+                               className="btn-secondary px-4 py-2.5 text-xs font-bold uppercase tracking-wider rounded-xl min-h-[40px]"
                              >
                                History
                              </button>
                              <button 
                                onClick={() => handleConsult(apt.id)}
-                               className="btn-primary px-6 py-3 text-xs font-black uppercase tracking-widest rounded-xl shadow-lg shadow-blue-100 dark:shadow-none transform hover:-translate-y-0.5 transition-all"
+                               className="btn-primary px-4 py-2.5 text-xs font-bold uppercase tracking-wider rounded-xl min-h-[40px]"
                              >
                                Consult
                              </button>
@@ -428,7 +617,7 @@ export function DoctorPortal() {
           />
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-6">
-            <div className="card p-6 bg-white border-none shadow-xl shadow-slate-100 dark:shadow-none border-b-4 border-b-blue-500 group cursor-pointer hover:-translate-y-1 transition-all">
+            <div className="card p-6 border-none shadow-xl shadow-slate-100 dark:shadow-none border-b-4 border-b-blue-500 group cursor-pointer hover:-translate-y-1 transition-all">
               <div className="flex items-center justify-between mb-4">
                 <div className="p-2 bg-blue-50 text-blue-600 rounded-xl group-hover:scale-110 transition-transform">
                   <Calendar size={20} strokeWidth={2.5} />
@@ -438,7 +627,7 @@ export function DoctorPortal() {
               <h4 className="text-2xl font-black text-slate-900 dark:text-white">{stats.today}</h4>
               <p className="text-xs font-bold text-slate-500 uppercase mt-1">Pending Visits</p>
             </div>
-            <div className="card p-6 bg-white border-none shadow-xl shadow-slate-100 dark:shadow-none border-b-4 border-b-emerald-500 group cursor-pointer hover:-translate-y-1 transition-all">
+            <div className="card p-6 border-none shadow-xl shadow-slate-100 dark:shadow-none border-b-4 border-b-emerald-500 group cursor-pointer hover:-translate-y-1 transition-all">
               <div className="flex items-center justify-between mb-4">
                 <div className="p-2 bg-emerald-50 text-emerald-600 rounded-xl group-hover:scale-110 transition-transform">
                   <Check size={20} strokeWidth={2.5} />
@@ -448,7 +637,7 @@ export function DoctorPortal() {
               <h4 className="text-2xl font-black text-slate-900 dark:text-white">₹ {(totalRevenue/1000).toFixed(1)}k</h4>
               <p className="text-xs font-bold text-slate-500 uppercase mt-1">Daily Earnings</p>
             </div>
-            <div className="card p-6 bg-white border-none shadow-xl shadow-slate-100 dark:shadow-none border-b-4 border-b-purple-500 group cursor-pointer hover:-translate-y-1 transition-all">
+            <div className="card p-6 border-none shadow-xl shadow-slate-100 dark:shadow-none border-b-4 border-b-purple-500 group cursor-pointer hover:-translate-y-1 transition-all">
               <div className="flex items-center justify-between mb-4">
                 <div className="p-2 bg-purple-50 text-purple-600 rounded-xl group-hover:scale-110 transition-transform">
                   <DollarSign size={20} strokeWidth={2.5} />
@@ -554,6 +743,98 @@ export function DoctorPortal() {
           if (phoneVerified) setShowPhoneModal(false);
         }}
       />
+
+      {labToast && (
+        <div className="fixed bottom-6 right-6 z-50 px-5 py-3.5 rounded-2xl bg-emerald-600 text-white text-xs font-semibold shadow-xl flex items-center gap-2">
+          <Check size={16} />
+          <span>{labToast}</span>
+        </div>
+      )}
+
+      {completedLabCount > 0 && (
+        <div className="fixed bottom-6 left-6 z-40 px-4 py-2.5 rounded-2xl bg-[var(--color-surface)] border border-[var(--color-line)] text-xs font-semibold text-[var(--color-ink)] shadow-lg flex items-center gap-2">
+          <TestTube2 size={15} className="text-[var(--color-primary)]" />
+          <span>{completedLabCount} Completed Lab {completedLabCount === 1 ? 'Report' : 'Reports'} Ready</span>
+          <button
+            type="button"
+            onClick={() => (window as any).setView('doctor-medical-reports')}
+            className="text-[var(--color-primary)] underline font-bold ml-1"
+          >
+            View
+          </button>
+        </div>
+      )}
+
+      {labModalApt && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-[var(--color-surface)] border border-[var(--color-line)] rounded-3xl shadow-2xl w-full max-w-md p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-[var(--color-line)] pb-3">
+              <h3 className="font-display text-xl font-semibold text-[var(--color-ink)]">
+                Order Laboratory Test
+              </h3>
+              <button
+                type="button"
+                onClick={() => setLabModalApt(null)}
+                className="p-1.5 rounded-xl text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <p className="text-xs text-[var(--color-muted)]">
+              Patient: <strong className="text-[var(--color-ink)]">{labModalApt.patient.full_name}</strong>
+            </p>
+            <form onSubmit={handleSubmitLabRequest} className="space-y-4">
+              <div>
+                <label className="text-xs font-semibold text-[var(--color-ink)] block mb-1">Requested Test(s) *</label>
+                <input
+                  type="text"
+                  required
+                  value={labTestName}
+                  onChange={(e) => setLabTestName(e.target.value)}
+                  placeholder="e.g., Complete Blood Picture (CBC), Lipid Profile"
+                  className="input-field w-full"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-[var(--color-ink)] block mb-1">Urgency</label>
+                <select
+                  value={labUrgency}
+                  onChange={(e) => setLabUrgency(e.target.value as 'routine' | 'urgent' | 'stat')}
+                  className="input-field w-full"
+                >
+                  <option value="routine">Routine</option>
+                  <option value="urgent">Urgent</option>
+                  <option value="stat">STAT (Immediate)</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-[var(--color-ink)] block mb-1">Doctor Instructions</label>
+                <textarea
+                  value={labInstructions}
+                  onChange={(e) => setLabInstructions(e.target.value)}
+                  placeholder="e.g., 12-hour fasting sample required..."
+                  className="input-field w-full min-h-[80px]"
+                />
+              </div>
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setLabModalApt(null)}
+                  className="btn-outline flex-1 py-2.5 text-xs font-semibold min-h-[44px]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn-primary flex-1 py-2.5 text-xs font-semibold min-h-[44px]"
+                >
+                  Send to Lab
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

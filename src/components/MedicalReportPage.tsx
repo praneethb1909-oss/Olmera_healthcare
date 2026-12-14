@@ -6,11 +6,18 @@ import { useAuth } from '../contexts/AuthContext';
 import { 
   FileText, Upload, Eye, Trash2, CheckCircle2, AlertCircle, Search, 
   Download, Clock, User, Filter, RefreshCw, Sparkles, ShieldCheck, 
-  TrendingUp, Activity, X, ChevronRight, AlertTriangle, ExternalLink 
+  TrendingUp, Activity, X, ChevronRight, AlertTriangle, ExternalLink, Plus, FolderOpen,
+  Camera, Share2, KeyRound, Copy
 } from 'lucide-react';
 import { extractBiomarkers, analyzeReportWithLLM, ExtractedReportSummary, LabBiomarker } from '../services/ai/reportExtractor';
 import { MedicareWaveLoader } from './common/MedicareWaveLoader';
 import { processClinicalFileUpload, resolveClinicalDocumentUrl } from '../services/storage/clinicalStorage';
+import { masterAdminService } from '../services/admin/masterAdminService';
+import {
+  recordSharingService,
+  RecordShareRelationship,
+  SharedRecordSnapshot,
+} from '../services/clinical/recordSharingService';
 
 interface Report {
   id: string;
@@ -31,9 +38,35 @@ export function MedicalReportPage({ pageLabel = 'Medical Reports' }: { pageLabel
   const [success, setSuccess] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
   const [showUploadModal, setShowUploadModal] = useState(false);
+  const [showUploadMenu, setShowUploadMenu] = useState(false);
+  const [showPortalPickerModal, setShowPortalPickerModal] = useState(false);
+  const [selectedPortalPatientId, setSelectedPortalPatientId] = useState<string>('');
+  const [portalPatientFiles, setPortalPatientFiles] = useState<Report[]>([]);
+  const [loadingPortalFiles, setLoadingPortalFiles] = useState(false);
   const [newReport, setNewReport] = useState({ title: '', type: 'Lab Result' });
+
+  // Camera capture state
+  const [showCameraModal, setShowCameraModal] = useState(false);
+  const [cameraError, setCameraError] = useState('');
+  const videoRef = React.useRef<HTMLVideoElement>(null);
+  const cameraStreamRef = React.useRef<MediaStream | null>(null);
+
+  // Two-way 2-code health record sharing state
+  const [showShareModal, setShowShareModal] = useState(false);
+  const [showReceiveModal, setShowReceiveModal] = useState(false);
+  const [shareRecipientLabel, setShareRecipientLabel] = useState('Parent');
+  const [shareConsentChecked, setShareConsentChecked] = useState(false);
+  const [selectedShareReportIds, setSelectedShareReportIds] = useState<string[]>([]);
+  const [generatedShare, setGeneratedShare] = useState<RecordShareRelationship | null>(null);
+  const [shareError, setShareError] = useState('');
+  const [receiveSendCode, setReceiveSendCode] = useState('');
+  const [receiveReceiveCode, setReceiveReceiveCode] = useState('');
+  const [receiveError, setReceiveError] = useState('');
+  const [outgoingShares, setOutgoingShares] = useState<RecordShareRelationship[]>([]);
+  const [receivedSharedRecords, setReceivedSharedRecords] = useState<SharedRecordSnapshot[]>([]);
   const [replacingReportId, setReplacingReportId] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [uploadTargetPatientId, setUploadTargetPatientId] = useState<string>('');
 
   const [uploadProgress, setUploadProgress] = useState(0);
   const [showPreview, setShowPreview] = useState<string | null>(null);
@@ -78,7 +111,8 @@ export function MedicalReportPage({ pageLabel = 'Medical Reports' }: { pageLabel
 
       const merged = [...reportsData];
       cached.forEach(c => {
-        if (!merged.some(r => r.id === c.id)) {
+        const belongsToCurrentPatient = role !== 'patient' || c.patient_id === user.uid;
+        if (belongsToCurrentPatient && !merged.some(r => r.id === c.id)) {
           merged.push(c);
         }
       });
@@ -130,10 +164,18 @@ export function MedicalReportPage({ pageLabel = 'Medical Reports' }: { pageLabel
       const reportTitle = newReport.title.trim() || selectedFile.name.replace(/\.[^/.]+$/, '');
       const reportType = newReport.type || 'Lab Result';
 
+      const isStaff = role === 'doctor' || role === 'admin';
+      const targetPatient = isStaff && uploadTargetPatientId
+        ? portalPatients.find(p => p.id === uploadTargetPatientId)
+        : null;
+      const targetPatientId = targetPatient?.id || user.uid;
+      const targetPatientName =
+        targetPatient?.name || user.displayName || user.email?.split('@')[0] || 'Verified Patient';
+
       // Unified high-capacity clinical storage pipeline
       const storedFile = await processClinicalFileUpload(selectedFile, {
-        userId: user.uid,
-        userName: user.displayName || user.email?.split('@')[0] || 'Verified Patient',
+        userId: targetPatientId,
+        userName: targetPatientName,
         title: reportTitle,
         reportType,
         onProgress: (percent) => setUploadProgress(prev => Math.max(prev, percent))
@@ -143,12 +185,12 @@ export function MedicalReportPage({ pageLabel = 'Medical Reports' }: { pageLabel
 
       const newReportItem: Report = {
         id: replacingReportId || storedFile.id,
-        patient_id: user.uid,
+        patient_id: targetPatientId,
         title: storedFile.title,
         report_type: storedFile.report_type || reportType,
         file_url: storedFile.url,
         uploaded_at: storedFile.uploaded_at,
-        patient_name: user.displayName || user.email?.split('@')[0] || 'Patient'
+        patient_name: targetPatientName
       };
 
       // Update local state immediately so user sees their report right away in all views
@@ -257,6 +299,195 @@ export function MedicalReportPage({ pageLabel = 'Medical Reports' }: { pageLabel
 
   const canUpload = true;
 
+  const portalPatients = React.useMemo(() => {
+    const masterPatients = masterAdminService.getPatients().map(p => ({
+      id: p.id,
+      name: p.fullName,
+      email: p.email,
+    }));
+    if (user && !masterPatients.some(p => p.id === user.uid)) {
+      masterPatients.unshift({
+        id: user.uid,
+        name: user.displayName || user.email?.split('@')[0] || 'My Profile',
+        email: user.email || '',
+      });
+    }
+    return masterPatients;
+  }, [user]);
+
+  const loadFilesForPortalPatient = async (patientId: string, patientName: string) => {
+    setSelectedPortalPatientId(patientId);
+    setLoadingPortalFiles(true);
+    try {
+      const collected: Report[] = [];
+      let cached: Report[] = [];
+      try {
+        const stored = localStorage.getItem('olmera_reports_cache');
+        if (stored) cached = JSON.parse(stored);
+      } catch {
+        cached = [];
+      }
+
+      const normName = patientName.trim().toLowerCase();
+      for (const item of [...reports, ...cached]) {
+        const matchesId = item.patient_id === patientId;
+        const matchesName = (item.patient_name || '').trim().toLowerCase() === normName;
+        if ((matchesId || matchesName) && !collected.some(c => c.id === item.id)) {
+          collected.push(item);
+        }
+      }
+
+      try {
+        const q = query(collection(db, 'medical_reports'), where('patient_id', '==', patientId));
+        const snap = await getDocs(q);
+        snap.docs.forEach(d => {
+          const rec = { id: d.id, ...d.data() } as Report;
+          if (!collected.some(c => c.id === rec.id)) collected.push(rec);
+        });
+      } catch {
+        // offline fallback uses local cache
+      }
+
+      setPortalPatientFiles(collected);
+    } finally {
+      setLoadingPortalFiles(false);
+    }
+  };
+
+  const handleImportPortalFile = (sourceFile: Report) => {
+    const imported: Report = {
+      ...sourceFile,
+      id: `imp-${Date.now().toString(36)}`,
+      patient_id: user?.uid || sourceFile.patient_id,
+      patient_name: user?.displayName || sourceFile.patient_name || 'Patient',
+      uploaded_at: new Date().toISOString(),
+    };
+    const nextReports = [imported, ...reports];
+    setReports(nextReports);
+    try {
+      const stored = localStorage.getItem('olmera_reports_cache');
+      const cached: Report[] = stored ? JSON.parse(stored) : [];
+      localStorage.setItem('olmera_reports_cache', JSON.stringify([imported, ...cached]));
+    } catch {
+      // ignore
+    }
+    setShowPortalPickerModal(false);
+    setSuccess(`Selected "${sourceFile.title}" from application portal.`);
+    setTimeout(() => setSuccess(''), 4000);
+  };
+
+  const syncShares = useCallback(() => {
+    const uid = user?.uid || 'demo-patient-uid';
+    setOutgoingShares(recordSharingService.getOutgoingShares(uid));
+    setReceivedSharedRecords(recordSharingService.getSharedRecordsForRecipient(uid));
+  }, [user]);
+
+  useEffect(() => {
+    syncShares();
+    return recordSharingService.subscribe(syncShares);
+  }, [syncShares]);
+
+  const stopCamera = useCallback(() => {
+    if (cameraStreamRef.current) {
+      cameraStreamRef.current.getTracks().forEach((t) => t.stop());
+      cameraStreamRef.current = null;
+    }
+  }, []);
+
+  const openCameraCapture = async () => {
+    setShowUploadMenu(false);
+    setCameraError('');
+    setShowCameraModal(true);
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setCameraError('Camera access is not available in this browser.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment' },
+      });
+      cameraStreamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+      }
+    } catch {
+      setCameraError('Unable to access device camera. Please grant camera permission.');
+    }
+  };
+
+  const handleCaptureSnapshot = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth || 1280;
+    canvas.height = video.videoHeight || 720;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    canvas.toBlob((blob) => {
+      if (!blob) return;
+      const file = new File([blob], `medical-scan-${Date.now()}.jpg`, { type: 'image/jpeg' });
+      setSelectedFile(file);
+      if (!newReport.title) {
+        setNewReport((prev) => ({ ...prev, title: `Captured Document ${new Date().toLocaleDateString()}` }));
+      }
+      stopCamera();
+      setShowCameraModal(false);
+      setShowUploadModal(true);
+    }, 'image/jpeg', 0.92);
+  };
+
+  const handleCreateShareCodes = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setShareError('');
+    const uid = user?.uid || 'demo-patient-uid';
+    const chosen = reports
+      .filter((r) => selectedShareReportIds.includes(r.id))
+      .map((r) => ({
+        id: r.id,
+        title: r.title,
+        report_type: r.report_type,
+        file_url: r.file_url,
+        uploaded_at: r.uploaded_at,
+        owner_patient_id: uid,
+        owner_patient_name: user?.displayName || user?.email || 'Patient',
+      }));
+    const res = await recordSharingService.createShareRequest({
+      ownerPatientId: uid,
+      ownerPatientName: user?.displayName || user?.email || 'Patient',
+      recipientLabel: shareRecipientLabel,
+      consentConfirmed: shareConsentChecked,
+      records: chosen,
+    });
+    if (!res.success || !res.share) {
+      setShareError(res.error || 'Could not generate sharing codes.');
+      return;
+    }
+    setGeneratedShare(res.share);
+    syncShares();
+  };
+
+  const handleAcceptSharedCodes = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setReceiveError('');
+    const uid = user?.uid || 'demo-patient-uid';
+    const res = await recordSharingService.verifyAndAcceptShare({
+      recipientPatientId: uid,
+      recipientName: user?.displayName || user?.email || 'Patient',
+      sendCode: receiveSendCode,
+      receiveCode: receiveReceiveCode,
+    });
+    if (!res.success) {
+      setReceiveError(res.error || 'Invalid sharing codes.');
+      return;
+    }
+    setReceiveSendCode('');
+    setReceiveReceiveCode('');
+    setShowReceiveModal(false);
+    syncShares();
+    setSuccess(`Accepted ${res.share?.sharedRecords.length || 0} shared health record(s) from ${res.share?.ownerPatientName}.`);
+  };
+
   const filteredReports = reports.filter(r => 
     r.title.toLowerCase().includes(searchTerm.toLowerCase()) || 
     r.report_type.toLowerCase().includes(searchTerm.toLowerCase())
@@ -283,13 +514,88 @@ export function MedicalReportPage({ pageLabel = 'Medical Reports' }: { pageLabel
           </p>
         </div>
         {canUpload && (
-          <button 
-            onClick={() => setShowUploadModal(true)}
-            className="btn-primary flex items-center gap-2 px-8 py-4 shadow-xl shadow-blue-200 dark:shadow-blue-900/20 transform hover:-translate-y-1 transition-all"
-          >
-            <Upload size={20} />
-            Upload New Report
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                setShareError('');
+                setGeneratedShare(null);
+                setShareConsentChecked(false);
+                setSelectedShareReportIds(reports.slice(0, 1).map((r) => r.id));
+                setShowShareModal(true);
+              }}
+              className="btn-outline px-4 py-3 text-xs font-semibold inline-flex items-center gap-1.5 min-h-[44px]"
+            >
+              <Share2 size={15} /> Share with Parent / Family
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setReceiveError('');
+                setShowReceiveModal(true);
+              }}
+              className="btn-outline px-4 py-3 text-xs font-semibold inline-flex items-center gap-1.5 min-h-[44px]"
+            >
+              <KeyRound size={15} /> Add / Receive Records
+            </button>
+            <div className="relative">
+              <button 
+                type="button"
+                onClick={() => setShowUploadMenu(prev => !prev)}
+                aria-label="Add or upload patient document"
+                className="btn-primary flex items-center gap-2 px-6 py-3.5 shadow-xl shadow-blue-200 dark:shadow-blue-900/20 min-h-[44px]"
+              >
+                <Plus size={20} />
+                <span>Upload Document</span>
+              </button>
+
+              {showUploadMenu && (
+                <div className="absolute right-0 mt-2 w-72 rounded-2xl bg-[var(--color-surface)] border border-[var(--color-line)] shadow-2xl z-40 p-2 space-y-1 animate-fadeIn">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowUploadMenu(false);
+                      setShowUploadModal(true);
+                    }}
+                    className="w-full text-left px-3.5 py-3 rounded-xl hover:bg-[var(--color-surface-subtle)] flex items-center gap-3 text-xs font-semibold text-[var(--color-ink)] min-h-[44px]"
+                  >
+                    <Upload size={16} className="text-[var(--color-primary)] shrink-0" />
+                    <div>
+                      <p>Upload from Local Device</p>
+                      <p className="text-[11px] font-normal text-[var(--color-muted)]">Choose PDF, PNG, or JPG from your device</p>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openCameraCapture}
+                    className="w-full text-left px-3.5 py-3 rounded-xl hover:bg-[var(--color-surface-subtle)] flex items-center gap-3 text-xs font-semibold text-[var(--color-ink)] min-h-[44px]"
+                  >
+                    <Camera size={16} className="text-[var(--color-primary)] shrink-0" />
+                    <div>
+                      <p>Capture with Camera</p>
+                      <p className="text-[11px] font-normal text-[var(--color-muted)]">Scan physical medical document directly</p>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowUploadMenu(false);
+                      setSelectedPortalPatientId('');
+                      setPortalPatientFiles([]);
+                      setShowPortalPickerModal(true);
+                    }}
+                    className="w-full text-left px-3.5 py-3 rounded-xl hover:bg-[var(--color-surface-subtle)] flex items-center gap-3 text-xs font-semibold text-[var(--color-ink)] min-h-[44px]"
+                  >
+                    <FolderOpen size={16} className="text-[var(--color-primary)] shrink-0" />
+                    <div>
+                      <p>From Application</p>
+                      <p className="text-[11px] font-normal text-[var(--color-muted)]">Browse existing patient files in portal</p>
+                    </div>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
         )}
       </div>
 
@@ -335,6 +641,44 @@ export function MedicalReportPage({ pageLabel = 'Medical Reports' }: { pageLabel
               className="input-field pl-12 py-4 shadow-sm"
             />
           </div>
+
+          {receivedSharedRecords.length > 0 && (
+            <div className="card p-5 space-y-3 border-[var(--color-primary)]/30 bg-[var(--color-primary-subtle)]/40">
+              <h3 className="text-sm font-semibold text-[var(--color-ink)] flex items-center gap-2">
+                <Share2 size={16} className="text-[var(--color-primary)]" />
+                Shared Family Health Records ({receivedSharedRecords.length})
+              </h3>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {receivedSharedRecords.map((rec) => (
+                  <div key={`${rec.owner_patient_id}-${rec.id}`} className="p-3.5 rounded-2xl bg-[var(--color-surface)] border border-[var(--color-line)] flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-[var(--color-ink)] truncate">{rec.title}</p>
+                      <p className="text-[11px] text-[var(--color-muted)]">
+                        Shared by {rec.owner_patient_name} • {rec.report_type}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleViewReport({
+                          id: rec.id,
+                          patient_id: rec.owner_patient_id,
+                          title: rec.title,
+                          file_url: rec.file_url,
+                          report_type: rec.report_type,
+                          uploaded_at: rec.uploaded_at,
+                          patient_name: rec.owner_patient_name,
+                        })
+                      }
+                      className="px-3 py-1.5 rounded-xl bg-[var(--color-primary)] text-white font-semibold shrink-0"
+                    >
+                      View
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {filteredReports.length === 0 ? (
             <div className="card p-20 text-center">
@@ -495,6 +839,24 @@ export function MedicalReportPage({ pageLabel = 'Medical Reports' }: { pageLabel
               </button>
             </div>
             <form onSubmit={handleUpload} className="p-8 space-y-6">
+              {(role === 'doctor' || role === 'admin') && (
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-[var(--color-muted)] uppercase tracking-wider">Target Patient</label>
+                  <select
+                    value={uploadTargetPatientId}
+                    onChange={(e) => setUploadTargetPatientId(e.target.value)}
+                    className="input-field"
+                    required
+                  >
+                    <option value="">Select Patient...</option>
+                    {portalPatients.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} {p.email ? `(${p.email})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div className="space-y-1">
                 <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Report Title</label>
                 <input 
@@ -584,6 +946,307 @@ export function MedicalReportPage({ pageLabel = 'Medical Reports' }: { pageLabel
                 )}
               </button>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Device Camera Capture Modal */}
+      {showCameraModal && (
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fadeIn">
+          <div className="bg-[var(--color-surface)] border border-[var(--color-line)] rounded-3xl shadow-2xl w-full max-w-lg p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-lg font-semibold text-[var(--color-ink)]">
+                Capture Medical Document
+              </h3>
+              <button
+                type="button"
+                onClick={() => { stopCamera(); setShowCameraModal(false); }}
+                className="p-2 rounded-xl text-[var(--color-muted)]"
+                aria-label="Close camera"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            {cameraError ? (
+              <p className="text-xs text-rose-600 font-medium p-4 rounded-xl bg-rose-50 border border-rose-200">{cameraError}</p>
+            ) : (
+              <video ref={videoRef} autoPlay playsInline className="w-full rounded-2xl bg-black aspect-video object-cover" />
+            )}
+            <div className="flex gap-3">
+              <button
+                type="button"
+                onClick={() => { stopCamera(); setShowCameraModal(false); }}
+                className="btn-outline flex-1 py-2.5 rounded-xl text-xs font-semibold min-h-[44px]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(cameraError)}
+                onClick={handleCaptureSnapshot}
+                className="btn-primary flex-1 py-2.5 rounded-xl text-xs font-semibold min-h-[44px]"
+              >
+                Capture Photo
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Share with Parent / Family Member Modal */}
+      {showShareModal && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fadeIn">
+          <div className="bg-[var(--color-surface)] border border-[var(--color-line)] rounded-3xl shadow-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto p-6 space-y-5">
+            <div className="flex items-center justify-between border-b border-[var(--color-line)] pb-3">
+              <h3 className="font-display text-lg font-semibold text-[var(--color-ink)]">
+                Share with Parent / Family Member
+              </h3>
+              <button type="button" onClick={() => setShowShareModal(false)} className="p-2 text-[var(--color-muted)]">
+                <X size={18} />
+              </button>
+            </div>
+
+            {generatedShare ? (
+              <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-3 text-xs">
+                <p className="font-semibold text-emerald-900 dark:text-emerald-200">
+                  Single-use 24h sharing codes generated for {generatedShare.recipientLabel}:
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200">
+                    <p className="text-[10px] font-bold uppercase text-[var(--color-muted)]">Send Code</p>
+                    <div className="flex items-center justify-between mt-1">
+                      <span className="font-mono font-bold text-sm">{generatedShare.sendCode}</span>
+                      <button type="button" onClick={() => navigator.clipboard?.writeText(generatedShare.sendCode)} className="p-1 text-[var(--color-primary)]">
+                        <Copy size={14} />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200">
+                    <p className="text-[10px] font-bold uppercase text-[var(--color-muted)]">Receive Code</p>
+                    <div className="flex items-center justify-between mt-1">
+                      <span className="font-mono font-bold text-sm">{generatedShare.receiveCode}</span>
+                      <button type="button" onClick={() => navigator.clipboard?.writeText(generatedShare.receiveCode)} className="p-1 text-[var(--color-primary)]">
+                        <Copy size={14} />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={handleCreateShareCodes} className="space-y-4 text-xs">
+                <div>
+                  <label className="font-semibold block mb-1">Recipient Relationship / Name</label>
+                  <input
+                    type="text"
+                    value={shareRecipientLabel}
+                    onChange={(e) => setShareRecipientLabel(e.target.value)}
+                    className="input-field w-full"
+                    required
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="font-semibold block">Select Health Records to Share</label>
+                  <div className="max-h-40 overflow-y-auto space-y-1.5 p-2 rounded-xl border border-[var(--color-line)]">
+                    {reports.length === 0 ? (
+                      <p className="text-[var(--color-muted)] p-2">Upload a report first to share it.</p>
+                    ) : (
+                      reports.map((r) => (
+                        <label key={r.id} className="flex items-center gap-2 p-1.5 rounded hover:bg-[var(--color-surface-subtle)] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={selectedShareReportIds.includes(r.id)}
+                            onChange={(e) =>
+                              setSelectedShareReportIds((prev) =>
+                                e.target.checked ? [...prev, r.id] : prev.filter((id) => id !== r.id)
+                              )
+                            }
+                          />
+                          <span className="truncate font-medium">{r.title}</span>
+                        </label>
+                      ))
+                    )}
+                  </div>
+                </div>
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={shareConsentChecked}
+                    onChange={(e) => setShareConsentChecked(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    I explicitly consent to share only the selected health records with {shareRecipientLabel}. Records from different accounts remain strictly separated.
+                  </span>
+                </label>
+                {shareError && <p className="text-rose-600 font-semibold">{shareError}</p>}
+                <button type="submit" className="btn-primary w-full py-2.5 rounded-xl font-semibold min-h-[44px]">
+                  Generate Send & Receive Codes
+                </button>
+              </form>
+            )}
+
+            {outgoingShares.length > 0 && (
+              <div className="pt-4 border-t border-[var(--color-line)] space-y-2 text-xs">
+                <p className="font-bold uppercase tracking-wider text-[10px] text-[var(--color-muted)]">
+                  Active & Pending Sharing Relationships
+                </p>
+                {outgoingShares.map((s) => (
+                  <div key={s.id} className="p-3 rounded-xl bg-[var(--color-surface-subtle)] border border-[var(--color-line)] flex items-center justify-between gap-2">
+                    <div>
+                      <p className="font-semibold">{s.recipientLabel} ({s.sharedRecords.length} records)</p>
+                      <p className="text-[11px] text-[var(--color-muted)] uppercase">{s.status}</p>
+                    </div>
+                    {s.status !== 'revoked' && (
+                      <button
+                        type="button"
+                        onClick={() => recordSharingService.revokeShare(s.id, user?.uid || 'demo-patient-uid')}
+                        className="px-3 py-1.5 rounded-lg border border-rose-300 text-rose-600 font-semibold"
+                      >
+                        Revoke Access
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Add Records / Receive Records Modal */}
+      {showReceiveModal && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fadeIn">
+          <div className="bg-[var(--color-surface)] border border-[var(--color-line)] rounded-3xl shadow-2xl w-full max-w-md p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-[var(--color-line)] pb-3">
+              <h3 className="font-display text-lg font-semibold text-[var(--color-ink)]">
+                Add / Receive Shared Records
+              </h3>
+              <button type="button" onClick={() => setShowReceiveModal(false)} className="p-2 text-[var(--color-muted)]">
+                <X size={18} />
+              </button>
+            </div>
+            <form onSubmit={handleAcceptSharedCodes} className="space-y-3 text-xs">
+              <div>
+                <label className="font-semibold block mb-1">Send Code</label>
+                <input
+                  type="text"
+                  value={receiveSendCode}
+                  onChange={(e) => setReceiveSendCode(e.target.value)}
+                  placeholder="SND-XXXX-XXXX"
+                  className="input-field w-full font-mono uppercase"
+                  required
+                />
+              </div>
+              <div>
+                <label className="font-semibold block mb-1">Receive Code</label>
+                <input
+                  type="text"
+                  value={receiveReceiveCode}
+                  onChange={(e) => setReceiveReceiveCode(e.target.value)}
+                  placeholder="RCV-XXXX-XXXX"
+                  className="input-field w-full font-mono uppercase"
+                  required
+                />
+              </div>
+              {receiveError && <p className="text-rose-600 font-semibold">{receiveError}</p>}
+              <button type="submit" className="btn-primary w-full py-2.5 rounded-xl font-semibold min-h-[44px]">
+                Verify Codes & View Shared Records
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Portal Application Document Picker Modal */}
+      {showPortalPickerModal && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fadeIn">
+          <div className="bg-[var(--color-surface)] border border-[var(--color-line)] rounded-3xl shadow-2xl w-full max-w-3xl max-h-[85vh] overflow-hidden flex flex-col">
+            <div className="p-6 border-b border-[var(--color-line)] flex items-center justify-between">
+              <div>
+                <h3 className="font-display text-lg font-semibold text-[var(--color-ink)]">
+                  Select Existing File from Application
+                </h3>
+                <p className="text-xs text-[var(--color-muted)] mt-0.5">
+                  Choose a patient name to browse and select from previously uploaded portal documents.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPortalPickerModal(false)}
+                className="p-2 rounded-xl text-[var(--color-muted)] hover:bg-[var(--color-surface-subtle)] min-h-[40px] min-w-[40px] flex items-center justify-center"
+                aria-label="Close portal file picker"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-12 flex-1 overflow-hidden">
+              {/* Patient Names List */}
+              <div className="md:col-span-5 border-b md:border-b-0 md:border-r border-[var(--color-line)] p-4 overflow-y-auto space-y-1.5">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--color-muted)] px-2 mb-2">
+                  Patient Names ({portalPatients.length})
+                </p>
+                {portalPatients.map((pt) => {
+                  const active = selectedPortalPatientId === pt.id;
+                  return (
+                    <button
+                      key={pt.id}
+                      type="button"
+                      onClick={() => loadFilesForPortalPatient(pt.id, pt.name)}
+                      className={`w-full text-left px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between transition-colors min-h-[44px] ${
+                        active
+                          ? 'bg-[var(--color-primary)] text-white'
+                          : 'hover:bg-[var(--color-surface-subtle)] text-[var(--color-ink)]'
+                      }`}
+                    >
+                      <span className="truncate">{pt.name}</span>
+                      <ChevronRight size={14} className="shrink-0" />
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Files for Selected Patient */}
+              <div className="md:col-span-7 p-4 overflow-y-auto space-y-3">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--color-muted)]">
+                  Uploaded Files
+                </p>
+                {!selectedPortalPatientId ? (
+                  <p className="text-xs text-[var(--color-muted)] py-8 text-center">
+                    Select a patient name on the left to view their previously uploaded files.
+                  </p>
+                ) : loadingPortalFiles ? (
+                  <p className="text-xs text-[var(--color-muted)] py-8 text-center">
+                    Loading patient files...
+                  </p>
+                ) : portalPatientFiles.length === 0 ? (
+                  <p className="text-xs text-[var(--color-muted)] py-8 text-center">
+                    No previously uploaded files found for this patient.
+                  </p>
+                ) : (
+                  portalPatientFiles.map((file) => (
+                    <div
+                      key={file.id}
+                      className="p-3.5 rounded-2xl border border-[var(--color-line)] bg-[var(--color-surface-subtle)] flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-[var(--color-ink)] truncate">{file.title}</p>
+                        <p className="text-[11px] text-[var(--color-muted)]">
+                          {file.report_type} • {new Date(file.uploaded_at).toLocaleDateString()}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleImportPortalFile(file)}
+                        className="px-3.5 py-2 rounded-xl bg-[var(--color-primary)] text-white text-xs font-semibold shrink-0 min-h-[38px]"
+                      >
+                        Select
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
           </div>
         </div>
       )}

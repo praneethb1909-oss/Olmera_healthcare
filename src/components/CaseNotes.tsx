@@ -183,7 +183,7 @@ export function CaseNotes() {
       </div>
 
       {isAdding ? (
-        <div className="card p-8 relative z-10 animate-scaleIn bg-white/90 backdrop-blur-md border-blue-100 dark:border-blue-900/30 shadow-2xl">
+        <div className="card p-8 relative z-10 animate-scaleIn border-[var(--color-line)] shadow-2xl">
           <div className="flex items-center justify-between mb-8">
             <h3 className="text-xl font-black text-slate-900 dark:text-white flex items-center gap-3">
               <div className="p-2 bg-blue-50 dark:bg-blue-900/20 rounded-lg text-blue-600">
@@ -277,13 +277,13 @@ export function CaseNotes() {
                 placeholder="Search by patient name or diagnosis..." 
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                className="input-field pl-12 py-4 shadow-sm w-full bg-white/80 backdrop-blur-sm"
+                className="input-field pl-12 py-4 shadow-sm w-full"
               />
             </div>
           </div>
 
           {filteredNotes.length === 0 ? (
-            <div className="card p-20 text-center relative z-10 bg-white/50 backdrop-blur-md">
+            <div className="card p-20 text-center relative z-10">
               <div className="bg-slate-50 dark:bg-slate-800 w-20 h-20 rounded-[2rem] flex items-center justify-center mx-auto mb-6 text-slate-300">
                 <ClipboardList size={40} />
               </div>
@@ -293,7 +293,7 @@ export function CaseNotes() {
           ) : (
             <div className="grid grid-cols-1 gap-6 relative z-10">
               {filteredNotes.map((note) => (
-                <div key={note.id} className="card p-8 group hover:border-blue-200 transition-all duration-300 bg-white/80 backdrop-blur-md">
+                <div key={note.id} className="card p-8 group hover:border-[var(--color-primary)] transition-all duration-300">
                   <div className="flex flex-col md:flex-row md:items-start justify-between gap-6">
                     <div className="space-y-6 flex-1">
                       <div className="flex items-center justify-between">

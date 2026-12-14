@@ -5,7 +5,14 @@
  * or promotional discounts by computing totals from the authoritative catalog.
  */
 
-import { isOriginAllowed, checkPersistentRateLimit } from '../llm.js';
+import { getFirestore } from 'firebase-admin/firestore';
+import {
+  isOriginAllowed,
+  checkPersistentRateLimit,
+  validateDoubleSubmitCsrf,
+  verifyFirebaseIdTokenLocally,
+  getFirebaseAdminApp,
+} from '../llm.js';
 
 const AUTHORITATIVE_FEES: Record<string, number> = {
   general_consultation: 1200,
@@ -53,7 +60,7 @@ export default async function handler(req: any, res: any) {
     res.setHeader('Vary', 'Origin');
   }
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-CSRF-Token');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-CSRF-Token');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'no-store');
 
@@ -65,33 +72,30 @@ export default async function handler(req: any, res: any) {
   }
 
   /**
-   * CSRF — Double-Submit Cookie Pattern (matches /api/auth/rate-limit).
-   * Client sends the same random token in both the X-CSRF-Token header and
-   * the olmera_csrf SameSite=Strict cookie. We compare them server-side with
-   * constant-time equality — a length-only check is bypassable with any
-   * 24-char string.
+   * CSRF — Double-Submit Cookie Pattern (shared constant-time helper).
    */
-  const csrfHeader = req.headers?.['x-csrf-token'];
-  if (!csrfHeader || typeof csrfHeader !== 'string') {
-    return res.status(403).json({ error: 'Missing CSRF token.' });
+  const csrfCheck = validateDoubleSubmitCsrf(req);
+  if (!csrfCheck.valid) {
+    return res.status(403).json({ error: csrfCheck.error || 'Missing or invalid CSRF token.' });
   }
 
-  const rawCookies = typeof req.headers?.cookie === 'string' ? req.headers.cookie : '';
-  const csrfCookie = rawCookies
-    .split(';')
-    .map((c: string) => c.trim())
-    .find((c: string) => c.startsWith('olmera_csrf='))
-    ?.slice('olmera_csrf='.length) ?? '';
-
-  if (!csrfCookie || csrfHeader.length !== csrfCookie.length) {
-    return res.status(403).json({ error: 'Invalid CSRF token.' });
-  }
-  let csrfDiff = 0;
-  for (let i = 0; i < csrfHeader.length; i++) {
-    csrfDiff |= csrfHeader.charCodeAt(i) ^ csrfCookie.charCodeAt(i);
-  }
-  if (csrfDiff !== 0) {
-    return res.status(403).json({ error: 'CSRF token mismatch.' });
+  // Require authenticated Firebase ID token when Firebase is configured
+  const firebaseApiKey = process.env.VITE_FIREBASE_API_KEY;
+  if (firebaseApiKey && !firebaseApiKey.includes('Demo') && !firebaseApiKey.includes('placeholder')) {
+    const authHeader = String(req.headers?.authorization || '');
+    const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!idToken) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
+    try {
+      const verified = await verifyFirebaseIdTokenLocally(idToken);
+      if (!verified) {
+        return res.status(401).json({ error: 'Invalid or expired authentication token.' });
+      }
+    } catch (err: any) {
+      console.error('[api/payments/verify] Firebase ID token verification failed:', err?.code || err?.message || err);
+      return res.status(401).json({ error: 'Invalid or expired authentication token.' });
+    }
   }
 
   // Authoritative server-side persistent rate limiting
@@ -115,6 +119,10 @@ export default async function handler(req: any, res: any) {
     const couponCode = typeof body.couponCode === 'string' ? body.couponCode.trim().toUpperCase() : '';
     const claimedBase = Number(body.claimedBaseAmount);
 
+    const doctorId = typeof body.doctorId === 'string' ? body.doctorId.trim() : '';
+    const hospitalId = typeof body.hospitalId === 'string' ? body.hospitalId.trim() : '';
+    const appointmentId = typeof body.appointmentId === 'string' ? body.appointmentId.trim() : '';
+
     const methodValidation = validatePaymentMethodForBookingType(serviceKey, bookingType, paymentMethod);
     if (!methodValidation.valid) {
       return res.status(400).json({
@@ -123,7 +131,56 @@ export default async function handler(req: any, res: any) {
       });
     }
 
-    const baseAmount = AUTHORITATIVE_FEES[serviceKey] ?? 1200;
+    // Resolve authoritative fee from Firestore doctor/hospital/appointment record with safe fallback
+    let baseAmount = AUTHORITATIVE_FEES[serviceKey] ?? 1200;
+    try {
+      const db = getFirestore(getFirebaseAdminApp());
+      let resolvedDoctorId = doctorId;
+      let resolvedHospitalId = hospitalId;
+
+      if (!resolvedDoctorId && appointmentId) {
+        const apptSnap = await db.collection('appointments').doc(appointmentId).get();
+        if (apptSnap.exists) {
+          const apptData = apptSnap.data();
+          resolvedDoctorId = String(apptData?.doctor_id || '').trim();
+          resolvedHospitalId = resolvedHospitalId || String(apptData?.hospital_id || '').trim();
+        }
+      }
+
+      if (resolvedDoctorId) {
+        const docSnap = await db.collection('doctors').doc(resolvedDoctorId).get();
+        if (docSnap.exists) {
+          const docData = docSnap.data() || {};
+          const isTele =
+            serviceKey === 'telemedicine_visit' ||
+            bookingType === 'tele-consultation' ||
+            bookingType === 'teleconsultation' ||
+            bookingType === 'telehealth';
+          const docFee = Number(
+            isTele
+              ? (docData.teleconsultation_fee ?? docData.fee ?? docData.consultation_fee)
+              : (docData.fee ?? docData.consultation_fee)
+          );
+          if (Number.isFinite(docFee) && docFee >= 100) {
+            baseAmount = docFee;
+          }
+        }
+      } else if (resolvedHospitalId) {
+        const hospSnap = await db.collection('hospitals').doc(resolvedHospitalId).get();
+        if (hospSnap.exists) {
+          const hospFee = Number(hospSnap.data()?.default_consultation_fee);
+          if (Number.isFinite(hospFee) && hospFee >= 100) {
+            baseAmount = hospFee;
+          }
+        }
+      }
+    } catch (err) {
+      // Safe fallback to AUTHORITATIVE_FEES when Firestore Admin is unavailable.
+      // Logged so that authoritative fee resolution silently falling back to the
+      // static defaults can be diagnosed in production.
+      console.warn('[payments/verify] Authoritative fee lookup failed; using static defaults:', err);
+    }
+
     if (Number.isFinite(claimedBase) && claimedBase !== baseAmount) {
       return res.status(400).json({
         valid: false,

@@ -30,11 +30,11 @@ import { AdminFollowUpCoordinator } from './clinical/AdminFollowUpCoordinator';
 import { AdminFHIRSuite } from './clinical/AdminFHIRSuite';
 import { DiagnosticLabPortal } from './clinical/DiagnosticLabPortal';
 import { PharmacyPartnerPortal } from './clinical/PharmacyPartnerPortal';
-import { MasterAdminCommandCenter } from './admin/MasterAdminCommandCenter';
+import { MasterAdminCommandCenter, PartnerRbacManager } from './admin/MasterAdminCommandCenter';
 import { HospitalManagementConsole } from './admin/HospitalManagementConsole';
 import { masterAdminService } from '../services/admin/masterAdminService';
 
-type AdminTab = 'master-command' | 'dashboard' | 'doctors' | 'patients' | 'appointments' | 'hospitals' | 'reports' | 'files' | 'payments' | 'notifications' | 'audit' | 'follow-ups' | 'fhir' | 'lab' | 'pharmacy';
+type AdminTab = 'master-command' | 'dashboard' | 'doctors' | 'patients' | 'appointments' | 'hospitals' | 'reports' | 'files' | 'payments' | 'notifications' | 'audit' | 'follow-ups' | 'fhir' | 'lab' | 'pharmacy' | 'partners';
 
 export function AdminPortal() {
   const { user, signOut } = useAuth();
@@ -97,23 +97,23 @@ export function AdminPortal() {
   const loadDashboardData = useCallback(async () => {
     try {
       setLoading(true);
-      const drs = await getDocs(collection(db, 'doctors'));
       const pts = await getDocs(collection(db, 'patients'));
       const apts = await getDocs(collection(db, 'appointments'));
-      const hosps = await getDocs(collection(db, 'hospitals'));
+      const activeMasterDoctors = masterAdminService.getActiveDoctors();
+      const masterHospitals = masterAdminService.getHospitals();
       
       setStats({
-        totalDoctors: drs.size,
+        totalDoctors: activeMasterDoctors.length,
         totalPatients: pts.size,
         totalAppointments: apts.size,
         revenue: apts.docs.filter(d => d.data().status === 'completed').length * 1200,
-        activeHospitals: hosps.size
+        activeHospitals: masterHospitals.length
       });
 
-      setDoctors(drs.docs.map(d => ({ id: d.id, ...d.data() })));
+      setDoctors(activeMasterDoctors);
       setPatients(pts.docs.map(d => ({ id: d.id, ...d.data() })));
       setAppointments(apts.docs.map(d => ({ id: d.id, ...d.data() })));
-      setHospitals(hosps.docs.map(d => ({ id: d.id, ...d.data() })));
+      setHospitals(masterHospitals);
     } catch (err) {
       console.error('Admin Load Error:', err);
       setError('Failed to synchronize command center data.');
@@ -212,6 +212,18 @@ export function AdminPortal() {
     if (activeTab === 'files') loadFiles();
     if (activeTab === 'payments') loadPayments();
     if (activeTab === 'audit') loadAuditData();
+    const unsubscribe = masterAdminService.subscribe(() => {
+      const activeMasterDoctors = masterAdminService.getActiveDoctors();
+      const masterHospitals = masterAdminService.getHospitals();
+      setDoctors(activeMasterDoctors);
+      setHospitals(masterHospitals);
+      setStats(prev => ({
+        ...prev,
+        totalDoctors: activeMasterDoctors.length,
+        activeHospitals: masterHospitals.length,
+      }));
+    });
+    return unsubscribe;
   }, [loadDashboardData, loadAuditData, activeTab]);
 
   const formatRemaining = (sec: number) => {
@@ -289,11 +301,21 @@ export function AdminPortal() {
   };
 
   const handleDeleteDoctor = async (id: string) => {
-    if (!confirm('Decommission this medical practitioner?')) return;
+    if (!confirm('Soft-delete and archive this medical practitioner?')) return;
     try {
-      await deleteDoc(doc(db, 'doctors', id));
-      setDoctors(doctors.filter(d => d.id !== id));
-      setSuccess('Doctor credentials revoked.');
+      const actor = {
+        staffId: activeSession?.user.staffId || user?.uid || 'OLM-ADMIN-01',
+        email: activeSession?.user.email || user?.email || 'admin@olmera.health',
+        fullName: activeSession?.user.fullName || user?.displayName || 'Administrator',
+        role: activeSession?.user.role || 'super_admin',
+      };
+      const res = await masterAdminService.deleteDoctor(actor, id);
+      if (!res.success) {
+        setError(res.error || 'Failed to soft-delete doctor.');
+        return;
+      }
+      setDoctors(masterAdminService.getActiveDoctors());
+      setSuccess('Doctor soft-deleted and moved to archive.');
     } catch (err) {
       setError('Failed to revoke access.');
     }
@@ -356,7 +378,7 @@ export function AdminPortal() {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-        <div className="lg:col-span-2 card p-8 bg-white/50 backdrop-blur-md">
+        <div className="lg:col-span-2 card p-8">
           <div className="flex items-center justify-between mb-8">
             <h3 className="text-xl font-black text-slate-900 dark:text-white flex items-center gap-3">
               <Activity size={24} className="text-blue-600" />
@@ -440,13 +462,23 @@ export function AdminPortal() {
             placeholder="Search by name, specialty, or email..." 
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="input-field pl-12 py-4 shadow-sm w-full bg-white/80 backdrop-blur-sm"
+            className="input-field pl-12 py-4 shadow-sm w-full"
           />
         </div>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {doctors.filter(d => d.name?.toLowerCase().includes(searchTerm.toLowerCase())).map((dr) => (
+        {doctors
+          .filter(d => {
+            const q = searchTerm.trim().toLowerCase();
+            if (!q) return true;
+            const docName = (d.fullName || d.name || '').toLowerCase();
+            const docSpec = (d.specialization || d.specialty || '').toLowerCase();
+            const docEmail = (d.email || '').toLowerCase();
+            const docHosp = (d.hospitalName || d.hospital_name || '').toLowerCase();
+            return docName.includes(q) || docSpec.includes(q) || docEmail.includes(q) || docHosp.includes(q);
+          })
+          .map((dr) => (
           <div key={dr.id} className="card p-0 overflow-hidden group hover:border-blue-200 transition-all">
             <div className="p-6 border-b border-slate-50 dark:border-slate-800">
               <div className="flex items-start justify-between mb-4">
@@ -454,16 +486,30 @@ export function AdminPortal() {
                   <Briefcase size={28} />
                 </div>
                 <div className="flex gap-2">
-                  <button className="p-2 text-slate-400 hover:text-blue-600 transition-colors"><Edit2 size={16} /></button>
-                  <button onClick={() => handleDeleteDoctor(dr.id)} className="p-2 text-slate-400 hover:text-red-600 transition-colors"><Trash2 size={16} /></button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('master-command')}
+                    title="Edit in Master Command"
+                    className="p-2 text-slate-400 hover:text-blue-600 transition-colors"
+                  >
+                    <Edit2 size={16} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteDoctor(dr.id)}
+                    title="Soft-delete & Archive Doctor"
+                    className="p-2 text-slate-400 hover:text-red-600 transition-colors"
+                  >
+                    <Trash2 size={16} />
+                  </button>
                 </div>
               </div>
-              <h3 className="text-xl font-black text-slate-900 dark:text-white tracking-tight">{dr.name}</h3>
-              <p className="text-sm font-bold text-blue-600 uppercase tracking-widest mt-1">{dr.specialty}</p>
+              <h3 className="text-xl font-black text-slate-900 dark:text-white tracking-tight">{dr.fullName || dr.name}</h3>
+              <p className="text-sm font-bold text-blue-600 uppercase tracking-widest mt-1">{dr.specialization || dr.specialty || 'Specialist'}</p>
             </div>
             <div className="p-6 bg-slate-50/30 dark:bg-slate-800/30 space-y-3">
               <div className="flex items-center gap-3 text-xs font-bold text-slate-500">
-                <Building size={14} /> {dr.hospital_name || 'Assigned Network Facility'}
+                <Building size={14} /> {dr.hospitalName || dr.hospital_name || 'Assigned Network Facility'}
               </div>
               <div className="flex items-center gap-3 text-xs font-bold text-slate-500">
                 <Mail size={14} /> {maskEmail(dr.email)}
@@ -483,7 +529,7 @@ export function AdminPortal() {
       </div>
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         {patients.map((p) => (
-          <div key={p.id} className="card p-6 bg-white/80 backdrop-blur-md hover:border-blue-200 transition-all">
+          <div key={p.id} className="card p-6 hover:border-[var(--color-primary)] transition-all">
             <div className="flex items-center gap-4 mb-4">
               <div className="w-12 h-12 bg-slate-100 rounded-xl flex items-center justify-center text-slate-400">
                 <User size={24} />
@@ -509,7 +555,7 @@ export function AdminPortal() {
         <h1 className="text-3xl font-black text-slate-900 dark:text-white tracking-tight mb-2">Clinical <span className="text-blue-600">Events</span></h1>
         <p className="text-slate-500 font-medium">Monitor and manage all scheduled consultations across nodes.</p>
       </div>
-      <div className="card p-0 overflow-hidden bg-white/80 backdrop-blur-md">
+      <div className="card p-0 overflow-hidden">
         <table className="w-full text-left">
           <thead>
             <tr className="bg-slate-50 dark:bg-slate-800/50 border-b border-slate-100 dark:border-slate-700">
@@ -575,7 +621,7 @@ export function AdminPortal() {
       </div>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {hospitals.map((h) => (
-          <div key={h.id} className="card p-8 bg-white/80 backdrop-blur-md group hover:border-blue-200 transition-all">
+          <div key={h.id} className="card p-8 group hover:border-[var(--color-primary)] transition-all">
             <div className="flex items-start justify-between mb-6">
               <div className="w-16 h-16 bg-blue-50 rounded-2xl flex items-center justify-center text-blue-600 shadow-inner">
                 <Building size={32} />
@@ -617,7 +663,7 @@ export function AdminPortal() {
           <Bell size={18} /> New Broadcast
         </button>
       </div>
-      <div className="card p-8 bg-white/80 backdrop-blur-md">
+      <div className="card p-8">
         <div className="flex items-center gap-4 mb-8">
           <div className="p-3 bg-amber-50 text-amber-600 rounded-xl">
             <AlertCircle size={24} />
@@ -636,7 +682,7 @@ export function AdminPortal() {
             auditLogs.slice(0, 5).map((log) => (
               <div key={log.id} className="p-5 bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-slate-100 dark:border-slate-700">
                 <div className="flex justify-between items-start mb-1.5">
-                  <h4 className="font-bold text-slate-900 dark:text-white text-sm">{log.eventType.replace(/_/g, ' ')}</h4>
+                  <h4 className="font-bold text-slate-900 dark:text-white text-sm">{(log.eventType || 'EVENT').replace(/_/g, ' ')}</h4>
                   <span className="text-[10px] font-mono text-slate-400">{new Date(log.timestamp).toLocaleString()}</span>
                 </div>
                 <p className="text-xs text-slate-600 dark:text-slate-300">{log.details}</p>
@@ -654,7 +700,7 @@ export function AdminPortal() {
         <h1 className="text-3xl font-black text-slate-900 dark:text-white tracking-tight mb-2">Billing & <span className="text-blue-600">Transactions</span></h1>
         <p className="text-slate-500 font-medium">Financial audit log of all clinical consultations and invoices.</p>
       </div>
-      <div className="card p-8 bg-white/80 backdrop-blur-md">
+      <div className="card p-8">
         <div className="flex items-center justify-between mb-6">
           <div className="flex items-center gap-3">
             <CreditCard className="text-blue-600" size={24} />
@@ -699,7 +745,7 @@ export function AdminPortal() {
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
         {files.map((file, i) => (
-          <div key={i} className="card p-6 bg-white/80 backdrop-blur-md group hover:border-blue-200 transition-all">
+          <div key={i} className="card p-6 group hover:border-[var(--color-primary)] transition-all">
             <div className="w-12 h-12 bg-blue-50 rounded-xl flex items-center justify-center text-blue-600 mb-4 shadow-inner">
               <FileText size={24} />
             </div>
@@ -1105,7 +1151,7 @@ export function AdminPortal() {
                             <span className={`w-1.5 h-1.5 rounded-full ${
                               isSuccess ? 'bg-emerald-500' : isLocked ? 'bg-amber-500' : 'bg-rose-500'
                             }`} />
-                            {log.eventType.replace(/_/g, ' ')}
+                            {(log.eventType || 'EVENT').replace(/_/g, ' ')}
                           </span>
                         </td>
 
@@ -1268,6 +1314,7 @@ export function AdminPortal() {
             { id: 'fhir', label: 'FHIR R4 Exchange', icon: Database },
             { id: 'lab', label: 'Diagnostics Lab', icon: TestTube2 },
             { id: 'pharmacy', label: 'Pharmacy Network', icon: Pill },
+            { id: 'partners', label: 'Partner RBAC', icon: ShieldCheck },
             { id: 'audit', label: 'Security & Audit', icon: ShieldCheck }
           ].map((item) => (
             <button
@@ -1275,8 +1322,8 @@ export function AdminPortal() {
               onClick={() => setActiveTab(item.id as AdminTab)}
               className={`w-full flex items-center gap-3 px-6 py-4 rounded-2xl font-black uppercase tracking-widest text-[10px] transition-all ${
                 activeTab === item.id 
-                ? 'bg-blue-600 text-white shadow-lg shadow-blue-200 dark:shadow-none translate-x-2' 
-                : 'text-slate-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20'
+                ? 'bg-[var(--color-primary)] text-white shadow-sm translate-x-2' 
+                : 'text-[var(--color-muted)] hover:text-[var(--color-primary)] hover:bg-[var(--color-surface-subtle)]'
               }`}
             >
               <item.icon size={18} />
@@ -1380,18 +1427,24 @@ export function AdminPortal() {
             {activeTab === 'fhir' && <AdminFHIRSuite />}
             {activeTab === 'lab' && <DiagnosticLabPortal />}
             {activeTab === 'pharmacy' && <PharmacyPartnerPortal />}
+            {activeTab === 'partners' && (
+              <PartnerRbacManager
+                actorRole={activeSession?.user.role || 'super_admin'}
+                actorEmail={activeSession?.user.email || user?.email || 'admin@olmera.health'}
+              />
+            )}
             {activeTab === 'audit' && renderAudit()}
           </>
         )}
         
         {/* Fallback for other tabs */}
-        {!['master-command', 'dashboard', 'doctors', 'patients', 'appointments', 'hospitals', 'files', 'payments', 'notifications', 'audit', 'follow-ups', 'fhir', 'lab', 'pharmacy'].includes(activeTab) && (
-          <div className="card p-20 text-center bg-white/50 backdrop-blur-md">
-            <div className="bg-blue-50 dark:bg-blue-900/20 w-20 h-20 rounded-[2.5rem] flex items-center justify-center mx-auto mb-6 text-blue-600">
+        {!['master-command', 'dashboard', 'doctors', 'patients', 'appointments', 'hospitals', 'files', 'payments', 'notifications', 'audit', 'follow-ups', 'fhir', 'lab', 'pharmacy', 'partners'].includes(activeTab) && (
+          <div className="card p-20 text-center">
+            <div className="bg-[var(--color-mist)]/50 w-20 h-20 rounded-[2.5rem] flex items-center justify-center mx-auto mb-6 text-[var(--color-primary)]">
               <Activity size={40} />
             </div>
-            <h2 className="text-2xl font-black text-slate-900 dark:text-white tracking-tight mb-2">Module Offline</h2>
-            <p className="text-slate-500 font-medium">The {activeTab} module is undergoing scheduled maintenance or protocol updates.</p>
+            <h2 className="font-display text-2xl font-semibold text-[var(--color-ink)] tracking-tight mb-2">Module Offline</h2>
+            <p className="text-[var(--color-muted)] font-medium">The {activeTab} module is undergoing scheduled maintenance or protocol updates.</p>
           </div>
         )}
       </main>

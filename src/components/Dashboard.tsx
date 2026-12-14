@@ -20,6 +20,8 @@ import { EmergencySOSModal } from './location/EmergencySOSModal';
 import { AppointmentNavigationModal } from './location/AppointmentNavigationModal';
 import { PatientLocationPreferencesModal } from './location/PatientLocationPreferencesModal';
 import { vitalsDeviceService } from '../services/clinical/vitalsDeviceService';
+import { masterAdminService, SpecialityCount, MasterDoctorRecord } from '../services/admin/masterAdminService';
+import { normalizeAppointmentStatus, transitionAppointmentStatus } from '../services/clinical/appointmentService';
 
 interface Appointment {
   id: string;
@@ -73,6 +75,22 @@ export function Dashboard({ onBookNew }: DashboardProps) {
     { te: "It is health that is real wealth and not pieces of gold and silver.", en: "Mahatma Gandhi" }
   ];
 
+  const [specialityCounts, setSpecialityCounts] = useState<SpecialityCount[]>(() =>
+    masterAdminService.getSpecialityCounts()
+  );
+  const [masterDoctors, setMasterDoctors] = useState<MasterDoctorRecord[]>(() =>
+    masterAdminService.getActiveDoctors()
+  );
+
+  useEffect(() => {
+    const syncMaster = () => {
+      setSpecialityCounts(masterAdminService.getSpecialityCounts());
+      setMasterDoctors(masterAdminService.getActiveDoctors());
+    };
+    syncMaster();
+    return masterAdminService.subscribe(syncMaster);
+  }, []);
+
   useEffect(() => {
     const timer = setInterval(() => {
       setQuoteIndex((prev) => (prev + 1) % HEALTH_QUOTES.length);
@@ -118,7 +136,7 @@ export function Dashboard({ onBookNew }: DashboardProps) {
         if (stored) {
           const cached = JSON.parse(stored);
           cached.forEach((c: any) => {
-            if (!reports.some(r => r.id === c.id)) {
+            if (c.patient_id === user.uid && !reports.some(r => r.id === c.id)) {
               reports.unshift(c);
             }
           });
@@ -236,7 +254,7 @@ export function Dashboard({ onBookNew }: DashboardProps) {
           id: appointmentDoc.id,
           appointment_date: aptData.appointment_date || '',
           appointment_time: aptData.appointment_time || '',
-          status: aptData.status || 'pending',
+          status: normalizeAppointmentStatus(aptData.status),
           notes: aptData.notes ?? null,
           type: aptData.type || 'In-person',
           doctor: {
@@ -271,8 +289,16 @@ export function Dashboard({ onBookNew }: DashboardProps) {
     if (!confirm('Are you sure you want to cancel this appointment?')) return;
 
     try {
-      const appointmentRef = doc(db, 'appointments', appointmentId);
-      await updateDoc(appointmentRef, { status: 'cancelled' });
+      const res = await transitionAppointmentStatus(
+        appointmentId,
+        'cancelled',
+        'patient',
+        user?.uid || 'unknown'
+      );
+      if (!res.success) {
+        alert(res.error || 'Failed to cancel appointment');
+        return;
+      }
 
       setAppointments(appointments.map(apt => apt.id === appointmentId ? { ...apt, status: 'cancelled' } : apt));
     } catch (error) {
@@ -383,9 +409,15 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
   const getStatusColor = (status: string) => {
     switch (status) {
       case 'confirmed':
-        return 'bg-[var(--color-surface-subtle)] text-[var(--color-primary)] border border-[var(--color-mist)]';
+      case 'checked_in':
+        return 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900/40';
+      case 'scheduled':
       case 'pending':
         return 'bg-amber-50 text-amber-800 dark:bg-amber-950/30 dark:text-amber-300 border border-amber-200 dark:border-amber-900/40';
+      case 'in_progress':
+        return 'bg-[var(--color-primary)]/15 text-[var(--color-primary)] border border-[var(--color-primary)]/30';
+      case 'completed':
+        return 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800';
       case 'emergency':
         return 'bg-rose-50 text-rose-800 dark:bg-rose-950/30 dark:text-rose-300 border border-rose-200 dark:border-rose-900/40';
       case 'cancelled':
@@ -740,17 +772,19 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
                 </p>
 
                 {/* Quick Specialty Chips */}
-                <div className="flex flex-wrap justify-center gap-2 max-w-lg mx-auto mb-6">
-                  {['General Medicine', 'Cardiology', 'Pediatrics', 'Orthopedics', 'Dermatology', 'Neurology'].map((spec) => (
-                    <button
-                      key={spec}
-                      onClick={onBookNew}
-                      className="px-3 py-1.5 bg-[var(--color-surface)] border border-[var(--color-line)] hover:border-[var(--color-primary)] rounded-xl text-xs font-medium text-[var(--color-ink)] transition-colors shadow-sm"
-                    >
-                      + {spec}
-                    </button>
-                  ))}
-                </div>
+                {specialityCounts.length > 0 && (
+                  <div className="flex flex-wrap justify-center gap-2 max-w-lg mx-auto mb-6">
+                    {specialityCounts.map((spec) => (
+                      <button
+                        key={spec.name}
+                        onClick={onBookNew}
+                        className="px-3 py-1.5 bg-[var(--color-surface)] border border-[var(--color-line)] hover:border-[var(--color-primary)] rounded-xl text-xs font-medium text-[var(--color-ink)] transition-colors shadow-sm min-h-[36px]"
+                      >
+                        + {spec.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
 
                 <button
                   onClick={onBookNew}
@@ -766,8 +800,8 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
                     key={apt.id}
                     className="p-5 bg-[var(--color-surface-subtle)] rounded-2xl border border-[var(--color-line)] hover:border-[var(--color-primary)] transition-all shadow-sm"
                   >
-                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                      <div className="flex items-start gap-4">
+                    <div className="flex flex-col md:flex-row md:flex-wrap md:items-center justify-between gap-4">
+                      <div className="flex items-start gap-4 min-w-0">
                         <div className="w-12 h-12 bg-[var(--color-mist)] text-[var(--color-primary)] rounded-2xl flex items-center justify-center font-display font-semibold text-base flex-shrink-0 border border-[var(--color-line)]">
                           {apt.doctor.name?.[0] || 'D'}
                         </div>
@@ -776,8 +810,9 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
                             <h3 className="text-base font-display font-semibold text-[var(--color-ink)]">
                               {apt.doctor.name}
                             </h3>
-                            <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium capitalize ${getStatusColor(apt.status)}`}>
-                              {apt.status}
+                            <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium capitalize inline-flex items-center gap-1 ${getStatusColor(apt.status)}`}>
+                              {apt.status === 'completed' && <CheckCircle2 size={12} />}
+                              {apt.status.replace('_', ' ')}
                             </span>
                             <span className="px-2 py-0.5 bg-[var(--color-surface)] border border-[var(--color-line)] text-[var(--color-muted)] rounded text-[11px] font-medium flex items-center gap-1">
                               {apt.type === 'Tele-consultation' ? <Video size={12} className="text-[var(--color-primary)]" /> : <User size={12} className="text-[var(--color-primary)]" />}
@@ -803,7 +838,7 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
                       </div>
 
                       {/* Action Buttons */}
-                      <div className="flex items-center gap-2 self-end md:self-center">
+                      <div className="flex flex-wrap items-center justify-end gap-2 self-end md:self-center md:ml-auto">
                         <button
                           onClick={() => setNavigatingAppointment(apt)}
                           className="px-3 py-2 bg-[var(--color-surface)] border border-[var(--color-line)] hover:border-[var(--color-primary)] text-[var(--color-primary)] rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 shadow-xs"
@@ -835,16 +870,27 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
                           <MessageCircle size={15} />
                           <span>Chat</span>
                         </button>
-                        <button
-                          onClick={() => {
-                            setReschedulingApt(apt.id);
-                            setShowRescheduleModal(true);
-                          }}
-                          className="px-3 py-2 bg-[var(--color-surface)] border border-[var(--color-line)] hover:border-[var(--color-primary)] text-[var(--color-ink)] rounded-xl text-xs font-medium transition-all"
-                          title="Reschedule Slot"
-                        >
-                          Reschedule
-                        </button>
+                        {apt.status !== 'completed' && apt.status !== 'cancelled' && (
+                          <>
+                            <button
+                              onClick={() => {
+                                setReschedulingApt(apt.id);
+                                setShowRescheduleModal(true);
+                              }}
+                              className="px-3 py-2 bg-[var(--color-surface)] border border-[var(--color-line)] hover:border-[var(--color-primary)] text-[var(--color-ink)] rounded-xl text-xs font-medium transition-all"
+                              title="Reschedule Slot"
+                            >
+                              Reschedule
+                            </button>
+                            <button
+                              onClick={() => cancelAppointment(apt.id)}
+                              className="p-2 bg-[var(--color-surface)] border border-[var(--color-line)] hover:bg-rose-50 text-rose-600 rounded-xl transition-all"
+                              title="Cancel"
+                            >
+                              <Trash2 size={16} />
+                            </button>
+                          </>
+                        )}
                         <button
                           onClick={() => setViewingAppointment(apt)}
                           className="p-2 bg-[var(--color-surface)] border border-[var(--color-line)] hover:border-[var(--color-primary)] text-[var(--color-muted)] rounded-xl transition-all"
@@ -852,40 +898,48 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
                         >
                           <MoreVertical size={16} />
                         </button>
-                        <button
-                          onClick={() => cancelAppointment(apt.id)}
-                          className="p-2 bg-[var(--color-surface)] border border-[var(--color-line)] hover:bg-rose-50 text-rose-600 rounded-xl transition-all"
-                          title="Cancel"
-                        >
-                          <Trash2 size={16} />
-                        </button>
                       </div>
                     </div>
 
-                    {/* Progress Tracker for Confirmed Appointments */}
-                    {apt.status !== 'cancelled' && (
-                      <div className="mt-4 pt-4 border-t border-[var(--color-line)]">
-                        <div className="flex items-center justify-between text-[11px] text-[var(--color-muted)] mb-2">
-                          <span className="font-medium text-[var(--color-ink)]">Consultation Sequence</span>
-                          <span className="text-[var(--color-primary)] font-medium">Step 1: Confirmed</span>
+                    {/* Status-Driven Consultation Lifecycle Tracker */}
+                    {apt.status !== 'cancelled' && (() => {
+                      const norm = normalizeAppointmentStatus(apt.status);
+                      const stageIdx =
+                        norm === 'completed' ? 3 :
+                        norm === 'in_progress' ? 2 :
+                        norm === 'confirmed' || norm === 'checked_in' ? 1 : 0;
+                      const stageLabel =
+                        norm === 'completed' ? 'Completed' :
+                        norm === 'in_progress' ? 'In Progress' :
+                        norm === 'confirmed' || norm === 'checked_in' ? 'Confirmed' : 'Scheduled';
+                      return (
+                        <div className="mt-4 pt-4 border-t border-[var(--color-line)]">
+                          <div className="flex items-center justify-between text-[11px] text-[var(--color-muted)] mb-2">
+                            <span className="font-medium text-[var(--color-ink)]">Consultation Lifecycle</span>
+                            <span className={`font-semibold inline-flex items-center gap-1 ${norm === 'completed' ? 'text-emerald-600 dark:text-emerald-400' : 'text-[var(--color-primary)]'}`}>
+                              {norm === 'completed' && <CheckCircle2 size={12} />}
+                              Step {stageIdx + 1}: {stageLabel}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-4 gap-2 text-center">
+                            {[
+                              { label: 'Scheduled', active: stageIdx >= 0 },
+                              { label: 'Confirmed', active: stageIdx >= 1 },
+                              { label: 'In Progress', active: stageIdx >= 2 },
+                              { label: 'Completed', active: stageIdx >= 3 },
+                            ].map((step, idx) => (
+                              <div key={idx} className="space-y-1">
+                                <div className={`h-1.5 rounded-full ${step.active ? (norm === 'completed' ? 'bg-emerald-600' : 'bg-[var(--color-primary)]') : 'bg-[var(--color-line)]'}`}></div>
+                                <span className={`text-[10px] font-medium inline-flex items-center justify-center gap-0.5 ${step.active ? (norm === 'completed' ? 'text-emerald-700 dark:text-emerald-300 font-semibold' : 'text-[var(--color-primary)] font-semibold') : 'text-[var(--color-muted)]'}`}>
+                                  {step.active && idx <= stageIdx && norm === 'completed' && idx === 3 && <CheckCircle2 size={10} />}
+                                  {step.label}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
                         </div>
-                        <div className="grid grid-cols-4 gap-2 text-center">
-                          {[
-                            { label: 'Booking', active: true },
-                            { label: 'Pre-Triage', active: true },
-                            { label: 'Consult', active: false },
-                            { label: 'Rx & Care', active: false }
-                          ].map((step, idx) => (
-                            <div key={idx} className="space-y-1">
-                              <div className={`h-1.5 rounded-full ${step.active ? 'bg-[var(--color-primary)]' : 'bg-[var(--color-line)]'}`}></div>
-                              <span className={`text-[10px] font-medium block ${step.active ? 'text-[var(--color-primary)] font-semibold' : 'text-[var(--color-muted)]'}`}>
-                                {step.label}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
+                      );
+                    })()}
                   </div>
                 ))}
               </div>
@@ -1249,7 +1303,7 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
               "Maintaining steady hydration (2.5 to 3 liters daily) directly relieves cardiovascular workload and supports metabolic equilibrium."
             </p>
             <p className="text-[11px] text-[var(--color-muted)]">
-              — Dr. Ramesh Kumar, Chief Cardiologist (Olmera Care Center)
+              — {masterDoctors[0] ? `${masterDoctors[0].fullName}, ${masterDoctors[0].specialization} (${masterDoctors[0].hospitalName})` : 'Olmera Clinical Advisory'}
             </p>
           </div>
 

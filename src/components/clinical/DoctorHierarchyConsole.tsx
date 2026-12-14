@@ -213,14 +213,14 @@ export function DoctorHierarchyConsole({ initialTab = 'senior_supervision' }: Do
                           {c.patientName} ({c.patientAge} Yrs, {c.patientGender})
                         </span>
                         <span className="px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 text-[10px] font-bold">
-                          {c.category.replace('_', ' ')}
+                          {(c.category || 'general').replace(/_/g, ' ')}
                         </span>
                         <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
                           c.supervisionStatus === 'approved_by_senior'
                             ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
                             : 'bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
                         }`}>
-                          {c.supervisionStatus.replace(/_/g, ' ')}
+                          {(c.supervisionStatus || 'pending').replace(/_/g, ' ')}
                         </span>
                       </div>
 

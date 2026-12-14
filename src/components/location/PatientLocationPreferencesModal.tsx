@@ -116,7 +116,7 @@ export function PatientLocationPreferencesModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto animate-fadeIn font-ui">
-      <div className="card w-full max-w-xl bg-white dark:bg-[#0A2220] border-[var(--color-line)] shadow-2xl rounded-2xl overflow-hidden my-6">
+      <div className="card w-full max-w-xl border-[var(--color-line)] shadow-2xl rounded-2xl overflow-hidden my-6">
         
         {/* Header */}
         <div className="p-4 sm:p-5 border-b border-[var(--color-line)] flex items-center justify-between bg-[var(--color-surface-subtle)]">

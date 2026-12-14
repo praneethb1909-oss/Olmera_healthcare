@@ -3,12 +3,18 @@ import { db } from '../lib/firebase';
 import { collection, query, where, getDocs, doc, addDoc, getDoc, updateDoc } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
 import {
-  Pill, Plus, Search, Edit2, History, Save, X, Trash2, AlertCircle
+  Pill, Plus, Search, Edit2, History, Save, X, Trash2, AlertCircle, TestTube2, CheckCircle2
 } from 'lucide-react';
+import { partnerService } from '../services/clinical/partnerService';
+import { pharmacyOrderService, FulfillmentType } from '../services/clinical/pharmacyOrderService';
+import { processClinicalFileUpload } from '../services/storage/clinicalStorage';
 import { MedicalBackground } from './MedicalBackground';
 import { MedicareWaveLoader } from './common/MedicareWaveLoader';
 import {
+  ConsultationAttachment,
   DURATION_PRESET_OPTIONS,
+  FOOD_INTERACTION_OPTIONS,
+  FoodInteractionType,
   FREQUENCY_PRESET_OPTIONS,
   PrescriptionMedicineItem,
   createEmptyMedicineItem,
@@ -33,6 +39,13 @@ interface Prescription {
   dosage: string;
   duration: string;
   instructions: string;
+  symptoms?: string;
+  diagnosis?: string;
+  precautions?: string;
+  medical_advice?: string;
+  required_lab_tests?: string;
+  fulfillment_preference?: FulfillmentType;
+  supporting_documents?: ConsultationAttachment[];
   created_at: string;
   updated_at?: string;
   edit_history?: PrescriptionHistory[];
@@ -55,11 +68,48 @@ export function PrescriptionsPage() {
 
   const [selectedPatientId, setSelectedPatientId] = useState('');
   const [editReason, setEditReason] = useState('');
+  const [symptoms, setSymptoms] = useState('');
+  const [diagnosis, setDiagnosis] = useState('');
+  const [precautions, setPrecautions] = useState('');
+  const [medicalAdvice, setMedicalAdvice] = useState('');
+  const [requiredLabTests, setRequiredLabTests] = useState('');
+  const [fulfillmentPreference, setFulfillmentPreference] = useState<FulfillmentType>('pharmacy_pickup');
+  const [supportingDocs, setSupportingDocs] = useState<ConsultationAttachment[]>([]);
+  const [docUploadType, setDocUploadType] = useState<ConsultationAttachment['docType']>('handwritten_prescription');
+  const [uploadingDoc, setUploadingDoc] = useState(false);
   const [medicineItems, setMedicineItems] = useState<PrescriptionMedicineItem[]>([
     createEmptyMedicineItem(1),
   ]);
   const [customFreqIds, setCustomFreqIds] = useState<Record<string, boolean>>({});
   const [customDurIds, setCustomDurIds] = useState<Record<string, boolean>>({});
+  const [showLabModal, setShowLabModal] = useState(false);
+  const [labPatientId, setLabPatientId] = useState('');
+  const [labTestName, setLabTestName] = useState('');
+  const [labInstructions, setLabInstructions] = useState('');
+  const [labUrgency, setLabUrgency] = useState<'routine' | 'urgent' | 'stat'>('routine');
+  const [labNotice, setLabNotice] = useState<string | null>(null);
+
+  const handleOrderLabTest = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!labPatientId || !labTestName.trim()) return;
+    const pInfo = patients.find(p => p.id === labPatientId);
+    const req = partnerService.createRequisition({
+      patientId: labPatientId,
+      patientName: pInfo?.full_name || 'Patient',
+      referringDoctorId: doctorId || user?.uid || 'doc-1',
+      referringDoctorName: doctorName || 'Doctor',
+      testName: labTestName.trim(),
+      doctorInstructions: labInstructions.trim() || undefined,
+      urgency: labUrgency,
+    });
+    setLabNotice(`Lab test request (${req.id}) sent for ${pInfo?.full_name || 'patient'}.`);
+    setShowLabModal(false);
+    setLabPatientId('');
+    setLabTestName('');
+    setLabInstructions('');
+    setLabUrgency('routine');
+    setTimeout(() => setLabNotice(null), 4000);
+  };
 
   const loadData = useCallback(async () => {
     if (!user) return;
@@ -118,6 +168,13 @@ export function PrescriptionsPage() {
     setEditingId(null);
     setSelectedPatientId('');
     setEditReason('');
+    setSymptoms('');
+    setDiagnosis('');
+    setPrecautions('');
+    setMedicalAdvice('');
+    setRequiredLabTests('');
+    setFulfillmentPreference('pharmacy_pickup');
+    setSupportingDocs([]);
     setMedicineItems([createEmptyMedicineItem(1)]);
     setCustomFreqIds({});
     setCustomDurIds({});
@@ -181,11 +238,18 @@ export function PrescriptionsPage() {
           dosage: summary.dosage,
           duration: summary.duration,
           instructions: summary.instructions,
+          ...(symptoms.trim() ? { symptoms: symptoms.trim() } : {}),
+          ...(diagnosis.trim() ? { diagnosis: diagnosis.trim() } : {}),
+          ...(precautions.trim() ? { precautions: precautions.trim() } : {}),
+          ...(medicalAdvice.trim() ? { medical_advice: medicalAdvice.trim() } : {}),
+          ...(requiredLabTests.trim() ? { required_lab_tests: requiredLabTests.trim() } : {}),
+          fulfillment_preference: fulfillmentPreference,
+          supporting_documents: supportingDocs,
           updated_at: timestamp,
           edit_history: updatedHistory,
         });
       } else {
-        await addDoc(collection(db, 'prescriptions'), {
+        const docRef = await addDoc(collection(db, 'prescriptions'), {
           patient_id: selectedPatientId,
           doctor_id: doctorId,
           doctor_name: doctorName,
@@ -194,10 +258,52 @@ export function PrescriptionsPage() {
           dosage: summary.dosage,
           duration: summary.duration,
           instructions: summary.instructions,
+          ...(symptoms.trim() ? { symptoms: symptoms.trim() } : {}),
+          ...(diagnosis.trim() ? { diagnosis: diagnosis.trim() } : {}),
+          ...(precautions.trim() ? { precautions: precautions.trim() } : {}),
+          ...(medicalAdvice.trim() ? { medical_advice: medicalAdvice.trim() } : {}),
+          ...(requiredLabTests.trim() ? { required_lab_tests: requiredLabTests.trim() } : {}),
+          fulfillment_preference: fulfillmentPreference,
+          supporting_documents: supportingDocs,
           created_at: timestamp,
           status: 'active',
           edit_history: [],
         });
+
+        // Automatically route prescription to Pharmacy Staff in real time
+        const pInfo = patients.find(p => p.id === selectedPatientId);
+        pharmacyOrderService.createOrder({
+          patientId: selectedPatientId,
+          patientName: pInfo?.full_name || 'Patient',
+          patientPhone: pInfo?.phone || 'On file',
+          prescriptionId: docRef.id,
+          prescribingDoctorId: doctorId,
+          prescribingDoctorName: doctorName,
+          fulfillmentType: fulfillmentPreference,
+          initialStatus: 'pending',
+          items: medicineItems.map(m => ({
+            medicationName: `${m.medicineName} (${m.dosage})`,
+            dosage: `${m.frequency}${m.timing ? ` • ${m.timing}` : ''}`,
+            frequency: m.frequency,
+            duration: m.duration,
+            instructions: [m.instructions, m.foodInteraction ? m.foodInteraction.replace(/_/g, ' ') : '', m.precautions].filter(Boolean).join(' • '),
+            quantity: parseInt(m.quantity, 10) || 1,
+            unitPrice: 50,
+          })),
+        });
+
+        // Automatically route required lab tests to Laboratory Staff if entered
+        if (requiredLabTests.trim()) {
+          partnerService.createRequisition({
+            patientId: selectedPatientId,
+            patientName: pInfo?.full_name || 'Patient',
+            referringDoctorId: doctorId,
+            referringDoctorName: doctorName,
+            testName: requiredLabTests.trim(),
+            doctorInstructions: precautions.trim() || medicalAdvice.trim() || undefined,
+            urgency: 'routine',
+          });
+        }
       }
 
       resetForm();
@@ -253,28 +359,44 @@ export function PrescriptionsPage() {
 
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 relative z-10">
         <div>
-          <h1 className="text-3xl font-black text-slate-900 dark:text-white tracking-tight mb-2">
-            Pharmacy <span className="text-blue-600">Prescriptions</span>
+          <h1 className="text-3xl font-display font-semibold text-[var(--color-ink)] tracking-tight mb-2">
+            Pharmacy <span className="text-[var(--color-primary)]">Prescriptions</span>
           </h1>
-          <p className="text-slate-500 dark:text-slate-400 font-medium">
+          <p className="text-[var(--color-muted)] font-medium">
             Issue and manage multi-medicine medication protocols for your patients.
           </p>
         </div>
         {!isAdding && (
-          <button
-            onClick={() => {
-              resetForm();
-              setIsAdding(true);
-            }}
-            className="btn-primary flex items-center gap-2 px-6 py-3 rounded-xl shadow-lg shadow-blue-100 dark:shadow-none"
-          >
-            <Plus size={18} /> Issue Prescription
-          </button>
+          <div className="flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={() => setShowLabModal(true)}
+              className="btn-outline flex items-center gap-2 px-5 py-3 rounded-xl min-h-[44px]"
+            >
+              <TestTube2 size={18} /> Order Lab Test
+            </button>
+            <button
+              onClick={() => {
+                resetForm();
+                setIsAdding(true);
+              }}
+              className="btn-primary flex items-center gap-2 px-6 py-3 rounded-xl shadow-sm min-h-[44px]"
+            >
+              <Plus size={18} /> Issue Prescription
+            </button>
+          </div>
         )}
       </div>
 
+      {labNotice && (
+        <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-semibold flex items-center gap-2 relative z-10">
+          <CheckCircle2 size={16} className="shrink-0" />
+          <span>{labNotice}</span>
+        </div>
+      )}
+
       {isAdding ? (
-        <div className="card p-6 sm:p-8 relative z-10 animate-scaleIn bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-blue-100 dark:border-blue-900/30 shadow-2xl">
+        <div className="card p-6 sm:p-8 relative z-10 animate-scaleIn border-[var(--color-line)] shadow-2xl">
           <div className="flex items-center justify-between mb-6">
             <h3 className="text-xl font-black text-slate-900 dark:text-white flex items-center gap-3">
               <div className="p-2 bg-blue-50 dark:bg-blue-900/20 rounded-lg text-blue-600">
@@ -497,6 +619,65 @@ export function PrescriptionsPage() {
                         </div>
                       </div>
 
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div className="space-y-1.5">
+                          <label className="text-[10px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400">
+                            Administration Timing
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="e.g. 08:00 AM & 08:00 PM"
+                            value={item.timing || ''}
+                            onChange={e => handleUpdateMedicineRow(item.id, { timing: e.target.value })}
+                            className="input-field py-3"
+                          />
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label className="text-[10px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400">
+                            Food Interaction Guidance
+                          </label>
+                          <select
+                            value={item.foodInteraction || 'after_food'}
+                            onChange={e => handleUpdateMedicineRow(item.id, { foodInteraction: e.target.value as FoodInteractionType })}
+                            className="input-field py-3"
+                          >
+                            {FOOD_INTERACTION_OPTIONS.map(opt => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div className="space-y-1.5">
+                          <label className="text-[10px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400">
+                            Precautions & Restrictions
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="e.g. Avoid alcohol, monitor blood pressure"
+                            value={item.precautions || ''}
+                            onChange={e => handleUpdateMedicineRow(item.id, { precautions: e.target.value })}
+                            className="input-field py-3"
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <label className="text-[10px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400">
+                            Additional Doctor Notes
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="Optional clinical notes for pharmacist/patient"
+                            value={item.doctorNotes || ''}
+                            onChange={e => handleUpdateMedicineRow(item.id, { doctorNotes: e.target.value })}
+                            className="input-field py-3"
+                          />
+                        </div>
+                      </div>
+
                       <div className="space-y-1.5">
                         <label className="text-[10px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400">
                           Special Instructions *
@@ -513,6 +694,136 @@ export function PrescriptionsPage() {
                     </div>
                   );
                 })}
+              </div>
+            </div>
+
+            {/* Structured Consultation Documentation & Supporting Uploads */}
+            <div className="p-5 rounded-2xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-700 space-y-4">
+              <p className="text-[11px] font-black uppercase tracking-widest text-slate-600 dark:text-slate-300">
+                Clinical Consultation Summary & Routing
+              </p>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-black uppercase tracking-widest text-slate-500">
+                    Symptoms & Clinical Observations
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Persistent dry cough, mild fever (100.4°F)"
+                    value={symptoms}
+                    onChange={e => setSymptoms(e.target.value)}
+                    className="input-field py-3"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-black uppercase tracking-widest text-slate-500">
+                    Diagnosis & Treatment Plan
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Acute upper respiratory tract infection"
+                    value={diagnosis}
+                    onChange={e => setDiagnosis(e.target.value)}
+                    className="input-field py-3"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-black uppercase tracking-widest text-slate-500">
+                    Required Lab Tests (Auto-routes to Lab Portal)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Optional: e.g. CBC, CRP, Chest X-Ray"
+                    value={requiredLabTests}
+                    onChange={e => setRequiredLabTests(e.target.value)}
+                    className="input-field py-3"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-black uppercase tracking-widest text-slate-500">
+                    Pharmacy Fulfillment Routing
+                  </label>
+                  <select
+                    value={fulfillmentPreference}
+                    onChange={e => setFulfillmentPreference(e.target.value as FulfillmentType)}
+                    className="input-field py-3"
+                  >
+                    <option value="pharmacy_pickup">Takeaway / Pharmacy Pickup</option>
+                    <option value="in_hospital_collection">In-Hospital Pharmacy Collection</option>
+                    <option value="home_delivery">Home Delivery (Online Order)</option>
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-black uppercase tracking-widest text-slate-500">
+                    Patient Precautions & Medical Advice
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Rest, hydration, follow up if fever persists > 48 hrs"
+                    value={precautions}
+                    onChange={e => setPrecautions(e.target.value)}
+                    className="input-field py-3"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-black uppercase tracking-widest text-slate-500">
+                    Upload Handwritten Rx / Test Request / Document
+                  </label>
+                  <div className="flex gap-2 items-center">
+                    <select
+                      value={docUploadType}
+                      onChange={e => setDocUploadType(e.target.value as ConsultationAttachment['docType'])}
+                      className="input-field py-2.5 text-xs w-44"
+                    >
+                      <option value="handwritten_prescription">Handwritten Rx</option>
+                      <option value="test_request">Test Request Form</option>
+                      <option value="supporting_document">Supporting Record</option>
+                    </select>
+                    <input
+                      type="file"
+                      accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg"
+                      disabled={uploadingDoc || !selectedPatientId}
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file || !selectedPatientId) return;
+                        setUploadingDoc(true);
+                        try {
+                          const pInfo = patients.find(p => p.id === selectedPatientId);
+                          const stored = await processClinicalFileUpload(file, {
+                            userId: user?.uid || doctorId || 'doctor',
+                            patientId: selectedPatientId,
+                            userName: pInfo?.full_name || 'Patient',
+                            title: `${docUploadType.replace(/_/g, ' ')} — ${file.name}`,
+                            reportType: 'Consultation Document',
+                            uploadedByRole: 'doctor',
+                            uploadedById: user?.uid || doctorId || 'doctor',
+                          });
+                          setSupportingDocs(prev => [
+                            ...prev,
+                            {
+                              id: stored.id || `doc-${Date.now().toString(36)}`,
+                              title: stored.title || file.name,
+                              fileName: file.name,
+                              fileUrl: stored.url || '',
+                              docType: docUploadType,
+                              uploadedAt: new Date().toISOString(),
+                            },
+                          ]);
+                        } finally {
+                          setUploadingDoc(false);
+                        }
+                      }}
+                      className="flex-1 text-xs text-slate-500"
+                    />
+                  </div>
+                  {supportingDocs.length > 0 && (
+                    <p className="text-[11px] font-semibold text-emerald-600">
+                      {supportingDocs.length} supporting document(s) attached.
+                    </p>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -581,13 +892,13 @@ export function PrescriptionsPage() {
                 placeholder="Search by patient name or medication..."
                 value={searchTerm}
                 onChange={e => setSearchTerm(e.target.value)}
-                className="input-field pl-12 py-4 shadow-sm w-full bg-white/80 dark:bg-slate-900/80 backdrop-blur-sm"
+                className="input-field pl-12 py-4 shadow-sm w-full"
               />
             </div>
           </div>
 
           {filteredPrescriptions.length === 0 ? (
-            <div className="card p-20 text-center relative z-10 bg-white/50 dark:bg-slate-900/60 backdrop-blur-md">
+            <div className="card p-20 text-center relative z-10">
               <div className="bg-slate-50 dark:bg-slate-800 w-20 h-20 rounded-[2rem] flex items-center justify-center mx-auto mb-6 text-slate-300">
                 <Pill size={40} />
               </div>
@@ -601,7 +912,7 @@ export function PrescriptionsPage() {
                 return (
                   <div
                     key={pres.id}
-                    className="card p-0 overflow-hidden group hover:border-blue-200 transition-all duration-300 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md"
+                    className="card p-0 overflow-hidden group hover:border-[var(--color-primary)] transition-all duration-300"
                   >
                     <div className="flex flex-col md:flex-row">
                       <div className="md:w-64 p-8 bg-slate-50/50 dark:bg-slate-800/50 border-b md:border-b-0 md:border-r border-slate-100 dark:border-slate-700 flex flex-col items-center justify-center text-center">
@@ -728,6 +1039,87 @@ export function PrescriptionsPage() {
             </div>
           )}
         </>
+      )}
+      {showLabModal && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-[var(--color-surface)] border border-[var(--color-line)] rounded-3xl shadow-2xl w-full max-w-md p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-[var(--color-line)] pb-3">
+              <h3 className="font-display text-xl font-semibold text-[var(--color-ink)]">
+                Order Laboratory Test
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowLabModal(false)}
+                className="p-1.5 rounded-xl text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <form onSubmit={handleOrderLabTest} className="space-y-4">
+              <div>
+                <label className="text-xs font-semibold text-[var(--color-ink)] block mb-1">Patient *</label>
+                <select
+                  required
+                  value={labPatientId}
+                  onChange={(e) => setLabPatientId(e.target.value)}
+                  className="input-field w-full"
+                >
+                  <option value="">Select Patient...</option>
+                  {patients.map(p => (
+                    <option key={p.id} value={p.id}>{p.full_name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-[var(--color-ink)] block mb-1">Requested Test(s) *</label>
+                <input
+                  type="text"
+                  required
+                  value={labTestName}
+                  onChange={(e) => setLabTestName(e.target.value)}
+                  placeholder="e.g., HbA1c, Complete Blood Picture"
+                  className="input-field w-full"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-[var(--color-ink)] block mb-1">Urgency</label>
+                <select
+                  value={labUrgency}
+                  onChange={(e) => setLabUrgency(e.target.value as 'routine' | 'urgent' | 'stat')}
+                  className="input-field w-full"
+                >
+                  <option value="routine">Routine</option>
+                  <option value="urgent">Urgent</option>
+                  <option value="stat">STAT (Immediate)</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-[var(--color-ink)] block mb-1">Doctor Instructions</label>
+                <textarea
+                  value={labInstructions}
+                  onChange={(e) => setLabInstructions(e.target.value)}
+                  placeholder="Optional fasting or sample collection instructions..."
+                  className="input-field w-full min-h-[80px]"
+                />
+              </div>
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowLabModal(false)}
+                  className="btn-outline flex-1 py-2.5 text-xs font-semibold min-h-[44px]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn-primary flex-1 py-2.5 text-xs font-semibold min-h-[44px]"
+                >
+                  Submit Lab Request
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

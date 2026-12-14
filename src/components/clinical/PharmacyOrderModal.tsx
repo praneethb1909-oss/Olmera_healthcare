@@ -1,15 +1,16 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { 
   Pill, Truck, Store, X, CheckCircle2, ShieldCheck, 
   MapPin, Clock, ArrowRight, Receipt, AlertCircle 
 } from 'lucide-react';
 import { 
   pharmacyOrderService, 
-  NETWORK_PHARMACIES, 
+  NetworkPharmacy, 
   FulfillmentType, 
   PharmacyOrder, 
   OrderItem 
 } from '../../services/clinical/pharmacyOrderService';
+import { MasterDoctorRecord } from '../../services/admin/masterAdminService';
 import { useAuth } from '../../contexts/AuthContext';
 
 interface PharmacyOrderModalProps {
@@ -27,7 +28,32 @@ export function PharmacyOrderModal({
 }: PharmacyOrderModalProps) {
   const { user } = useAuth();
   const [fulfillmentType, setFulfillmentType] = useState<FulfillmentType>('home_delivery');
-  const [selectedPharmacyId, setSelectedPharmacyId] = useState(NETWORK_PHARMACIES[0].id);
+  const [networkPharmacies, setNetworkPharmacies] = useState<NetworkPharmacy[]>(() =>
+    pharmacyOrderService.getNetworkPharmacies()
+  );
+  const [prescribingDoctors, setPrescribingDoctors] = useState<MasterDoctorRecord[]>(() =>
+    pharmacyOrderService.getPrescribingDoctors()
+  );
+  const [selectedPharmacyId, setSelectedPharmacyId] = useState<string>(
+    () => pharmacyOrderService.getNetworkPharmacies()[0]?.id || ''
+  );
+  const [selectedDoctorId, setSelectedDoctorId] = useState<string>(
+    () => pharmacyOrderService.getPrescribingDoctors()[0]?.id || ''
+  );
+
+  const syncMasterData = useCallback(() => {
+    const pharmacies = pharmacyOrderService.getNetworkPharmacies();
+    const doctors = pharmacyOrderService.getPrescribingDoctors();
+    setNetworkPharmacies(pharmacies);
+    setPrescribingDoctors(doctors);
+    setSelectedPharmacyId((prev) => (pharmacies.some((p) => p.id === prev) ? prev : pharmacies[0]?.id || ''));
+    setSelectedDoctorId((prev) => (doctors.some((d) => d.id === prev) ? prev : doctors[0]?.id || ''));
+  }, []);
+
+  useEffect(() => {
+    syncMasterData();
+    return pharmacyOrderService.subscribeToMasterUpdates(syncMasterData);
+  }, [syncMasterData]);
   const [address, setAddress] = useState({
     street: 'Plot 42, Sunrise Colony',
     city: 'Primary Zone',
@@ -67,10 +93,11 @@ export function PharmacyOrderModal({
         patientId: user.uid,
         patientName: user.displayName || 'Demo Patient',
         patientPhone: phone,
+        prescribingDoctorId: selectedDoctorId || undefined,
         fulfillmentType,
         items,
         deliveryAddress: fulfillmentType === 'home_delivery' ? address : undefined,
-        pickupPharmacyId: fulfillmentType === 'pharmacy_pickup' ? selectedPharmacyId : undefined
+        pickupPharmacyId: fulfillmentType !== 'home_delivery' ? selectedPharmacyId : undefined
       });
 
       setIsSubmitting(false);
@@ -84,7 +111,7 @@ export function PharmacyOrderModal({
       <div className="bg-[var(--color-surface)] text-[var(--color-ink)] w-full max-w-xl rounded-3xl shadow-2xl border border-[var(--color-line)] max-h-[90vh] overflow-hidden flex flex-col animate-scaleIn">
         
         {/* Header */}
-        <div className="p-6 bg-[var(--color-primary)] text-white flex items-center justify-between border-b border-black/10">
+        <div className="p-6 bg-[var(--color-primary)] text-white flex items-center justify-between border-b border-black/10 shrink-0">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-2xl bg-white/10 flex items-center justify-center border border-white/20">
               <Pill size={20} className="text-[var(--color-mist)]" />
@@ -108,7 +135,7 @@ export function PharmacyOrderModal({
         </div>
 
         {/* Content Body */}
-        <div className="flex-1 p-6 overflow-y-auto space-y-6">
+        <div className="flex-1 min-h-0 p-6 overflow-y-auto space-y-6">
           {placedOrder ? (
             <div className="text-center py-6 space-y-4 animate-fadeIn">
               <div className="w-16 h-16 rounded-3xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 flex items-center justify-center mx-auto border border-emerald-200">
@@ -166,7 +193,7 @@ export function PharmacyOrderModal({
                 <label className="text-xs font-bold uppercase tracking-wider text-[var(--color-muted)]">
                   Choose Fulfillment Method
                 </label>
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <button
                     type="button"
                     onClick={() => setFulfillmentType('home_delivery')}
@@ -178,8 +205,8 @@ export function PharmacyOrderModal({
                   >
                     <Truck size={20} className={fulfillmentType === 'home_delivery' ? 'text-[var(--color-primary)]' : 'text-slate-400'} />
                     <div>
-                      <span className="font-semibold text-xs text-[var(--color-ink)] block">Doorstep Delivery</span>
-                      <span className="text-[10px] text-[var(--color-muted)]">Direct express home drop (+₹40)</span>
+                      <span className="font-semibold text-xs text-[var(--color-ink)] block">Home Delivery</span>
+                      <span className="text-[10px] text-[var(--color-muted)]">Online order delivery (+₹50)</span>
                     </div>
                   </button>
 
@@ -194,8 +221,24 @@ export function PharmacyOrderModal({
                   >
                     <Store size={20} className={fulfillmentType === 'pharmacy_pickup' ? 'text-[var(--color-primary)]' : 'text-slate-400'} />
                     <div>
-                      <span className="font-semibold text-xs text-[var(--color-ink)] block">Pharmacy Pickup</span>
-                      <span className="text-[10px] text-[var(--color-muted)]">Collect with secret OTP (Free)</span>
+                      <span className="font-semibold text-xs text-[var(--color-ink)] block">Takeaway Pickup</span>
+                      <span className="text-[10px] text-[var(--color-muted)]">Collect with 6-digit OTP</span>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setFulfillmentType('in_hospital_collection')}
+                    className={`p-4 rounded-2xl border text-left flex items-start gap-3 transition-all ${
+                      fulfillmentType === 'in_hospital_collection'
+                        ? 'border-[var(--color-primary)] bg-[var(--color-primary)]/5 ring-1 ring-[var(--color-primary)]'
+                        : 'border-[var(--color-line)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-subtle)]'
+                    }`}
+                  >
+                    <Clock size={20} className={fulfillmentType === 'in_hospital_collection' ? 'text-[var(--color-primary)]' : 'text-slate-400'} />
+                    <div>
+                      <span className="font-semibold text-xs text-[var(--color-ink)] block">In-Hospital</span>
+                      <span className="text-[10px] text-[var(--color-muted)]">Collect right after visit</span>
                     </div>
                   </button>
                 </div>
@@ -260,10 +303,29 @@ export function PharmacyOrderModal({
                   <select
                     value={selectedPharmacyId}
                     onChange={(e) => setSelectedPharmacyId(e.target.value)}
-                    className="input-field w-full text-xs font-semibold"
+                    className="input-field w-full text-xs font-semibold min-h-[44px]"
                   >
-                    {NETWORK_PHARMACIES.map(p => (
+                    {networkPharmacies.map(p => (
                       <option key={p.id} value={p.id}>{p.name} ({p.hours})</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {prescribingDoctors.length > 0 && (
+                <div className="space-y-2">
+                  <label className="text-xs font-bold uppercase tracking-wider text-[var(--color-muted)] flex items-center gap-1.5">
+                    Prescribing Specialist (Master Portal)
+                  </label>
+                  <select
+                    value={selectedDoctorId}
+                    onChange={(e) => setSelectedDoctorId(e.target.value)}
+                    className="input-field w-full text-xs font-semibold min-h-[44px]"
+                  >
+                    {prescribingDoctors.map(doc => (
+                      <option key={doc.id} value={doc.id}>
+                        {doc.fullName} — {doc.specialization} ({doc.hospitalName})
+                      </option>
                     ))}
                   </select>
                 </div>
@@ -311,7 +373,7 @@ export function PharmacyOrderModal({
         </div>
 
         {/* Footer */}
-        <div className="p-4 bg-[var(--color-surface-subtle)] border-t border-[var(--color-line)] flex items-center justify-between text-xs text-[var(--color-muted)]">
+        <div className="p-4 bg-[var(--color-surface-subtle)] border-t border-[var(--color-line)] flex items-center justify-between text-xs text-[var(--color-muted)] shrink-0">
           <span>Accredited Pharmacy Dispensing Network</span>
           <button
             onClick={onClose}

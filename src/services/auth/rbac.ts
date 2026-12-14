@@ -10,13 +10,17 @@ export type HospitalAdminRole =
   | 'chief_medical_officer'        // Medical Governance & Doctor Credentialing
   | 'hospital_administrator'       // Operations, Bed Allocation, Staff Scheduling
   | 'department_head'              // Clinical Department Operations
-  | 'audit_compliance_officer';    // Security, HIPAA & EHR Access Audit
+  | 'audit_compliance_officer'     // Security, HIPAA & EHR Access Audit
+  | 'lab_technician'               // Diagnostic Lab Partner & Report Publisher
+  | 'pharmacist';                  // Pharmacy Partner & Prescription Fulfillment
 
 export type HospitalPermission =
   | 'infra:view'                   // View hospital facility buildings, ICU, beds
   | 'infra:manage'                 // Edit hospital bed capacity, wards, contact info
   | 'doctors:view'                 // View medical practitioners directory
-  | 'doctors:manage'               // Approve/credential doctors, assign departments
+  | 'doctors:manage'               // Manage existing doctor accounts, assign departments
+  | 'doctors:approve'              // Approve or reject pending doctor registration requests
+  | 'doctors:delete'               // Soft-delete / archive doctor accounts
   | 'patients:view'                // View anonymized or verified patient registry
   | 'patients:manage'              // Manage patient profile records & clinical history
   | 'appointments:view'            // View consultation schedules across departments
@@ -26,7 +30,13 @@ export type HospitalPermission =
   | 'audit:view'                   // Review security access logs & HIPAA compliance
   | 'audit:export'                 // Export tamper-evident audit trails for regulatory bodies
   | 'security:manage'              // Unlock staff accounts, revoke session tokens
-  | 'reports:clinical';            // View diagnostic pathology & imaging reports
+  | 'reports:clinical'             // View diagnostic pathology & imaging reports
+  | 'lab:read'                     // Read incoming diagnostic lab requisitions
+  | 'lab:create_upload'            // Process lab requests and upload diagnostic reports
+  | 'pharmacy:read'                // Read prescriptions and pharmacy orders
+  | 'pharmacy:fulfill'             // Update prescription fulfillment status
+  | 'pharmacy:upload'              // Upload pharmacy-related documents/invoices
+  | 'admin:manage_permissions';    // Approve/revoke partner access and assign permissions
 
 export interface RoleDefinition {
   id: HospitalAdminRole;
@@ -46,13 +56,16 @@ export const HOSPITAL_ROLES: Record<HospitalAdminRole, RoleDefinition> = {
     level: 5,
     permissions: [
       'infra:view', 'infra:manage',
-      'doctors:view', 'doctors:manage',
+      'doctors:view', 'doctors:manage', 'doctors:approve', 'doctors:delete',
       'patients:view', 'patients:manage',
       'appointments:view', 'appointments:manage',
       'billing:view', 'billing:manage',
       'audit:view', 'audit:export',
       'security:manage',
-      'reports:clinical'
+      'reports:clinical',
+      'lab:read', 'lab:create_upload',
+      'pharmacy:read', 'pharmacy:fulfill', 'pharmacy:upload',
+      'admin:manage_permissions'
     ]
   },
   hospital_director: {
@@ -126,6 +139,30 @@ export const HOSPITAL_ROLES: Record<HospitalAdminRole, RoleDefinition> = {
       'infra:view',
       'doctors:view',
       'appointments:view'
+    ]
+  },
+  lab_technician: {
+    id: 'lab_technician',
+    title: 'Diagnostic Lab Technician',
+    badge: 'Lab Partner',
+    description: 'Receives doctor lab requisitions, processes samples, and publishes diagnostic reports.',
+    level: 2,
+    permissions: [
+      'lab:read',
+      'lab:create_upload',
+      'reports:clinical'
+    ]
+  },
+  pharmacist: {
+    id: 'pharmacist',
+    title: 'Clinical Pharmacist',
+    badge: 'Pharmacy Partner',
+    description: 'Receives patient prescriptions, manages order fulfillment, and uploads dispensing records.',
+    level: 2,
+    permissions: [
+      'pharmacy:read',
+      'pharmacy:fulfill',
+      'pharmacy:upload'
     ]
   }
 };

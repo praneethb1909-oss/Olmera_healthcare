@@ -1,7 +1,21 @@
 /**
  * Olmera Healthcare - Partner Portals Data Service
- * Supports Diagnostic Lab requisition tracking and Pharmacy dispensing operations.
+ * Supports Diagnostic Lab requisition tracking, Firestore persistence (with localStorage fallback),
+ * automatic medical_reports publishing, and doctor notifications.
  */
+
+import { db, isFirebaseConfigured } from '../../lib/firebase';
+import {
+  collection,
+  doc,
+  getDocs,
+  onSnapshot,
+  orderBy,
+  query,
+  setDoc,
+  updateDoc,
+} from 'firebase/firestore';
+import { notificationService } from '../notifications/notificationService';
 
 export interface StructuredBiomarker {
   name: string;
@@ -9,6 +23,15 @@ export interface StructuredBiomarker {
   unit: string;
   referenceRange: string;
   status: 'normal' | 'high' | 'low';
+}
+
+export interface LabAuditEntry {
+  timestamp: string;
+  status: string;
+  actorId?: string;
+  actorRole?: string;
+  actorName?: string;
+  note?: string;
 }
 
 export interface DiagnosticRequisition {
@@ -19,25 +42,75 @@ export interface DiagnosticRequisition {
   referringDoctorName: string;
   hospitalId?: string;
   hospitalName?: string;
+  appointmentId?: string;
   testName: string;
   testNames?: string[];
+  doctorInstructions?: string;
   urgency?: 'routine' | 'urgent' | 'stat';
-  status: 'pending' | 'sample_collected' | 'processing' | 'completed' | 'ordered' | 'analyzing' | 'cancelled';
+  status: 'pending' | 'accepted' | 'sample_collected' | 'processing' | 'completed' | 'ordered' | 'analyzing' | 'cancelled';
   createdAt: string;
   orderedAt?: string;
+  acceptedAt?: string;
   sampleCollectedAt?: string;
   completedAt?: string;
   summaryReport?: string;
+  reportFileUrl?: string;
+  reportFileName?: string;
+  reportId?: string;
   biomarkers: StructuredBiomarker[];
   biomarkersRecorded?: any[];
+  auditTrail?: LabAuditEntry[];
 }
 
 export type LabRequisition = DiagnosticRequisition;
 
 const STORAGE_LAB_KEY = 'olmera_lab_requisitions';
+const STORAGE_NOTIF_KEY = 'olmera_lab_notifications';
 let memoryStore: DiagnosticRequisition[] | null = null;
+const requisitionListeners = new Set<() => void>();
+
+function notifyRequisitionListeners(): void {
+  requisitionListeners.forEach((cb) => {
+    try {
+      cb();
+    } catch {
+      // ignore listener error
+    }
+  });
+}
 
 export class PartnerService {
+  subscribe(listener: () => void): () => void {
+    requisitionListeners.add(listener);
+    if (isFirebaseConfigured) {
+      try {
+        const q = query(collection(db, 'lab_requisitions'), orderBy('createdAt', 'desc'));
+        const unsub = onSnapshot(
+          q,
+          (snap) => {
+            const remote = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as DiagnosticRequisition));
+            if (remote.length > 0) {
+              this.saveRequisitions(remote, false);
+              listener();
+            }
+          },
+          () => {
+            // ignore permission/offline snapshot errors; fallback remains active
+          }
+        );
+        return () => {
+          requisitionListeners.delete(listener);
+          unsub();
+        };
+      } catch {
+        // fallback to local listener only
+      }
+    }
+    return () => {
+      requisitionListeners.delete(listener);
+    };
+  }
+
   getRequisitions(): DiagnosticRequisition[] {
     try {
       if (typeof localStorage !== 'undefined') {
@@ -61,6 +134,7 @@ export class PartnerService {
         hospitalName: 'Olmera Center for Health',
         testName: 'Complete Blood Picture (CBP) & Fasting Glucose',
         testNames: ['Complete Blood Picture (CBP)', 'Fasting Blood Glucose'],
+        doctorInstructions: 'Collect fasting sample after 8-10 hours overnight fast.',
         urgency: 'routine',
         status: 'sample_collected',
         createdAt: new Date(Date.now() - 4 * 3600000).toISOString(),
@@ -81,6 +155,7 @@ export class PartnerService {
         hospitalName: 'Olmera Institute of Medical Sciences',
         testName: 'Serum Creatinine & Electrolytes Panel',
         testNames: ['Serum Creatinine', 'Electrolytes Panel (Na, K, Cl)'],
+        doctorInstructions: 'Urgent renal function check prior to follow-up.',
         urgency: 'urgent',
         status: 'processing',
         createdAt: new Date(Date.now() - 6 * 3600000).toISOString(),
@@ -98,6 +173,22 @@ export class PartnerService {
     return defaultList;
   }
 
+  async fetchRequisitionsFromFirestore(): Promise<DiagnosticRequisition[]> {
+    if (!isFirebaseConfigured) return this.getRequisitions();
+    try {
+      const q = query(collection(db, 'lab_requisitions'), orderBy('createdAt', 'desc'));
+      const snap = await getDocs(q);
+      const remote = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as DiagnosticRequisition));
+      if (remote.length > 0) {
+        this.saveRequisitions(remote, false);
+        return remote;
+      }
+    } catch (e) {
+      console.warn('Firestore lab_requisitions read fallback:', e);
+    }
+    return this.getRequisitions();
+  }
+
   getLabRequisitions(): LabRequisition[] {
     return this.getRequisitions();
   }
@@ -106,13 +197,14 @@ export class PartnerService {
     return this.getRequisitions().find(r => r.id === id) || null;
   }
 
-  saveRequisitions(list: DiagnosticRequisition[]): void {
+  saveRequisitions(list: DiagnosticRequisition[], notify = true): void {
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(STORAGE_LAB_KEY, JSON.stringify(list));
       } else {
         memoryStore = list;
       }
+      if (notify) notifyRequisitionListeners();
     } catch (e) {
       console.error('Failed to save requisitions', e);
     }
@@ -129,72 +221,254 @@ export class PartnerService {
     referringDoctorName: string;
     hospitalId?: string;
     hospitalName?: string;
+    appointmentId?: string;
     testName: string;
+    doctorInstructions?: string;
     urgency?: 'routine' | 'urgent' | 'stat';
   }): DiagnosticRequisition {
     const list = this.getRequisitions();
+    const now = new Date().toISOString();
     const newReq: DiagnosticRequisition = {
-      id: `req-${Date.now().toString(36)}`,
+      id: `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
       patientId: params.patientId,
       patientName: params.patientName,
       referringDoctorId: params.referringDoctorId,
       referringDoctorName: params.referringDoctorName,
       hospitalId: params.hospitalId || 'hosp-01',
       hospitalName: params.hospitalName || 'Olmera Healthcare',
+      ...(params.appointmentId ? { appointmentId: params.appointmentId } : {}),
       testName: params.testName,
       testNames: [params.testName],
+      ...(params.doctorInstructions ? { doctorInstructions: params.doctorInstructions } : {}),
       urgency: params.urgency || 'routine',
       status: 'pending',
-      createdAt: new Date().toISOString(),
-      orderedAt: new Date().toISOString(),
-      biomarkers: []
+      createdAt: now,
+      orderedAt: now,
+      biomarkers: [],
+      auditTrail: [
+        {
+          timestamp: now,
+          status: 'pending',
+          actorId: params.referringDoctorId,
+          actorRole: 'doctor',
+          actorName: params.referringDoctorName,
+          note: 'Laboratory test requisition submitted by ordering physician.',
+        },
+      ],
     };
 
     list.unshift(newReq);
     this.saveRequisitions(list);
+
+    notificationService.publish({
+      event: 'lab_request_submitted',
+      type: 'report',
+      title: 'New Laboratory Test Request',
+      description: `Requisition ${newReq.id} (${newReq.urgency || 'routine'}) submitted and awaiting laboratory review.`,
+      recipientRole: 'lab_technician',
+      referenceId: newReq.id,
+      referenceType: 'lab_requisition',
+      channels: { inDashboard: true, push: true },
+    });
+
+    if (isFirebaseConfigured) {
+      setDoc(doc(db, 'lab_requisitions', newReq.id), newReq, { merge: true }).catch((e) =>
+        console.warn('Firestore lab_requisitions create warning:', e)
+      );
+    }
+
     return newReq;
   }
 
-  updateRequisitionStatus(id: string, status: any): DiagnosticRequisition | null {
+  updateRequisitionStatus(
+    id: string,
+    status: DiagnosticRequisition['status'],
+    actorMeta?: { actorId?: string; actorRole?: string; actorName?: string; note?: string }
+  ): DiagnosticRequisition | null {
     const list = this.getRequisitions();
     const item = list.find(r => r.id === id);
     if (!item) return null;
 
+    const now = new Date().toISOString();
     item.status = status;
+    if (status === 'accepted') {
+      item.acceptedAt = now;
+    }
     if (status === 'sample_collected') {
-      item.sampleCollectedAt = new Date().toISOString();
+      item.sampleCollectedAt = now;
     }
     if (status === 'completed') {
-      item.completedAt = new Date().toISOString();
+      item.completedAt = now;
     }
+    const auditEntry: LabAuditEntry = {
+      timestamp: now,
+      status,
+      actorId: actorMeta?.actorId,
+      actorRole: actorMeta?.actorRole || 'lab_technician',
+      actorName: actorMeta?.actorName || 'Laboratory Staff',
+      note: actorMeta?.note || `Requisition status updated to ${status.replace(/_/g, ' ')}.`,
+    };
+    item.auditTrail = [...(item.auditTrail || []), auditEntry];
     this.saveRequisitions(list);
+
+    if (status === 'accepted') {
+      notificationService.publish({
+        event: 'lab_request_accepted',
+        type: 'report',
+        title: 'Lab Test Request Accepted',
+        description: `Laboratory staff accepted requisition ${item.id} for processing.`,
+        recipientId: item.referringDoctorId,
+        recipientRole: 'doctor',
+        referenceId: item.id,
+        referenceType: 'lab_requisition',
+      });
+      if (item.patientId) {
+        notificationService.publish({
+          event: 'lab_request_accepted',
+          type: 'report',
+          title: 'Lab Sample & Test Accepted',
+          description: `Your diagnostic test request (${item.id}) has been accepted by the laboratory.`,
+          recipientId: item.patientId,
+          recipientRole: 'patient',
+          referenceId: item.id,
+          referenceType: 'lab_requisition',
+        });
+      }
+    }
+
+    if (isFirebaseConfigured) {
+      updateDoc(doc(db, 'lab_requisitions', item.id), {
+        status: item.status,
+        auditTrail: item.auditTrail,
+        ...(item.acceptedAt ? { acceptedAt: item.acceptedAt } : {}),
+        ...(item.sampleCollectedAt ? { sampleCollectedAt: item.sampleCollectedAt } : {}),
+        ...(item.completedAt ? { completedAt: item.completedAt } : {}),
+      }).catch((e) => console.warn('Firestore lab_requisitions status update warning:', e));
+    }
+
     return item;
   }
 
   uploadDiagnosticReport(
-    requisitionId: string, 
-    biomarkers: StructuredBiomarker[], 
-    summaryReport: string
+    requisitionId: string,
+    biomarkers: StructuredBiomarker[],
+    summaryReport: string,
+    reportFile?: { fileUrl: string; fileName: string; fileId?: string }
   ): DiagnosticRequisition {
     const list = this.getRequisitions();
-    let item = list.find(r => r.id === requisitionId);
+    const item = list.find(r => r.id === requisitionId);
 
     if (!item) {
-      item = this.createRequisition({
-        patientId: 'patient_test_01',
-        patientName: 'Rohan Verma',
-        referringDoctorId: 'doc_senior_01',
-        referringDoctorName: 'Dr. Rajesh Gupta',
-        testName: 'Diagnostic Biomarker Panel'
-      });
+      throw new Error(`Lab requisition "${requisitionId}" not found.`);
     }
+
+    const now = new Date().toISOString();
+    const reportId = reportFile?.fileId || `lab-rep-${Date.now().toString(36)}`;
 
     item.biomarkers = biomarkers;
     item.summaryReport = summaryReport;
     item.status = 'completed';
-    item.completedAt = new Date().toISOString();
+    item.completedAt = now;
+    item.reportId = reportId;
+    if (reportFile?.fileUrl) item.reportFileUrl = reportFile.fileUrl;
+    if (reportFile?.fileName) item.reportFileName = reportFile.fileName;
+    item.auditTrail = [
+      ...(item.auditTrail || []),
+      {
+        timestamp: now,
+        status: 'completed',
+        actorRole: 'lab_technician',
+        actorName: 'Laboratory Staff',
+        note: `Diagnostic report (${reportId}) uploaded and published.`,
+      },
+    ];
 
     this.saveRequisitions(list);
+
+    notificationService.publish({
+      event: 'lab_report_uploaded',
+      type: 'report',
+      title: 'Diagnostic Lab Report Uploaded',
+      description: `Completed lab report for requisition ${item.id} is now available in your portal.`,
+      recipientId: item.referringDoctorId,
+      recipientRole: 'doctor',
+      referenceId: item.id,
+      referenceType: 'lab_requisition',
+      channels: { inDashboard: true, email: true, push: true },
+    });
+
+    if (item.patientId) {
+      notificationService.publish({
+        event: 'lab_report_uploaded',
+        type: 'report',
+        title: 'Your Lab Report Is Ready',
+        description: `Your diagnostic report (${item.id}) has been uploaded and is ready to view and download.`,
+        recipientId: item.patientId,
+        recipientRole: 'patient',
+        referenceId: item.id,
+        referenceType: 'lab_requisition',
+        channels: { inDashboard: true, email: true, sms: true, push: true },
+      });
+    }
+
+    const medicalReportRecord = {
+      id: reportId,
+      file_id: reportId,
+      patient_id: item.patientId,
+      patient_name: item.patientName,
+      doctor_id: item.referringDoctorId,
+      doctor_name: item.referringDoctorName,
+      requisition_id: item.id,
+      title: `${item.testName} — Lab Report`,
+      report_type: 'Laboratory Diagnostic',
+      file_name: reportFile?.fileName || `${item.id}-report.pdf`,
+      file_url: reportFile?.fileUrl || '',
+      summary: summaryReport,
+      biomarkers,
+      uploaded_by_role: 'lab_technician',
+      uploaded_at: now,
+    };
+
+    const doctorNotification = {
+      id: `notif-lab-${Date.now().toString(36)}`,
+      recipient_id: item.referringDoctorId,
+      recipient_role: 'doctor',
+      patient_id: item.patientId,
+      requisition_id: item.id,
+      report_id: reportId,
+      title: 'Diagnostic Lab Report Ready',
+      message: `Lab results for ${item.patientName} (${item.testName}) have been uploaded and added to the patient's medical reports.`,
+      read: false,
+      created_at: now,
+    };
+
+    // Persist local fallback copies for reports & notifications
+    if (typeof localStorage !== 'undefined') {
+      try {
+        const cachedReports = JSON.parse(localStorage.getItem('olmera_reports_cache') || '[]');
+        localStorage.setItem(
+          'olmera_reports_cache',
+          JSON.stringify([medicalReportRecord, ...cachedReports.filter((r: any) => r.id !== reportId)].slice(0, 50))
+        );
+        const cachedNotifs = JSON.parse(localStorage.getItem(STORAGE_NOTIF_KEY) || '[]');
+        localStorage.setItem(STORAGE_NOTIF_KEY, JSON.stringify([doctorNotification, ...cachedNotifs].slice(0, 50)));
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    if (isFirebaseConfigured) {
+      setDoc(doc(db, 'lab_requisitions', item.id), item, { merge: true }).catch((e) =>
+        console.warn('Firestore lab_requisitions report update warning:', e)
+      );
+      setDoc(doc(db, 'medical_reports', reportId), medicalReportRecord, { merge: true }).catch((e) =>
+        console.warn('Firestore medical_reports publish warning:', e)
+      );
+      setDoc(doc(db, 'notifications', doctorNotification.id), doctorNotification, { merge: true }).catch((e) =>
+        console.warn('Firestore doctor notification warning:', e)
+      );
+    }
+
     return item;
   }
 

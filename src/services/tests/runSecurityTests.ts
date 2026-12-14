@@ -258,6 +258,16 @@ async function runSecuritySuite() {
       'Firestore appointments update rule requires doctor_id match and sameHospital()'
     );
 
+    // Doctors must be able to check patients in (confirmed -> checked_in), matching VALID_TRANSITIONS
+    const transitionMatch = rulesContent.match(/function validDoctorAppointmentTransition[\s\S]*?\n    \}/);
+    const transitionFn = transitionMatch ? transitionMatch[0] : '';
+    const confirmedBranchMatch = transitionFn.match(/prevStatus == 'confirmed'[^|]*?nextStatus in \[([^\]]*)\]/);
+    const confirmedNextStatuses = confirmedBranchMatch ? confirmedBranchMatch[1] : '';
+    assert(
+      confirmedNextStatuses.includes("'checked_in'"),
+      'Firestore rules allow doctor appointment transition confirmed -> checked_in'
+    );
+
     const txMatch = rulesContent.match(/match \/transactions\/\{txId\}\s*\{[\s\S]*?allow create:[\s\S]*?;/);
     const txCreateRule = txMatch ? txMatch[0] : '';
     assert(
@@ -265,6 +275,56 @@ async function runSecuritySuite() {
         txCreateRule.includes('request.resource.data.discount_amount is number') &&
         txCreateRule.includes('request.resource.data.platform_fee is number'),
       'Transactions create rule validates numeric base_amount, discount_amount, and platform_fee consistency'
+    );
+
+    // Storage rules must mirror the Firestore hasRole() status revocation check
+    const storageRulesContent = fs.readFileSync(path.resolve(process.cwd(), 'storage.rules'), 'utf8');
+    const storageHasRoleMatch = storageRulesContent.match(/function hasRole\(roleName\)[\s\S]*?\n    \}/);
+    const storageHasRole = storageHasRoleMatch ? storageHasRoleMatch[0] : '';
+    assert(
+      storageHasRole.includes("data.status != 'revoked'") &&
+        storageHasRole.includes("data.status != 'suspended'") &&
+        storageHasRole.includes("data.status == 'active'"),
+      'Storage rules hasRole() requires active status and rejects revoked/suspended user roles'
+    );
+
+    // Issue 1: Granular read restrictions on /lab_reports/ and /pharmacy_docs/
+    const labStorageMatch = storageRulesContent.match(/match \/lab_reports\/\{requisitionId\}\/\{fileName\}[\s\S]*?\n    \}/);
+    const labStorageRule = labStorageMatch ? labStorageMatch[0] : '';
+    assert(
+      !labStorageRule.includes('allow read: if isSignedIn();') &&
+        labStorageRule.includes('isLabTechnician()') &&
+        labStorageRule.includes('lab_requisitions/$(requisitionId)'),
+      'Storage /lab_reports/ enforces patient ownership and clinical staff roles (no unrestricted isSignedIn read)'
+    );
+
+    const pharmStorageMatch = storageRulesContent.match(/match \/pharmacy_docs\/\{orderId\}\/\{fileName\}[\s\S]*?\n    \}/);
+    const pharmStorageRule = pharmStorageMatch ? pharmStorageMatch[0] : '';
+    assert(
+      !pharmStorageRule.includes('allow read: if isSignedIn();') &&
+        pharmStorageRule.includes('isPharmacist()') &&
+        pharmStorageRule.includes('pharmacy_orders/$(orderId)'),
+      'Storage /pharmacy_docs/ enforces patient ownership and pharmacist/doctor/admin roles'
+    );
+
+    // Issue 2: No duplicate patientId / patient_id conditions in lab_requisitions & pharmacy_orders
+    const labFsMatch = rulesContent.match(/match \/lab_requisitions\/\{reqId\}[\s\S]*?\n    \}/);
+    const labFsRule = labFsMatch ? labFsMatch[0] : '';
+    assert(
+      labFsRule.includes('resource.data.patientId == request.auth.uid') &&
+        !labFsRule.includes('resource.data.patient_id == request.auth.uid'),
+      'Firestore lab_requisitions rule has no duplicate patient_id condition'
+    );
+    const pharmFsMatch = rulesContent.match(/match \/pharmacy_orders\/\{orderId\}[\s\S]*?\n    \}/);
+    const pharmFsRule = pharmFsMatch ? pharmFsMatch[0] : '';
+    assert(
+      !pharmFsRule.includes('resource.data.patient_id == request.auth.uid') &&
+        !pharmFsRule.includes('request.resource.data.patient_id == request.auth.uid'),
+      'Firestore pharmacy_orders rule has no duplicate patient_id conditions'
+    );
+    assert(
+      !rulesContent.includes("request.resource.data.role in ['lab_technician', 'pharmacist'] && request.resource.data.status == 'pending_approval'"),
+      'Firestore user_roles blocks public self-registration for lab_technician and pharmacist'
     );
 
     // Issue 4: Strict CORS allowlist (no wildcard/regex vercel.app matching)
@@ -293,6 +353,11 @@ async function runSecuritySuite() {
       'Service key isolation: Payments rate-limit bucket is isolated from LLM bucket'
     );
 
+    // Issue 1 (regression): with no distributed store available, requests must fail closed
+    // instead of silently degrading to bypassable per-instance in-memory limits.
+    const failClosed = await checkPersistentRateLimit('198.51.100.7', 'llm', null, 20, 60_000);
+    assert(failClosed.limited === true, 'Rate limit fails closed when no distributed store is available');
+
     // Server-side Double-Submit CSRF validation
     const validCsrf = 'abcdef0123456789abcdef0123456789abcdef0123456789';
     assert(
@@ -314,6 +379,78 @@ async function runSecuritySuite() {
     assert(
       (await verifyFirebaseIdTokenLocally('not-a-valid-jwt')) === null,
       'Malformed Firebase ID token rejected locally via verifyFirebaseIdTokenLocally'
+    );
+
+    // Issue 3: Secure Staff Access Request, Approval, Activation, Cross-Portal & Audit Trail
+    const { staffAccessService } = await import('../auth/staffAccessService');
+    const reqRes = staffAccessService.submitAccessRequest({
+      fullName: 'Sita LabTech',
+      email: 'sita.lab@olmera.health',
+      phone: '+91 98480 55555',
+      role: 'lab_technician',
+      facilityName: 'Olmera Diagnostics',
+      licenseNumber: 'NABL-9912',
+      departmentOrQualification: 'Pathology',
+    });
+    assert(reqRes.success === true && reqRes.request?.status === 'pending', 'Staff access request created in pending state');
+
+    const pendingLogin = staffAccessService.checkStaffLoginAccess('sita.lab@olmera.health', 'lab_technician');
+    assert(pendingLogin.allowed === false && pendingLogin.status === 'pending', 'Pending staff request blocked from login');
+
+    const nonAdminApprove = staffAccessService.approveAccessRequest(reqRes.request!.id, 'doc@olmera.health', 'doctor');
+    assert(nonAdminApprove.success === false, 'Non-admin cannot approve staff access request');
+
+    const adminApprove = staffAccessService.approveAccessRequest(reqRes.request!.id, 'admin@olmera.health', 'super_admin');
+    assert(adminApprove.success === true && Boolean(adminApprove.account?.activationToken), 'Admin approval generates time-limited activation token');
+
+    const awaitingLogin = staffAccessService.checkStaffLoginAccess('sita.lab@olmera.health', 'lab_technician');
+    assert(awaitingLogin.allowed === false && awaitingLogin.status === 'approved_awaiting_activation', 'Unactivated staff account blocked from login');
+
+    const token = adminApprove.account!.activationToken!;
+    const activated = await staffAccessService.activateStaffAccount(token, 'StrongLabPass#2026');
+    assert(activated.success === true && activated.account?.status === 'active', 'Staff account activated via single-use token');
+
+    const replay = await staffAccessService.activateStaffAccount(token, 'AnotherPass#2026');
+    assert(replay.success === false, 'Activation token cannot be replayed after use');
+
+    const crossPortal = await staffAccessService.verifyStaffCredentials('sita.lab@olmera.health', 'StrongLabPass#2026', 'pharmacist');
+    assert(crossPortal.allowed === false, 'Laboratory staff blocked from logging into Pharmacy portal');
+
+    const validPortal = await staffAccessService.verifyStaffCredentials('sita.lab@olmera.health', 'StrongLabPass#2026', 'lab_technician');
+    assert(validPortal.allowed === true, 'Activated laboratory staff allowed into Laboratory portal');
+
+    const wrongPass = await staffAccessService.verifyStaffCredentials('sita.lab@olmera.health', 'WrongPass!99', 'lab_technician');
+    assert(wrongPass.allowed === false, 'Wrong password rejected for laboratory staff');
+
+    const unprovisionedDefault = await staffAccessService.verifyStaffCredentials('lab.tech@olmera.health', 'any-pass', 'lab_technician');
+    assert(unprovisionedDefault.allowed === false, 'Staff account without activated password credentials is denied login');
+
+    const resetRes = await staffAccessService.resetStaffPasswordByAdmin(activated.account!.id, 'AdminResetPass#99', 'admin@olmera.health', 'super_admin');
+    assert(resetRes.success === true, 'Master Admin can reset staff password');
+    const afterReset = await staffAccessService.verifyStaffCredentials('sita.lab@olmera.health', 'AdminResetPass#99', 'lab_technician');
+    assert(afterReset.allowed === true, 'Staff can log in with Master Admin reset password');
+
+    const authTsxContent = fs.readFileSync(path.resolve(process.cwd(), 'src/components/Auth.tsx'), 'utf8');
+    const authCtxContent = fs.readFileSync(path.resolve(process.cwd(), 'src/contexts/AuthContext.tsx'), 'utf8');
+    assert(!authTsxContent.includes('Quick Demo Portal Access') && !authTsxContent.includes('loginAsDemo'), 'Auth.tsx has no Quick Demo Portal Access or loginAsDemo bypass');
+    assert(!authCtxContent.includes('loginAsDemo'), 'AuthContext.tsx does not expose loginAsDemo bypass');
+
+    staffAccessService.updateAccountStatus(activated.account!.id, 'suspended', 'admin@olmera.health', 'super_admin');
+    assert(staffAccessService.checkStaffLoginAccess('sita.lab@olmera.health', 'lab_technician').allowed === false, 'Suspended staff login blocked');
+
+    staffAccessService.updateAccountStatus(activated.account!.id, 'deactivated', 'admin@olmera.health', 'super_admin');
+    assert(staffAccessService.checkStaffLoginAccess('sita.lab@olmera.health', 'lab_technician').allowed === false, 'Deactivated staff login blocked');
+
+    staffAccessService.updateAccountStatus(activated.account!.id, 'active', 'admin@olmera.health', 'super_admin');
+    assert(staffAccessService.checkStaffLoginAccess('sita.lab@olmera.health', 'lab_technician').allowed === true, 'Reactivated staff login restored');
+
+    const logs = staffAccessService.getAuditLogs();
+    assert(
+      logs.some((l) => l.action === 'REQUEST_APPROVED' && l.actorEmail === 'admin@olmera.health') &&
+        logs.some((l) => l.action === 'CROSS_PORTAL_BLOCKED') &&
+        logs.some((l) => l.action === 'ACCOUNT_SUSPENDED') &&
+        logs.some((l) => l.action === 'ACCOUNT_DEACTIVATED'),
+      'Immutable staff audit log records request approval, cross-portal block, suspension, and deactivation'
     );
   }
 

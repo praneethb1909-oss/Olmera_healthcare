@@ -244,13 +244,37 @@ export function resetRateLimit(key: string): void {
 }
 
 /**
+ * True only when running on the local Vite dev server.
+ *
+ * Used to decide whether the bypassable client-side rate limiter may substitute
+ * for the authoritative server-side check when the `/api` functions are not
+ * reachable (e.g. `vite dev` without a serverless runtime).  Production builds
+ * and `vite preview` always fail closed.
+ */
+function isLocalDevelopmentEnvironment(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location?.hostname || '';
+  const isLocalHost = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  if (!isLocalHost) return false;
+  try {
+    return Boolean(import.meta.env?.DEV);
+  } catch {
+    // Non-Vite runtime (no import.meta.env) — never treat as local dev.
+    return false;
+  }
+}
+
+/**
  * Authoritative server-side authentication rate limiting supplement.
  * Calls `/api/auth/rate-limit` for login, OTP verification, and password reset.
  *
- * Security: returns `allowed: false` on fetch failure so that an attacker who
- * blocks API requests cannot bypass the server-side rate limit.  The only
- * exception is a non-browser (SSR/test) environment where `window` is absent,
- * because the check is irrelevant there.
+ * Security: fails closed. Any 404/5xx response, and any network error, results in
+ * `allowed: false` so that an attacker cannot bypass the server-side limit by
+ * blocking or breaking the endpoint. The only exceptions are:
+ *   - a non-browser (SSR/test) environment where `window` is absent, and
+ *   - the local Vite dev server (`localhost` + `import.meta.env.DEV`), where the
+ *     `/api` functions are frequently unmounted and the client-side limiter is
+ *     sufficient.
  */
 export async function enforceServerAuthRateLimit(
   action: 'login' | 'otp' | 'password_reset',
@@ -278,14 +302,35 @@ export async function enforceServerAuthRateLimit(
         error: data?.error || 'Too many authentication attempts. Please wait before retrying.',
       };
     }
+    if (res.status === 403) {
+      const data = await res.json().catch(() => null);
+      return {
+        allowed: false,
+        error: data?.error || 'Security verification failed. Please reload and try again.',
+      };
+    }
     if (!res.ok) {
-      // Server returned a non-429 error (503, 403, etc.) — deny to be safe.
-      return { allowed: false, error: 'Authentication service temporarily unavailable.' };
+      // Endpoint not mounted (404) or server unavailable (5xx).
+      if (isLocalDevelopmentEnvironment()) {
+        // Local dev only: /api is commonly not running; rely on the client-side limiter.
+        return { allowed: true };
+      }
+      return {
+        allowed: false,
+        error: 'Unable to verify authentication rate limit. Please try again shortly.',
+      };
     }
     return { allowed: true };
   } catch {
-    // Network error or fetch blocked — deny rather than allow bypass.
-    return { allowed: false, error: 'Could not reach authentication service. Please check your connection.' };
+    // Network error / `/api` unreachable.
+    if (isLocalDevelopmentEnvironment()) {
+      // Local dev only: rely on the client-side limiter.
+      return { allowed: true };
+    }
+    return {
+      allowed: false,
+      error: 'Unable to verify authentication rate limit. Please check your connection and try again.',
+    };
   }
 }
 

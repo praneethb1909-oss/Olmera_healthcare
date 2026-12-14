@@ -23,6 +23,7 @@ import { followUpService } from '../clinical/followUpService';
 import { fhirService } from '../clinical/fhirService';
 import { partnerService } from '../clinical/partnerService';
 import { doctorManagementService } from '../clinical/doctorManagementService';
+import { masterAdminService } from '../admin/masterAdminService';
 import {
   authorizeDoctorPatientAccess,
   buildStructuredPatientUserMessage,
@@ -559,9 +560,28 @@ async function runTestSuite() {
     });
     assert(unauthorizedCreate.success === false, 'RBAC blocked Junior Doctor from creating Junior Doctor accounts');
 
-    // Individual Login test
+    // Individual Login test: must be BLOCKED before Master Admin approval
+    const loginBlocked = doctorManagementService.authenticateDoctorLogin('kavya.menon@olmera.health', 'kavya2026');
+    assert(loginBlocked.success === false, 'Newly registered Junior Doctor is blocked from login before Master Admin approval');
+
+    // Submit to Master Admin queue and approve
+    const reqRes = await masterAdminService.submitDoctorRegistrationRequest({
+      fullName: 'Dr. Kavya Menon',
+      email: 'kavya.menon@olmera.health',
+      qualification: 'MBBS, MD Resident',
+      specialization: 'Cardiology',
+      experienceYears: 2,
+      hierarchyRole: 'junior_resident',
+    });
+    assert(reqRes.success && !!reqRes.record, 'Junior Doctor registration request queued for Master Admin');
+    const approveRes = await masterAdminService.approveDoctor(
+      { staffId: 'OLM-MASTER-01', email: 'praneethburada@gmail.com', fullName: 'Praneeth Burada', role: 'super_admin' },
+      reqRes.record!.id
+    );
+    assert(approveRes.success === true && approveRes.record?.status === 'active', 'Master Admin approved Junior Doctor');
+
     const loginOk = doctorManagementService.authenticateDoctorLogin('kavya.menon@olmera.health', 'kavya2026');
-    assert(loginOk.success === true, 'Junior Doctor authenticated with individual login');
+    assert(loginOk.success === true, 'Junior Doctor authenticated with individual login after Master Admin approval');
 
     // Submission & Mandatory Approval Gate
     const subRes = doctorManagementService.submitClinicalRecommendation(juniorDoc, {

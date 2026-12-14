@@ -177,7 +177,7 @@ export function SettingsPage() {
       
       <div className="relative z-10">
         <h1 className="text-3xl font-black text-slate-900 dark:text-white tracking-tight mb-2">
-          System <span className="text-blue-600">Configurations</span>
+          System <span className="text-[var(--color-primary)]">Configurations</span>
         </h1>
         <p className="text-slate-500 dark:text-slate-400 font-medium">Manage your personal profile, notification preferences, and security protocols.</p>
       </div>
@@ -195,8 +195,8 @@ export function SettingsPage() {
               onClick={() => setActiveTab(tab.id as any)}
               className={`w-full flex items-center gap-3 px-6 py-4 rounded-2xl font-black uppercase tracking-widest text-[10px] transition-all ${
                 activeTab === tab.id 
-                ? 'bg-blue-600 text-white shadow-lg shadow-blue-200 dark:shadow-none translate-x-2' 
-                : 'bg-white dark:bg-slate-800 text-slate-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20'
+                ? 'bg-[var(--color-primary)] text-white shadow-lg translate-x-2' 
+                : 'bg-[var(--color-surface)] text-[var(--color-muted)] hover:text-[var(--color-primary)] hover:bg-[var(--color-surface-subtle)]'
               }`}
             >
               <tab.icon size={18} />
@@ -208,19 +208,19 @@ export function SettingsPage() {
         {/* Main Content Area */}
         <div className="flex-1">
           {activeTab === 'profile' && (
-            <div className="card p-8 bg-white/90 backdrop-blur-md">
+            <div className="card p-8">
               <div className="flex flex-col sm:flex-row items-center gap-8 mb-10 pb-10 border-b border-slate-100 dark:border-slate-800">
                 <div className="relative group">
                   <div className="w-32 h-32 bg-slate-100 dark:bg-slate-800 rounded-[2.5rem] flex items-center justify-center text-slate-300 overflow-hidden border-4 border-white dark:border-slate-900 shadow-xl">
                     <User size={64} />
                   </div>
-                  <button className="absolute -bottom-2 -right-2 p-3 bg-blue-600 text-white rounded-2xl shadow-lg hover:scale-110 transition-transform">
+                  <button className="absolute -bottom-2 -right-2 p-3 bg-[var(--color-primary)] text-white rounded-2xl shadow-lg hover:scale-110 transition-transform">
                     <Camera size={18} />
                   </button>
                 </div>
                 <div className="text-center sm:text-left">
                   <h3 className="text-2xl font-black text-slate-900 dark:text-white tracking-tight">{profile.name || 'Olmera Member'}</h3>
-                  <p className="text-sm font-bold text-blue-600 uppercase tracking-widest mt-1">{role} Access Level</p>
+                  <p className="text-sm font-bold text-[var(--color-primary)] uppercase tracking-widest mt-1">{role} Access Level</p>
                   <p className="text-xs font-medium text-slate-400 mt-2 flex items-center justify-center sm:justify-start gap-2">
                     <Globe size={14} /> Regional Node: South India
                   </p>
@@ -306,7 +306,7 @@ export function SettingsPage() {
                   <button 
                     type="submit"
                     disabled={saving}
-                    className="btn-primary px-10 py-4 rounded-2xl font-black uppercase tracking-widest text-xs shadow-xl shadow-blue-100 dark:shadow-none flex items-center gap-3 active:scale-95 transition-all disabled:opacity-50"
+                    className="btn-primary px-10 py-4 rounded-2xl font-black uppercase tracking-widest text-xs shadow-xl flex items-center gap-3 active:scale-95 transition-all disabled:opacity-50"
                   >
                     {saving ? (
                       <MedicareWaveLoader variant="button" text="Synchronizing..." />
@@ -323,7 +323,7 @@ export function SettingsPage() {
           )}
 
           {activeTab === 'notifications' && (
-            <div className="card p-8 bg-white/90 backdrop-blur-md">
+            <div className="card p-8">
               <div className="mb-8">
                 <h3 className="text-xl font-black text-slate-900 dark:text-white tracking-tight">Alert Protocols</h3>
                 <p className="text-sm text-slate-500 font-medium mt-1">Configure how the system communicates critical clinical updates.</p>
@@ -336,9 +336,9 @@ export function SettingsPage() {
                   { id: 'sms_alerts', label: 'Emergency SMS Alerts', desc: 'Direct mobile messaging for high-priority events.', icon: Phone },
                   { id: 'critical_alerts', label: 'System Health & Security', desc: 'Mandatory alerts for vault and account integrity.', icon: Shield }
                 ].map((item) => (
-                  <div key={item.id} className="flex items-center justify-between p-6 bg-slate-50 dark:bg-slate-800/50 rounded-3xl border border-slate-100 dark:border-slate-800 hover:border-blue-100 transition-all group">
+                  <div key={item.id} className="flex items-center justify-between p-6 bg-slate-50 dark:bg-slate-800/50 rounded-3xl border border-slate-100 dark:border-slate-800 hover:border-[var(--color-primary)] transition-all group">
                     <div className="flex items-start gap-4">
-                      <div className="p-3 bg-white dark:bg-slate-800 rounded-2xl text-slate-400 group-hover:text-blue-600 transition-colors shadow-sm">
+                      <div className="p-3 bg-[var(--color-surface)] rounded-2xl text-[var(--color-muted)] group-hover:text-[var(--color-primary)] transition-colors shadow-sm">
                         <item.icon size={20} />
                       </div>
                       <div>
@@ -349,7 +349,7 @@ export function SettingsPage() {
                     <button 
                       onClick={() => handleUpdateNotifications(item.id, !notifications[item.id as keyof typeof notifications])}
                       className={`relative inline-flex h-7 w-12 items-center rounded-full transition-all focus:outline-none ${
-                        notifications[item.id as keyof typeof notifications] ? 'bg-blue-600' : 'bg-slate-300'
+                        notifications[item.id as keyof typeof notifications] ? 'bg-[var(--color-primary)]' : 'bg-slate-300'
                       }`}
                     >
                       <span className={`inline-block h-5 w-5 transform rounded-full bg-white transition-all shadow-md ${
@@ -363,7 +363,7 @@ export function SettingsPage() {
           )}
 
           {activeTab === 'security' && (
-            <div className="card p-8 bg-white/90 backdrop-blur-md">
+            <div className="card p-8">
               <div className="mb-8">
                 <h3 className="text-xl font-black text-slate-900 dark:text-white tracking-tight">Vault Security</h3>
                 <p className="text-sm text-slate-500 font-medium mt-1">Update authentication credentials and manage session integrity.</p>
@@ -372,7 +372,7 @@ export function SettingsPage() {
               <div className="space-y-6">
                 <div className="p-6 bg-slate-50 dark:bg-slate-800/50 rounded-3xl border border-slate-100 dark:border-slate-800">
                   <div className="flex items-center gap-4 mb-6">
-                    <div className="p-3 bg-blue-50 text-blue-600 rounded-2xl">
+                    <div className="p-3 bg-[var(--color-surface-subtle)] text-[var(--color-primary)] rounded-2xl">
                       <Lock size={20} />
                     </div>
                     <div>
@@ -389,7 +389,7 @@ export function SettingsPage() {
                       <Lock className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-300" size={18} />
                       <input type="password" placeholder="New Master Key" className="input-field pl-12 py-4 text-sm" />
                     </div>
-                    <button className="btn-primary w-full py-4 rounded-2xl font-black uppercase tracking-widest text-[10px] shadow-lg shadow-blue-100 dark:shadow-none">
+                    <button className="btn-primary w-full py-4 rounded-2xl font-black uppercase tracking-widest text-[10px] shadow-lg">
                       Rotate Access Credentials
                     </button>
                   </div>

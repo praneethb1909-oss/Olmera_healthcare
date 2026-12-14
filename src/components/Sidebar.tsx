@@ -3,7 +3,7 @@ import {
   LayoutDashboard, Calendar, Users, Building2, Settings, ChevronLeft, ChevronRight,
   LogOut, Bed, TestTube2, Pill, Receipt, Package, BarChart3, UserCog, FileText,
   ClipboardList, Bell, CircleUser as UserCircle, Search, MessageSquare, Info, Layers,
-  Sun, Moon, UserCheck, Cpu, Compass
+  Sun, Moon, UserCheck, Cpu, Compass, Bot
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { OlmeraWordmark } from './brand/OlmeraWordmark';
@@ -20,7 +20,7 @@ interface SidebarProps {
   setIsOpen: (isOpen: boolean) => void;
   currentView: string;
   setView: (view: any) => void;
-  role: 'admin' | 'doctor' | 'patient';
+  role: 'admin' | 'doctor' | 'patient' | 'lab_technician' | 'pharmacist';
 }
 
 export function Sidebar({ isOpen, setIsOpen, currentView, setView, role }: SidebarProps) {
@@ -71,6 +71,8 @@ export function Sidebar({ isOpen, setIsOpen, currentView, setView, role }: Sideb
       { id: 'doctor-medical-reports', label: 'Diagnostics', icon: FileText },
       { id: 'doctor-prescriptions', label: 'Prescriptions', icon: Pill },
       { id: 'doctor-notes', label: 'Clinical Notes', icon: ClipboardList },
+      { id: 'doctor-community', label: 'Doctor Community', icon: Users },
+      { id: 'doctor-ai-assistant', label: 'AI Doctor Assistant', icon: Bot },
       { id: 'doctor-notifications', label: 'Notifications', icon: Bell },
       { id: 'doctor-profile', label: 'Profile', icon: UserCircle },
       { id: 'about-us', label: 'About Olmera', icon: Info },
@@ -89,6 +91,23 @@ export function Sidebar({ isOpen, setIsOpen, currentView, setView, role }: Sideb
       { id: 'patient-find-hospital', label: 'Network Clinics', icon: Building2 },
       { id: 'patient-support', label: 'Care Concierge', icon: MessageSquare },
       { id: 'patient-profile', label: 'My Profile', icon: UserCircle },
+      { id: 'about-us', label: 'About Olmera', icon: Info },
+      { id: 'services-contact', label: 'Services & Contact', icon: Layers },
+      { id: 'settings', label: 'Settings', icon: Settings },
+    ],
+    lab_technician: [
+      { id: 'lab-portal', label: 'Lab Requisitions', icon: TestTube2 },
+      { id: 'lab-reports', label: 'Published Reports', icon: FileText },
+      { id: 'lab-notifications', label: 'Notifications', icon: Bell },
+      { id: 'lab-profile', label: 'Profile', icon: UserCircle },
+      { id: 'about-us', label: 'About Olmera', icon: Info },
+      { id: 'services-contact', label: 'Services & Contact', icon: Layers },
+      { id: 'settings', label: 'Settings', icon: Settings },
+    ],
+    pharmacist: [
+      { id: 'pharmacy-portal', label: 'Pharmacy Orders', icon: Pill },
+      { id: 'pharmacy-notifications', label: 'Notifications', icon: Bell },
+      { id: 'pharmacy-profile', label: 'Profile', icon: UserCircle },
       { id: 'about-us', label: 'About Olmera', icon: Info },
       { id: 'services-contact', label: 'Services & Contact', icon: Layers },
       { id: 'settings', label: 'Settings', icon: Settings },

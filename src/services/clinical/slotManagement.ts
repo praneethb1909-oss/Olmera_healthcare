@@ -140,17 +140,76 @@ export function getDoctorLocationsForType(
   return Array.from(unique);
 }
 
+export function formatLocalDateISO(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function isSlotInPast(
+  selectedDate: string,
+  timeHHMM: string,
+  now: Date = new Date(),
+  leadTimeMinutes = 0
+): boolean {
+  const cleanDate = String(selectedDate || '').trim();
+  if (!cleanDate) return true;
+  const todayISO = formatLocalDateISO(now);
+  if (cleanDate < todayISO) return true;
+  if (cleanDate > todayISO) return false;
+  const slotMin = parseTimeToMinutes(timeHHMM);
+  if (Number.isNaN(slotMin)) return true;
+  const minAllowed = now.getHours() * 60 + now.getMinutes() + Math.max(0, leadTimeMinutes);
+  return slotMin < minAllowed;
+}
+
 export function generateBookableSlotsForDate(params: {
   doctor: DoctorScheduleConfig;
   appointmentType: ConsultationSlotType;
   dayName?: string;
+  selectedDate?: string;
+  now?: Date;
+  leadTimeMinutes?: number;
   selectedLocation?: string;
   bookedAppointments?: BookedAppointmentSlot[];
 }): BookableSlot[] {
-  const { doctor, appointmentType, dayName, selectedLocation, bookedAppointments = [] } = params;
+  const {
+    doctor,
+    appointmentType,
+    dayName,
+    selectedDate,
+    now = new Date(),
+    leadTimeMinutes = 60,
+    selectedLocation,
+    bookedAppointments = [],
+  } = params;
+
+  if (
+    dayName &&
+    Array.isArray(doctor.available_days) &&
+    doctor.available_days.length > 0 &&
+    !doctor.available_days.some(d => String(d).toLowerCase() === dayName.toLowerCase())
+  ) {
+    return [];
+  }
+
+  let minStartMinutesForDate = -1;
+  if (selectedDate) {
+    const todayISO = formatLocalDateISO(now);
+    if (selectedDate < todayISO) {
+      return [];
+    }
+    if (selectedDate === todayISO) {
+      minStartMinutesForDate = now.getHours() * 60 + now.getMinutes() + Math.max(0, leadTimeMinutes);
+    }
+  }
 
   const activeBookings = bookedAppointments
-    .filter(b => String(b.status || '').toLowerCase() !== 'cancelled')
+    .filter(b => {
+      const st = String(b.status || '').toLowerCase();
+      return st !== 'cancelled' && st !== 'rejected';
+    })
     .map(b => {
       const start = parseTimeToMinutes(b.appointment_time);
       const dur = Number(b.duration_minutes || doctor.slot_duration_minutes || 20);
@@ -206,6 +265,7 @@ export function generateBookableSlotsForDate(params: {
     if (Number.isNaN(startMin) || Number.isNaN(endMin) || startMin >= endMin) continue;
 
     for (let cursor = startMin; cursor + dur <= endMin; cursor += dur) {
+      if (minStartMinutesForDate >= 0 && cursor < minStartMinutesForDate) continue;
       if (seenStartTimes.has(cursor)) continue;
       const slotEnd = cursor + dur;
 

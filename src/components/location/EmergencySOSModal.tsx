@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { 
   X, AlertTriangle, Navigation, Phone, ShieldCheck, MapPin, 
-  Clock, Share2, Compass, CheckCircle2, History, Trash2, HeartPulse, Bed
+  Clock, Share2, Compass, CheckCircle2, History, Trash2, Activity, Bed
 } from 'lucide-react';
 import { locationService } from '../../services/location/locationService';
 import { emergencyLocationService } from '../../services/location/emergencyLocationService';
@@ -107,13 +107,13 @@ export function EmergencySOSModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto animate-fadeIn font-ui">
-      <div className="card w-full max-w-2xl bg-white dark:bg-[#0A2220] border-rose-200 dark:border-rose-900/60 shadow-2xl rounded-2xl overflow-hidden my-6">
+      <div className="card w-full max-w-2xl border-rose-200 dark:border-rose-900/60 shadow-2xl rounded-2xl overflow-hidden my-6">
         
         {/* Top Emergency Red Header */}
         <div className="bg-rose-600 text-white p-4 sm:p-5 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <div className="p-2.5 rounded-xl bg-white/20">
-              <HeartPulse size={24} className="animate-pulse" />
+              <Activity size={24} className="animate-pulse" />
             </div>
             <div>
               <div className="flex items-center gap-2">

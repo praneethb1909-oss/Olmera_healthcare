@@ -24,8 +24,22 @@ export interface FamilyMember {
   knownAllergies: string[];
   allergies?: string[];
   chronicConditions: string[];
+  email?: string;
   emergencyContactPhone?: string;
+  invitedAccountStatus?: 'not_invited' | 'invited' | 'registered';
   created_at: string;
+}
+
+export interface FamilyAccountInvitation {
+  token: string;
+  primaryPatientId: string;
+  familyMemberId: string;
+  fullName: string;
+  email: string;
+  relationship: string;
+  expiresAt: string;
+  used: boolean;
+  createdAt: string;
 }
 
 /** Raised when a family member record would duplicate an existing identity. */
@@ -44,6 +58,7 @@ export class DuplicateFamilyMemberError extends Error {
 }
 
 const STORAGE_KEY = 'olmera_family_members';
+const INVITES_STORAGE_KEY = 'olmera_family_invites_v1';
 const FIRESTORE_SUBCOLLECTION = 'family_members';
 
 /** Normalised identity used for duplicate detection (case/space-insensitive). */
@@ -242,10 +257,20 @@ export class FamilyService {
     const fullName = String(finalParams.fullName || 'Family Member').trim();
     const relationship = finalParams.relationship || 'Other';
 
-    // Pre-creation duplicate check.
+    // Pre-creation duplicate check (name+relationship or registered email).
     const clash = this.findDuplicate(primaryPatientId, fullName, relationship);
     if (clash) {
       throw new DuplicateFamilyMemberError(fullName, relationship, clash.id);
+    }
+    const cleanEmail = finalParams.email ? String(finalParams.email).trim().toLowerCase() : '';
+    if (cleanEmail) {
+      const membersList = this.getStore();
+      const emailClash = membersList.find(
+        m => m.primaryPatientId === primaryPatientId && (m.email || '').trim().toLowerCase() === cleanEmail
+      );
+      if (emailClash) {
+        throw new DuplicateFamilyMemberError(fullName, `${relationship} (${cleanEmail})`, emailClash.id);
+      }
     }
 
     const allergies = finalParams.allergies || finalParams.knownAllergies || [];
@@ -279,6 +304,9 @@ export class FamilyService {
     }
     if (finalParams.emergencyContactPhone !== undefined && finalParams.emergencyContactPhone !== '') {
       newMember.emergencyContactPhone = finalParams.emergencyContactPhone;
+    }
+    if (cleanEmail) {
+      newMember.email = cleanEmail;
     }
 
     members.push(newMember);
@@ -329,6 +357,109 @@ export class FamilyService {
 
     this.saveStore(filtered);
     return true;
+  }
+
+  private getInvites(): FamilyAccountInvitation[] {
+    try {
+      const raw = localStorage.getItem(INVITES_STORAGE_KEY);
+      if (raw) return JSON.parse(raw);
+    } catch {
+      // ignore
+    }
+    return [];
+  }
+
+  private saveInvites(invites: FamilyAccountInvitation[]): void {
+    try {
+      localStorage.setItem(INVITES_STORAGE_KEY, JSON.stringify(invites));
+    } catch {
+      // ignore
+    }
+  }
+
+  createAccountInvitation(primaryPatientId: string, familyMemberId: string, emailOverride?: string): {
+    success: boolean;
+    invitation?: FamilyAccountInvitation;
+    registrationUrl?: string;
+    error?: string;
+  } {
+    const members = this.getStore();
+    const idx = members.findIndex(m => m.id === familyMemberId && m.primaryPatientId === primaryPatientId);
+    if (idx === -1) return { success: false, error: 'Family member profile not found.' };
+
+    const member = members[idx];
+    const targetEmail = (emailOverride || member.email || '').trim().toLowerCase();
+    if (!targetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
+      return { success: false, error: 'A valid email address is required to send an account invitation.' };
+    }
+
+    const tokenBytes = new Uint8Array(16);
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+      crypto.getRandomValues(tokenBytes);
+    } else {
+      for (let i = 0; i < tokenBytes.length; i++) tokenBytes[i] = Math.floor(Math.random() * 256);
+    }
+    const token = Array.from(tokenBytes, b => b.toString(16).padStart(2, '0')).join('');
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 48 * 3600 * 1000).toISOString();
+
+    const invitation: FamilyAccountInvitation = {
+      token,
+      primaryPatientId,
+      familyMemberId: member.id,
+      fullName: member.fullName,
+      email: targetEmail,
+      relationship: member.relationship,
+      expiresAt,
+      used: false,
+      createdAt: now.toISOString(),
+    };
+
+    const invites = this.getInvites().filter(i => i.familyMemberId !== member.id || i.used);
+    invites.unshift(invitation);
+    this.saveInvites(invites);
+
+    members[idx] = { ...member, email: targetEmail, invitedAccountStatus: 'invited' };
+    this.saveStore(members);
+
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://olmerahealthcare.com';
+    return {
+      success: true,
+      invitation,
+      registrationUrl: `${origin}/auth?invite=${token}`,
+    };
+  }
+
+  validateInvitationToken(token: string): { valid: boolean; invitation?: FamilyAccountInvitation; error?: string } {
+    const clean = (token || '').trim();
+    if (!clean) return { valid: false, error: 'Invitation token is missing.' };
+    const inv = this.getInvites().find(i => i.token === clean);
+    if (!inv) return { valid: false, error: 'Invalid account invitation link.' };
+    if (inv.used) return { valid: false, error: 'This single-use invitation link has already been used.' };
+    if (new Date(inv.expiresAt).getTime() <= Date.now()) {
+      return { valid: false, error: 'This invitation link has expired.' };
+    }
+    return { valid: true, invitation: inv };
+  }
+
+  consumeInvitationToken(token: string): { valid: boolean; invitation?: FamilyAccountInvitation; error?: string } {
+    const check = this.validateInvitationToken(token);
+    if (!check.valid || !check.invitation) return check;
+
+    const invites = this.getInvites();
+    const idx = invites.findIndex(i => i.token === token);
+    if (idx !== -1) {
+      invites[idx] = { ...invites[idx], used: true };
+      this.saveInvites(invites);
+    }
+
+    const members = this.getStore();
+    const mIdx = members.findIndex(m => m.id === check.invitation!.familyMemberId);
+    if (mIdx !== -1) {
+      members[mIdx] = { ...members[mIdx], invitedAccountStatus: 'registered' };
+      this.saveStore(members);
+    }
+    return { valid: true, invitation: check.invitation };
   }
 }
 

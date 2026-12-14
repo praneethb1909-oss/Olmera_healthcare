@@ -44,7 +44,7 @@ export function MedicareWaveLoader({
         xmlns="http://www.w3.org/2000/svg"
       >
         <defs>
-          <linearGradient id="medicare-wave-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+          <linearGradient id="olmera-wave-grad" x1="0%" y1="0%" x2="100%" y2="0%">
             <stop offset="0%" stopColor="var(--color-primary)" stopOpacity="0.3" />
             <stop offset="45%" stopColor="var(--color-primary)" stopOpacity="0.8" />
             <stop offset="55%" stopColor="var(--color-accent)" stopOpacity="1" />
@@ -72,7 +72,7 @@ export function MedicareWaveLoader({
         {/* Animated dynamic pulse line tracing the heartbeat */}
         <path
           d={ecgPath}
-          stroke="url(#medicare-wave-grad)"
+          stroke="url(#olmera-wave-grad)"
           strokeWidth={dimensions.strokeWidth}
           strokeLinecap="round"
           strokeLinejoin="round"

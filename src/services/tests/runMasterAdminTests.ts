@@ -22,6 +22,11 @@ if (typeof globalThis.localStorage === 'undefined') {
 import { hospitalIdp } from '../auth/hospitalIdp';
 import { issueLoginOtp, verifyLoginOtp, clearOtpChallenge, OTP_VALIDITY_SECONDS } from '../auth/otpService';
 import { masterAdminService, MasterAdminActor } from '../admin/masterAdminService';
+import { pharmacyOrderService } from '../clinical/pharmacyOrderService';
+import { generateBookableSlotsForDate } from '../clinical/slotManagement';
+import { emergencyAppointmentService } from '../clinical/emergencyAppointmentService';
+import { familyService } from '../clinical/familyService';
+import { recordSharingService } from '../clinical/recordSharingService';
 import { auditLogger } from '../auth/auditLogger';
 
 let passed = 0;
@@ -183,7 +188,52 @@ async function runMasterAdminSuite() {
   assert(updatedDoctor.success === true && updatedDoctor.record?.experienceYears === 10, 'Doctor updated successfully');
 
   const deletedDoctor = await masterAdminService.deleteDoctor(masterActor, addedDoctor.record!.id);
-  assert(deletedDoctor.success === true && !masterAdminService.getDoctors().some(d => d.id === addedDoctor.record!.id), 'Doctor deleted successfully');
+  assert(deletedDoctor.success === true && !masterAdminService.getDoctors().some(d => d.id === addedDoctor.record!.id), 'Doctor soft-deleted from active directory');
+  assert(masterAdminService.getArchivedDoctors().some(d => d.id === addedDoctor.record!.id), 'Soft-deleted doctor preserved in archive');
+  const archivedApiBlock = masterAdminService.assertDoctorPortalApiAccess('meera.k@olmera.health');
+  assert(archivedApiBlock.statusCode === 403, 'Archived doctor blocked from Doctor Portal API (403)');
+
+  // Doctor Registration & Approval Gate
+  const pendingReq = await masterAdminService.submitDoctorRegistrationRequest({
+    fullName: 'Dr. Arvind Kumar',
+    email: 'arvind.jr@olmera.health',
+    department: 'Internal Medicine',
+    specialization: 'Internal Medicine',
+    qualification: 'MBBS, MD Resident',
+    hierarchyRole: 'junior_resident',
+    licenseNumber: 'NMC-2026-8841',
+  });
+  assert(pendingReq.success && pendingReq.record?.status === 'pending_approval', 'New junior doctor registration enters pending_approval state');
+  const blockedBeforeApproval = masterAdminService.checkDoctorLoginAccess('arvind.jr@olmera.health');
+  assert(blockedBeforeApproval.allowed === false, 'Unapproved junior doctor blocked from Doctor Portal login');
+  assert(masterAdminService.assertDoctorPortalApiAccess('arvind.jr@olmera.health').statusCode === 403, 'Unapproved doctor blocked from Doctor Portal API endpoints');
+
+  // Role-based permission levels: hospital_director cannot approve or delete
+  const directorActor: MasterAdminActor = {
+    staffId: 'OAMI-DIR-01',
+    email: 'director.institute@olmera.health',
+    fullName: 'Dr. Sandhya Varma',
+    role: 'hospital_director',
+  };
+  const directorApproveBlocked = await masterAdminService.approveDoctor(directorActor, pendingReq.record!.id);
+  assert(directorApproveBlocked.success === false, 'RBAC blocked hospital_director from approving registration requests (super_admin only)');
+
+  const approvedRes = await masterAdminService.approveDoctor(masterActor, pendingReq.record!.id);
+  assert(approvedRes.success && approvedRes.record?.status === 'active', 'Master Admin approved junior doctor registration');
+  assert((approvedRes.record?.statusHistory?.length || 0) >= 2, 'Immutable status history recorded approval transition');
+  assert(masterAdminService.getDoctorNotifications().some(n => n.toEmail === 'arvind.jr@olmera.health' && n.subject.includes('Approved')), 'Automated approval notification email dispatched');
+  const allowedAfterApproval = masterAdminService.checkDoctorLoginAccess('arvind.jr@olmera.health');
+  assert(allowedAfterApproval.allowed === true && masterAdminService.assertDoctorPortalApiAccess('arvind.jr@olmera.health').statusCode === 200, 'Approved junior doctor permitted to access Doctor Portal and APIs');
+
+  const rejectedRes = await masterAdminService.rejectDoctor(masterActor, pendingReq.record!.id, 'Incomplete license verification');
+  assert(rejectedRes.success && rejectedRes.record?.status === 'rejected', 'Master Admin rejected doctor registration with review notes');
+  const blockedAfterRejection = masterAdminService.checkDoctorLoginAccess('arvind.jr@olmera.health');
+  assert(blockedAfterRejection.allowed === false, 'Rejected doctor permanently blocked from Doctor Portal login');
+
+  // Manual reactivation after rejection
+  const reactivatedRes = await masterAdminService.approveDoctor(masterActor, pendingReq.record!.id, 'License verified manually');
+  assert(reactivatedRes.success && masterAdminService.checkDoctorLoginAccess('arvind.jr@olmera.health').allowed === true, 'Manually reactivated doctor regains Doctor Portal access');
+  await masterAdminService.deleteDoctor(masterActor, pendingReq.record!.id);
 
   // 6. Hospitals CRUD & Audit Log
   console.log('\n\x1b[36m[6/6] Testing Hospitals Full CRUD & Audit Logging...\x1b[0m');
@@ -349,6 +399,484 @@ async function runMasterAdminSuite() {
     clearOtpChallenge(adminEmail);
     clearOtpChallenge('patient@olmera.health');
   }
+
+  // 9. Master Portal Single-Source-of-Truth Sync, Dynamic Speciality Counts & Pharma Integration
+  console.log('\n\x1b[36m[9/9] Testing Master Portal Real-Time Sync, Dynamic Speciality Counts & Pharma Integration...\x1b[0m');
+  let syncNotifications = 0;
+  const unsubscribe = masterAdminService.subscribe(() => {
+    syncNotifications += 1;
+  });
+
+  const uniqueSpec = `Endocrinology-${Date.now().toString(36)}`;
+  const beforeCounts = masterAdminService.getSpecialityCounts();
+  assert(
+    !beforeCounts.some(s => s.name === uniqueSpec),
+    'Speciality with 0 active doctors is hidden from getSpecialityCounts()'
+  );
+
+  const syncedDoc = await masterAdminService.addDoctor(masterActor, {
+    fullName: 'Dr. Meera Krishnan',
+    email: `meera.${Date.now().toString(36)}@olmera.health`,
+    phone: '+91 98480 55110',
+    department: uniqueSpec,
+    specialization: uniqueSpec,
+    qualification: 'MBBS, MD, DM (Endocrinology)',
+    experienceYears: 9,
+    hospitalName: 'Olmera Center for Health',
+    hierarchyRole: 'senior_consultant',
+    status: 'active',
+  });
+  assert(syncedDoc.success === true && Boolean(syncedDoc.record?.id), 'Added active doctor for dynamic speciality test');
+  assert(syncNotifications > 0, 'Master Portal subscriber notified immediately on doctor creation');
+
+  const afterAddCounts = masterAdminService.getSpecialityCounts();
+  const addedSpecEntry = afterAddCounts.find(s => s.name === uniqueSpec);
+  assert(
+    addedSpecEntry !== undefined &&
+      addedSpecEntry.count === 1 &&
+      addedSpecEntry.label === `${uniqueSpec} – 1`,
+    'Speciality count incremented to 1 and formatted as "[Speciality Name] – [Count]"'
+  );
+
+  assert(
+    pharmacyOrderService.getPrescribingDoctors().some(d => d.id === syncedDoc.record!.id),
+    'Pharma module immediately reflects newly added Master Portal doctor'
+  );
+  assert(
+    pharmacyOrderService.getNetworkPharmacies().length ===
+      masterAdminService.getHospitals().filter(h => h.status === 'operational').length,
+    'Pharma network pharmacies match operational Master Portal hospitals 1:1'
+  );
+
+  const deletedSyncedDoc = await masterAdminService.deleteDoctor(masterActor, syncedDoc.record!.id);
+  assert(deletedSyncedDoc.success === true, 'Soft-deleted test doctor from Master Portal');
+
+  const afterDeleteCounts = masterAdminService.getSpecialityCounts();
+  assert(
+    !afterDeleteCounts.some(s => s.name === uniqueSpec),
+    'Speciality automatically hidden again when active doctor count drops to 0'
+  );
+  assert(
+    !pharmacyOrderService.getPrescribingDoctors().some(d => d.id === syncedDoc.record!.id),
+    'Pharma module immediately removes deleted Master Portal doctor'
+  );
+  unsubscribe();
+
+  // 10. Custom "Other" Hospital Registration, Approval & Case-Insensitive Duplicate Validation
+  console.log('\n\x1b[36m[10/10] Testing Custom "Other" Hospital Request, Admin Approval & Duplicate Rejection...\x1b[0m');
+  const customHospName = `Sunrise Regional Medical Center ${Date.now().toString(36)}`;
+
+  const dupSubmit = await masterAdminService.submitDoctorRegistrationRequest({
+    fullName: 'Dr. Dup Hospital',
+    email: `dup.hosp.${Date.now().toString(36)}@olmera.health`,
+    specialization: 'Cardiology',
+    isCustomHospital: true,
+    customHospitalName: 'olmera center for health',
+    hierarchyRole: 'junior_resident',
+  });
+  assert(
+    dupSubmit.success === false && Boolean(dupSubmit.error?.toLowerCase().includes('already exists')),
+    'Case-insensitive duplicate hospital name rejected during doctor registration'
+  );
+
+  const emptyCustomSubmit = await masterAdminService.submitDoctorRegistrationRequest({
+    fullName: 'Dr. Empty Hospital',
+    email: `empty.hosp.${Date.now().toString(36)}@olmera.health`,
+    specialization: 'Cardiology',
+    isCustomHospital: true,
+    customHospitalName: '  ',
+    hierarchyRole: 'junior_resident',
+  });
+  assert(
+    emptyCustomSubmit.success === false,
+    'Empty custom hospital name rejected by form/service validation'
+  );
+
+  const customDocReq = await masterAdminService.submitDoctorRegistrationRequest({
+    fullName: 'Dr. Kavya Menon',
+    email: `kavya.menon.${Date.now().toString(36)}@olmera.health`,
+    specialization: 'Neurology',
+    isCustomHospital: true,
+    customHospitalName: customHospName,
+    hospitalName: customHospName,
+    hierarchyRole: 'senior_consultant',
+  });
+  assert(
+    customDocReq.success === true &&
+      customDocReq.record?.status === 'pending_approval' &&
+      customDocReq.record?.isCustomHospital === true &&
+      customDocReq.record?.customHospitalName === customHospName,
+    'Doctor registration with custom "Other" hospital routed to pending admin approval queue'
+  );
+  assert(
+    !masterAdminService.getHospitals().some(h => h.name.toLowerCase() === customHospName.toLowerCase()),
+    'Custom hospital is NOT in official hospital list prior to admin approval'
+  );
+
+  const customApproveRes = await masterAdminService.approveDoctor(masterActor, customDocReq.record!.id);
+  assert(
+    customApproveRes.success === true &&
+      customApproveRes.hospitalAdded === true &&
+      customApproveRes.hospitalRecord?.name === customHospName,
+    'Admin approval of doctor adds custom hospital to official hospital list'
+  );
+  assert(
+    masterAdminService.getHospitals().filter(h => h.name.toLowerCase() === customHospName.toLowerCase()).length === 1,
+    'Official hospital list contains exactly one entry for approved custom hospital'
+  );
+
+  const dupAfterApprove = await masterAdminService.addHospital(masterActor, {
+    name: customHospName.toUpperCase(),
+    city: 'Partner Campus',
+    code: 'SRMC-99',
+    totalBeds: 80,
+    icuBeds: 10,
+    contactEmail: 'srmc@olmera.health',
+    status: 'operational',
+  });
+  assert(
+    dupAfterApprove.success === false && Boolean(dupAfterApprove.error?.toLowerCase().includes('already exists')),
+    'Case-insensitive duplicate check rejects re-adding approved hospital in uppercase'
+  );
+
+  // Clean up test doctor & hospital
+  await masterAdminService.deleteDoctor(masterActor, customDocReq.record!.id);
+  await masterAdminService.deleteHospital(masterActor, customApproveRes.hospitalRecord!.id);
+
+  // 11. Soft Delete Workflow & Real-Time Approved Doctor Directory Validation
+  console.log('\n\x1b[36m[11/11] Testing Soft Delete Workflow & Approved Doctor Directory Real-Time Sync...\x1b[0m');
+  let directoryEvents = 0;
+  const unsubDir = masterAdminService.subscribe(() => {
+    directoryEvents += 1;
+  });
+
+  const pendingReg = await masterAdminService.submitDoctorRegistrationRequest({
+    fullName: 'Dr. Arjun Deshmukh',
+    email: `arjun.deshmukh.${Date.now().toString(36)}@olmera.health`,
+    specialization: 'Orthopedics & Spine',
+    qualification: 'MBBS, MS (Ortho)',
+    experienceYears: 11,
+    hospitalName: 'Olmera Center for Health',
+    hierarchyRole: 'senior_consultant',
+  });
+  assert(
+    pendingReg.success === true &&
+      !masterAdminService.getActiveDoctors().some(d => d.id === pendingReg.record!.id),
+    'Pending doctor is excluded from active Centralized Doctor Directory prior to approval'
+  );
+
+  const eventsBeforeApprove = directoryEvents;
+  const dirApprovedRes = await masterAdminService.approveDoctor(masterActor, pendingReg.record!.id);
+  assert(
+    dirApprovedRes.success === true &&
+      directoryEvents > eventsBeforeApprove &&
+      masterAdminService.getActiveDoctors().some(
+        d =>
+          d.id === pendingReg.record!.id &&
+          d.status === 'active' &&
+          d.fullName === 'Dr. Arjun Deshmukh' &&
+          d.specialization === 'Orthopedics & Spine'
+      ),
+    'Approved doctor immediately appears in Centralized Doctor Directory with full metadata via real-time subscription'
+  );
+
+  const eventsBeforeDelete = directoryEvents;
+  const softDelRes = await masterAdminService.deleteDoctor(masterActor, pendingReg.record!.id);
+  assert(
+    softDelRes.success === true &&
+      softDelRes.record?.isDeleted === true &&
+      softDelRes.record?.status === 'deactivated' &&
+      directoryEvents > eventsBeforeDelete &&
+      !masterAdminService.getDoctors().some(d => d.id === pendingReg.record!.id) &&
+      masterAdminService.getArchivedDoctors().some(d => d.id === pendingReg.record!.id),
+    'Soft-deleted doctor immediately filtered from active directory and preserved in Archived view'
+  );
+
+  const doubleDeleteRes = await masterAdminService.deleteDoctor(masterActor, pendingReg.record!.id);
+  assert(
+    doubleDeleteRes.success === false,
+    'Duplicate soft-delete of already-archived doctor is cleanly rejected'
+  );
+  unsubDir();
+
+  // 12. Approved Doctor Appointment Slots Retrieval & Real-Time Rendering Validation
+  console.log('\n\x1b[36m[12/12] Testing Approved Doctor Slot Generation & Schedule Updates...\x1b[0m');
+  const slotDocReq = await masterAdminService.submitDoctorRegistrationRequest({
+    fullName: 'Dr. Neha Kulkarni',
+    email: `neha.kulkarni.${Date.now().toString(36)}@olmera.health`,
+    specialization: 'Cardiology',
+    qualification: 'MBBS, MD, DM',
+    experienceYears: 8,
+    hospitalName: 'Olmera Care Hospital',
+    hierarchyRole: 'senior_consultant',
+  });
+  const slotApproved = await masterAdminService.approveDoctor(masterActor, slotDocReq.record!.id);
+  assert(
+    slotApproved.success === true &&
+      Array.isArray(slotApproved.record?.slot_windows) &&
+      slotApproved.record!.slot_windows.length >= 2,
+    'Newly approved doctor includes default In-person and Tele-consultation slot_windows'
+  );
+
+  const activeSlotDoc = masterAdminService
+    .getActiveDoctors()
+    .find(d => d.id === slotDocReq.record!.id);
+  assert(Boolean(activeSlotDoc), 'Newly approved doctor is retrievable from getActiveDoctors()');
+
+  const inPersonSlots = generateBookableSlotsForDate({
+    doctor: {
+      available_days: activeSlotDoc!.available_days,
+      available_hours_start: activeSlotDoc!.available_hours_start,
+      available_hours_end: activeSlotDoc!.available_hours_end,
+      slot_duration_minutes: activeSlotDoc!.slot_duration_minutes,
+      hospital_name: activeSlotDoc!.hospitalName,
+      slot_windows: activeSlotDoc!.slot_windows,
+    },
+    appointmentType: 'In-person',
+    dayName: 'Monday',
+  });
+  const teleSlots = generateBookableSlotsForDate({
+    doctor: {
+      available_days: activeSlotDoc!.available_days,
+      available_hours_start: activeSlotDoc!.available_hours_start,
+      available_hours_end: activeSlotDoc!.available_hours_end,
+      slot_duration_minutes: activeSlotDoc!.slot_duration_minutes,
+      hospital_name: activeSlotDoc!.hospitalName,
+      slot_windows: activeSlotDoc!.slot_windows,
+    },
+    appointmentType: 'Tele-consultation',
+    dayName: 'Monday',
+  });
+  assert(
+    inPersonSlots.length > 0 &&
+      inPersonSlots[0].locationName === 'Olmera Care Hospital' &&
+      teleSlots.length > 0,
+    'In-person and Tele-consultation slots generated accurately for newly approved doctor'
+  );
+
+  const customSchedRes = await masterAdminService.updateDoctorSchedule(activeSlotDoc!.id, {
+    slot_duration_minutes: 30,
+    slot_windows: [
+      {
+        id: 'custom-am',
+        slotType: 'In-person',
+        startTime: '10:00',
+        endTime: '11:30',
+        durationMinutes: 30,
+        locationName: 'Olmera Care Hospital',
+      },
+    ],
+  });
+  assert(customSchedRes.success === true, 'Doctor schedule updated in Master Portal');
+  const updatedDoc = masterAdminService.getActiveDoctors().find(d => d.id === activeSlotDoc!.id)!;
+  const customSlots = generateBookableSlotsForDate({
+    doctor: {
+      available_days: updatedDoc.available_days,
+      available_hours_start: updatedDoc.available_hours_start,
+      available_hours_end: updatedDoc.available_hours_end,
+      slot_duration_minutes: updatedDoc.slot_duration_minutes,
+      hospital_name: updatedDoc.hospitalName,
+      slot_windows: updatedDoc.slot_windows,
+    },
+    appointmentType: 'In-person',
+    dayName: 'Monday',
+  });
+  assert(
+    customSlots.length === 3 &&
+      customSlots[0].time === '10:00:00' &&
+      customSlots[0].endTime === '10:30' &&
+      customSlots[2].time === '11:00:00',
+    'Updated custom 30-min slot windows reflected accurately (10:00–10:30, 10:30–11:00, 11:00–11:30)'
+  );
+  await masterAdminService.deleteDoctor(masterActor, activeSlotDoc!.id);
+
+  // 13. Verified 2-Doctor Baseline & 1-Hour Lead Time Future Slot Filtering
+  console.log('\n\x1b[36m[13/13] Testing 2-Doctor Cleanup, Approval Gating & 1-Hour Lead Time Slot Filtering...\x1b[0m');
+  const activeNames = masterAdminService.getActiveDoctors().map(d => d.fullName);
+  assert(
+    activeNames.includes('Dr. Suresh') &&
+      activeNames.includes('Dr. Abhilash') &&
+      !activeNames.some(n => n.includes('Rahul Varma') || n.includes('Sneha Reddy')),
+    'Dummy doctors removed; only verified Dr. Suresh and Dr. Abhilash retained in baseline'
+  );
+
+  const eveningNow = new Date(2026, 11, 12, 20, 40, 0); // 8:40 PM local
+  const filteredEveningSlots = generateBookableSlotsForDate({
+    doctor: {
+      available_days: ['Saturday'],
+      slot_duration_minutes: 20,
+      slot_windows: [
+        {
+          id: 'eve-win',
+          slotType: 'In-person',
+          startTime: '20:00',
+          endTime: '22:40',
+          durationMinutes: 20,
+          locationName: 'Olmera Center for Health',
+        },
+      ],
+    },
+    appointmentType: 'In-person',
+    dayName: 'Saturday',
+    selectedDate: '2026-12-12',
+    now: eveningNow,
+    leadTimeMinutes: 60,
+  });
+  assert(
+    filteredEveningSlots.length === 3 &&
+      filteredEveningSlots[0].time === '21:40:00' &&
+      filteredEveningSlots[1].time === '22:00:00' &&
+      filteredEveningSlots[2].time === '22:20:00',
+    'At 8:40 PM, only slots >= 9:40 PM (21:40) are shown with 1-hour lead time enforced'
+  );
+
+  // 14. End-to-End Validation: Emergency Requests, Family Invites, 2-Code Sharing & Admin Password Management
+  console.log('\n\x1b[36m[14/14] Testing Emergency Sunday Requests, Family Invites, 2-Code Sharing & Password Reset...\x1b[0m');
+  const emgSubmit = await emergencyAppointmentService.submitEmergencyRequest({
+    patientId: 'pt-101',
+    patientName: 'Venkata Satyanarayana',
+    patientEmail: 'venkata.s@example.com',
+    doctorId: 'doc-sr-01',
+    doctorName: 'Dr. Suresh',
+    doctorEmail: 'suresh.a@olmera.health',
+    hospitalName: 'Olmera Institute of Medical Sciences',
+    requestedDate: '2026-12-13', // Sunday
+    requestedTime: '11:00',
+    problem: 'Severe chest pain and dizziness',
+    symptoms: 'Chest pain radiating to left arm',
+    symptomStart: '30 minutes ago',
+    severity: 'life-threatening',
+    immediateAttentionRequired: true,
+  });
+  assert(
+    emgSubmit.success === true &&
+      emgSubmit.request?.status === 'pending' &&
+      emgSubmit.request?.isLifeThreatening === true,
+    'Sunday emergency request created in pending status with life-threatening flag'
+  );
+
+  const emgAccept = await emergencyAppointmentService.respondToEmergencyRequest(
+    emgSubmit.request!.id,
+    { id: 'doc-sr-01', name: 'Dr. Suresh', email: 'suresh.a@olmera.health' },
+    'accepted',
+    'Join video triage immediately.'
+  );
+  assert(
+    emgAccept.success === true &&
+      emgAccept.request?.status === 'accepted' &&
+      Boolean(emgAccept.request?.doctorRespondedAt) &&
+      emergencyAppointmentService.getNotificationsForRecipient('pt-101').length > 0,
+    'Doctor accepted emergency request and automated patient notification dispatched'
+  );
+
+  const famMember = familyService.addFamilyMember({
+    primaryPatientId: 'pt-101',
+    fullName: 'Lakshmi Devi',
+    email: 'lakshmi.devi@example.com',
+    relationship: 'Parent',
+    age: 62,
+    gender: 'Female',
+    bloodGroup: 'O+',
+    knownAllergies: [],
+    chronicConditions: ['Hypertension'],
+  });
+  const famInvite = familyService.createAccountInvitation('pt-101', famMember.id);
+  assert(
+    famInvite.success === true && Boolean(famInvite.invitation?.token),
+    'Family member single-use account invitation generated'
+  );
+  const invCheck = familyService.validateInvitationToken(famInvite.invitation!.token);
+  const invConsume = familyService.consumeInvitationToken(famInvite.invitation!.token);
+  const invReplay = familyService.validateInvitationToken(famInvite.invitation!.token);
+  assert(
+    invCheck.valid === true && invConsume.valid === true && invReplay.valid === false,
+    'Family invitation token is single-use and rejects replay'
+  );
+
+  const shareCreate = await recordSharingService.createShareRequest({
+    ownerPatientId: 'pt-101',
+    ownerPatientName: 'Venkata Satyanarayana',
+    recipientLabel: 'Parent (Lakshmi Devi)',
+    consentConfirmed: true,
+    records: [
+      {
+        id: 'rep-1',
+        title: 'Lipid Panel Report',
+        report_type: 'Lab Result',
+        file_url: 'vault://rep-1',
+        uploaded_at: new Date().toISOString(),
+        owner_patient_id: 'pt-101',
+        owner_patient_name: 'Venkata Satyanarayana',
+      },
+    ],
+  });
+  assert(
+    shareCreate.success === true &&
+      Boolean(shareCreate.share?.sendCode) &&
+      Boolean(shareCreate.share?.receiveCode),
+    'Generated unique Send Code and Receive Code with owner consent'
+  );
+
+  const badAccept = await recordSharingService.verifyAndAcceptShare({
+    recipientPatientId: 'pt-102',
+    recipientName: 'Lakshmi Devi',
+    sendCode: shareCreate.share!.sendCode,
+    receiveCode: 'RCV-0000-0000',
+  });
+  assert(badAccept.success === false, 'Mismatched Receive Code rejected');
+
+  const goodAccept = await recordSharingService.verifyAndAcceptShare({
+    recipientPatientId: 'pt-102',
+    recipientName: 'Lakshmi Devi',
+    sendCode: shareCreate.share!.sendCode,
+    receiveCode: shareCreate.share!.receiveCode,
+  });
+  assert(
+    goodAccept.success === true &&
+      recordSharingService.getSharedRecordsForRecipient('pt-102').length === 1,
+    'Recipient sees only explicitly shared records after 2-code verification'
+  );
+
+  await recordSharingService.revokeShare(shareCreate.share!.id, 'pt-101');
+  assert(
+    recordSharingService.getSharedRecordsForRecipient('pt-102').length === 0,
+    'Revoking share immediately removes recipient access'
+  );
+
+  const ptTempPw = await masterAdminService.generateTemporaryPasswordForAccount(masterActor, 'pt-101');
+  const drTempPw = await masterAdminService.generateTemporaryPasswordForAccount(masterActor, 'doc-sr-01');
+  assert(
+    ptTempPw.success === true &&
+      Boolean(ptTempPw.temporaryPassword) &&
+      drTempPw.success === true &&
+      Boolean(drTempPw.temporaryPassword),
+    'Master Admin generated temporary passwords for both patient and doctor accounts'
+  );
+
+  const tempVerify = await masterAdminService.verifyManagedPasswordLogin(
+    'venkata.s@example.com',
+    ptTempPw.temporaryPassword!
+  );
+  assert(
+    tempVerify.matched === true && tempVerify.mustChangePassword === true,
+    'Salted-hash temporary password verified with mandatory first-login change'
+  );
+
+  const pwChangeRes = await masterAdminService.completeFirstLoginPasswordChange(
+    'venkata.s@example.com',
+    'NewUniquePass#2026!'
+  );
+  const newVerify = await masterAdminService.verifyManagedPasswordLogin(
+    'venkata.s@example.com',
+    'NewUniquePass#2026!'
+  );
+  assert(
+    pwChangeRes.success === true && newVerify.matched === true && newVerify.mustChangePassword === false,
+    'First-login password change updates salted hash and clears mustChangePassword flag'
+  );
+
+  const drResetRes = await masterAdminService.initiateUserPasswordReset(masterActor, 'suresh.a@olmera.health');
+  assert(drResetRes.success === true && Boolean(drResetRes.resetToken), 'Admin initiated doctor password reset');
 
   console.log('\n======================================================');
   console.log(`  MASTER ADMIN TEST RESULTS: ${passed} PASSED, ${failed} FAILED`);

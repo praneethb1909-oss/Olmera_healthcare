@@ -23,6 +23,13 @@ import {
   generateBookableSlotsForDate,
   getDoctorLocationsForType,
 } from '../services/clinical/slotManagement';
+import { masterAdminService, buildDefaultDoctorSlotWindows } from '../services/admin/masterAdminService';
+import { bookAppointmentAtomic } from '../services/clinical/appointmentService';
+import {
+  emergencyAppointmentService,
+  analyzeEmergencySeverity,
+  EmergencySeverity,
+} from '../services/clinical/emergencyAppointmentService';
 
 interface Doctor {
   id: string;
@@ -47,7 +54,7 @@ interface BookingFormProps {
 export function BookingForm({ doctorId, onBack, onSuccess }: BookingFormProps) {
   const { user } = useAuth();
   const [doctor, setDoctor] = useState<Doctor | null>(null);
-  const [appointmentDate, setAppointmentDate] = useState('');
+  const [appointmentDate, setAppointmentDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [appointmentTime, setAppointmentTime] = useState('');
   const [appointmentType, setAppointmentType] = useState<'In-person' | 'Tele-consultation'>('In-person');
   const [isEmergency, setIsEmergency] = useState(false);
@@ -71,6 +78,67 @@ export function BookingForm({ doctorId, onBack, onSuccess }: BookingFormProps) {
   const [newFamPhone, setNewFamPhone] = useState('');
   const [newFamError, setNewFamError] = useState('');
   const [savingFamily, setSavingFamily] = useState(false);
+
+  // Sunday / Holiday Emergency Appointment Request
+  const [showEmergencyRequestForm, setShowEmergencyRequestForm] = useState(false);
+  const [emgPreferredTime, setEmgPreferredTime] = useState('10:00');
+  const [emgProblem, setEmgProblem] = useState('');
+  const [emgSymptoms, setEmgSymptoms] = useState('');
+  const [emgSymptomStart, setEmgSymptomStart] = useState('');
+  const [emgSeverity, setEmgSeverity] = useState<EmergencySeverity>('moderate');
+  const [emgImmediate, setEmgImmediate] = useState<boolean>(false);
+  const [emgSubmitting, setEmgSubmitting] = useState(false);
+  const [emgError, setEmgError] = useState('');
+  const [emgSubmittedNotice, setEmgSubmittedNotice] = useState('');
+
+  const emgSeverityAnalysis = analyzeEmergencySeverity({
+    problem: emgProblem,
+    symptoms: emgSymptoms,
+    severity: emgSeverity,
+    immediateAttentionRequired: emgImmediate,
+  });
+
+  const handleEmergencyRequestSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!doctor || emgSubmitting) return;
+    setEmgError('');
+    setEmgSubmittedNotice('');
+    setEmgSubmitting(true);
+    try {
+      const masterDoc = masterAdminService
+        .getActiveDoctors()
+        .find((d) => d.id === doctor.id || d.fullName === doctor.name);
+      const res = await emergencyAppointmentService.submitEmergencyRequest({
+        patientId: user?.uid || 'demo-patient-uid',
+        patientName: user?.displayName || user?.email?.split('@')[0] || 'Patient',
+        patientEmail: user?.email || 'patient@olmera.health',
+        doctorId: doctor.id,
+        doctorName: doctor.name,
+        doctorEmail: masterDoc?.email,
+        hospitalName: doctor.hospital_name || 'Olmera Network Facility',
+        requestedDate: appointmentDate,
+        requestedTime: emgPreferredTime,
+        problem: emgProblem,
+        symptoms: emgSymptoms,
+        symptomStart: emgSymptomStart,
+        severity: emgSeverity,
+        immediateAttentionRequired: emgImmediate,
+      });
+      if (!res.success) {
+        setEmgError(res.error || 'Please complete all required emergency assessment questions.');
+        return;
+      }
+      setEmgSubmittedNotice(
+        `Emergency request (${res.request?.id}) submitted in PENDING status to ${doctor.name}. Confirmation occurs only after explicit doctor approval.`
+      );
+      setShowEmergencyRequestForm(false);
+      setEmgProblem('');
+      setEmgSymptoms('');
+      setEmgSymptomStart('');
+    } finally {
+      setEmgSubmitting(false);
+    }
+  };
 
   const handleAddFamilyMember = async () => {
     setNewFamError('');
@@ -182,35 +250,132 @@ export function BookingForm({ doctorId, onBack, onSuccess }: BookingFormProps) {
     }
   }, [user]);
 
+  const resolveDoctorFromSources = useCallback(
+    (firestoreData?: Record<string, any> | null): Doctor | null => {
+      const masterDoc = masterAdminService
+        .getActiveDoctors()
+        .find((d) => d.id === doctorId || d.email === doctorId);
+
+      if (!masterDoc && !firestoreData) return null;
+
+      let localPrefs: { consultationDurationMins?: number; slotWindows?: DoctorSlotWindow[] } | null = null;
+      if (typeof localStorage !== 'undefined') {
+        try {
+          const raw = localStorage.getItem(`olmera_doctor_settings_${doctorId}`);
+          if (raw) localPrefs = JSON.parse(raw);
+        } catch {
+          localPrefs = null;
+        }
+      }
+
+      const hospitalName =
+        firestoreData?.hospital_name ||
+        masterDoc?.hospitalName ||
+        'Olmera Center for Health';
+
+      const duration =
+        localPrefs?.consultationDurationMins ||
+        firestoreData?.slot_duration_minutes ||
+        masterDoc?.slot_duration_minutes ||
+        20;
+
+      const slotWindows =
+        Array.isArray(localPrefs?.slotWindows) && localPrefs.slotWindows.length > 0
+          ? localPrefs.slotWindows
+          : Array.isArray(firestoreData?.slot_windows) && firestoreData.slot_windows.length > 0
+            ? firestoreData.slot_windows
+            : Array.isArray(masterDoc?.slot_windows) && masterDoc.slot_windows.length > 0
+              ? masterDoc.slot_windows
+              : buildDefaultDoctorSlotWindows(hospitalName, duration);
+
+      const availableDays =
+        Array.isArray(firestoreData?.available_days) && firestoreData.available_days.length > 0
+          ? firestoreData.available_days
+          : Array.isArray(masterDoc?.available_days) && masterDoc.available_days.length > 0
+            ? masterDoc.available_days
+            : ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+      return {
+        id: masterDoc?.id || firestoreData?.id || doctorId,
+        name: masterDoc?.fullName || firestoreData?.fullName || firestoreData?.name || 'Specialist',
+        specialization: masterDoc?.specialization || firestoreData?.specialization || 'General Medicine',
+        hospital_id: firestoreData?.hospital_id,
+        hospital_name: hospitalName,
+        available_days: availableDays,
+        available_hours_start: firestoreData?.available_hours_start || masterDoc?.available_hours_start || '09:00',
+        available_hours_end: firestoreData?.available_hours_end || masterDoc?.available_hours_end || '17:00',
+        slot_duration_minutes: duration,
+        slot_windows: slotWindows,
+        fee: firestoreData?.fee,
+      };
+    },
+    [doctorId]
+  );
+
   const loadDoctor = useCallback(async () => {
+    const immediate = resolveDoctorFromSources(null);
+    if (immediate) {
+      setDoctor(immediate);
+    }
     try {
       const docRef = doc(db, 'doctors', doctorId);
       const docSnap = await getDoc(docRef);
 
       if (docSnap.exists()) {
-        setDoctor({ id: docSnap.id, ...docSnap.data() } as Doctor);
+        const merged = resolveDoctorFromSources({ id: docSnap.id, ...docSnap.data() });
+        if (merged) setDoctor(merged);
       }
     } catch (error) {
       console.error('Error loading doctor:', error);
     }
-  }, [doctorId]);
+  }, [doctorId, resolveDoctorFromSources]);
 
   useEffect(() => {
     if (!doctorId) return;
     loadDoctor();
+    const unsubMaster = masterAdminService.subscribe(() => {
+      const updated = resolveDoctorFromSources(null);
+      if (updated) setDoctor(updated);
+    });
     const unsub = onSnapshot(
       doc(db, 'doctors', doctorId),
       snap => {
         if (snap.exists()) {
-          setDoctor({ id: snap.id, ...snap.data() } as Doctor);
+          const merged = resolveDoctorFromSources({ id: snap.id, ...snap.data() });
+          if (merged) setDoctor(merged);
         }
       },
       err => {
         console.warn('[BookingForm] Doctor schedule listener warning:', err);
       }
     );
-    return unsub;
-  }, [doctorId, loadDoctor]);
+    return () => {
+      unsubMaster();
+      unsub();
+    };
+  }, [doctorId, loadDoctor, resolveDoctorFromSources]);
+
+  useEffect(() => {
+    if (!doctor) return;
+    const allowedDays =
+      doctor.available_days && doctor.available_days.length > 0
+        ? doctor.available_days
+        : ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    const currentDate = appointmentDate || new Date().toISOString().split('T')[0];
+    const currentDayName = new Date(currentDate + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'long' });
+    if (allowedDays.includes(currentDayName)) return;
+
+    for (let offset = 0; offset < 7; offset++) {
+      const candidate = new Date();
+      candidate.setDate(candidate.getDate() + offset);
+      const iso = candidate.toISOString().split('T')[0];
+      const dayName = new Date(iso + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'long' });
+      if (allowedDays.includes(dayName)) {
+        setAppointmentDate(iso);
+        break;
+      }
+    }
+  }, [doctor, appointmentDate]);
 
   const loadBookedSlots = useCallback(async () => {
     try {
@@ -255,6 +420,9 @@ export function BookingForm({ doctorId, onBack, onSuccess }: BookingFormProps) {
       doctor,
       appointmentType,
       dayName,
+      selectedDate: appointmentDate,
+      now: new Date(),
+      leadTimeMinutes: 60,
       selectedLocation: appointmentType === 'In-person' ? selectedLocation : undefined,
       bookedAppointments: bookedSlots,
     });
@@ -289,43 +457,42 @@ export function BookingForm({ doctorId, onBack, onSuccess }: BookingFormProps) {
         throw new Error('Doctor is not available on this day');
       }
 
-      // Final check for slot availability
-      const checkQuery = query(
-        collection(db, 'appointments'),
-        where('doctor_id', '==', doctorId),
-        where('appointment_date', '==', appointmentDate),
-        where('appointment_time', '==', appointmentTime)
-      );
-      const checkSnapshot = await getDocs(checkQuery);
-      const isActuallyBooked = checkSnapshot.docs.some(doc => doc.data().status !== 'cancelled');
-      
-      if (isActuallyBooked) {
-        throw new Error('This time slot has just been booked. Please choose another one.');
+      if (!appointmentTime) {
+        throw new Error('Please select an available time slot.');
       }
 
       const selectedMember = bookingFor === 'family' 
         ? familyMembers.find(m => m.id === selectedFamilyMemberId)
         : null;
 
-      await addDoc(collection(db, 'appointments'), {
+      const masterDoc = masterAdminService
+        .getActiveDoctors()
+        .find((d) => d.id === doctorId || d.email === doctorId);
+
+      const bookingResult = await bookAppointmentAtomic({
         patient_id: effectiveUserId,
+        patient_name: user?.displayName || user?.email?.split('@')[0] || 'Patient',
+        patient_email: user?.email || undefined,
         doctor_id: doctorId,
-        doctor_name: doctor?.name || null,
-        hospital_id: doctor?.hospital_id || null,
+        doctor_user_id: (masterDoc as any)?.userId || (doctor as any)?.user_id || doctorId,
+        doctor_name: doctor?.name || undefined,
+        hospital_name: doctor?.hospital_name || 'Olmera Regional Care Hospital',
         location_name: selectedSlotObj?.locationName || doctor?.hospital_name || 'Olmera Regional Care Hospital',
         appointment_date: appointmentDate,
         appointment_time: appointmentTime,
         duration_minutes: selectedSlotObj?.durationMinutes || doctor?.slot_duration_minutes || 20,
         type: isEmergency ? 'emergency' : appointmentType,
-        requires_online_payment: appointmentType === 'Tele-consultation',
-        notes: notes || null,
-        status: 'pending',
-        booking_for: bookingFor,
-        family_member_id: selectedMember?.id || null,
-        family_member_name: selectedMember?.fullName || null,
-        family_member_relationship: selectedMember?.relationship || null,
-        created_at: new Date().toISOString()
+        notes: notes || undefined,
+        fee: doctor?.fee || 1200,
+        family_member_id: selectedMember?.id || undefined,
+        family_member_name: selectedMember?.fullName || undefined,
+        leadTimeMinutes: 60,
       });
+
+      if (!bookingResult.success) {
+        await loadBookedSlots();
+        throw new Error(bookingResult.error || 'This time slot is no longer available. Please choose another one.');
+      }
 
       try {
         sessionStorage.setItem('olmera_pending_booking_type', appointmentType);
@@ -361,8 +528,8 @@ export function BookingForm({ doctorId, onBack, onSuccess }: BookingFormProps) {
         <div className="w-20 h-20 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto mb-6 shadow-lg shadow-emerald-100">
           <CheckCircle size={40} />
         </div>
-        <h2 className="text-3xl font-bold text-slate-900 dark:text-white mb-2">Booking Confirmed!</h2>
-        <p className="text-slate-500 dark:text-slate-300 mb-8">Your appointment request has been sent to Dr. {doctor?.name}. You'll receive a notification once it's confirmed.</p>
+        <h2 className="text-3xl font-bold text-slate-900 dark:text-white mb-2">Appointment Scheduled!</h2>
+        <p className="text-slate-500 dark:text-slate-300 mb-8">Your appointment has been scheduled with Dr. {doctor?.name}. You'll receive a notification once it's confirmed.</p>
         <div className="animate-pulse flex items-center justify-center gap-2 text-blue-600 font-bold">
           <div className="w-2 h-2 bg-blue-600 rounded-full"></div>
           Redirecting to Dashboard...
@@ -611,7 +778,23 @@ export function BookingForm({ doctorId, onBack, onSuccess }: BookingFormProps) {
                     />
                   </div>
                   {appointmentDate && !isDateAvailable(appointmentDate) && (
-                    <p className="text-xs text-red-500 font-bold mt-1">Specialist is not available on this day.</p>
+                    <div className="mt-2 p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-2.5">
+                      <p className="text-xs font-semibold text-amber-900 dark:text-amber-200">
+                        {doctor?.name} is normally unavailable on this date (Sunday or non-working day).
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setShowEmergencyRequestForm((prev) => !prev)}
+                        className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold min-h-[40px]"
+                      >
+                        {showEmergencyRequestForm ? 'Close Emergency Form' : 'Emergency Appointment Request'}
+                      </button>
+                    </div>
+                  )}
+                  {emgSubmittedNotice && (
+                    <div className="mt-2 p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs font-medium text-emerald-800 dark:text-emerald-200">
+                      {emgSubmittedNotice}
+                    </div>
                   )}
                   {appointmentDate && dayFullyBooked && (
                     <p className="text-xs text-amber-600 dark:text-amber-400 font-bold mt-1">Fully booked for the selected day.</p>
@@ -650,6 +833,113 @@ export function BookingForm({ doctorId, onBack, onSuccess }: BookingFormProps) {
                   )}
                 </div>
               </div>
+
+              {showEmergencyRequestForm && (
+                <div className="p-5 rounded-2xl bg-rose-50/70 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-800 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-bold text-rose-900 dark:text-rose-200">
+                      Emergency Appointment Assessment (All 5 Questions Required)
+                    </h3>
+                    <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                      Pending Doctor Approval
+                    </span>
+                  </div>
+
+                  {emgSeverityAnalysis.isLifeThreatening && (
+                    <div className="p-3.5 rounded-xl bg-rose-600 text-white text-xs font-semibold">
+                      {emgSeverityAnalysis.warningMessage}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <label className="font-semibold block mb-1">Preferred Date</label>
+                      <input
+                        type="date"
+                        value={appointmentDate}
+                        onChange={(e) => setAppointmentDate(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-semibold block mb-1">Preferred Time</label>
+                      <input
+                        type="time"
+                        value={emgPreferredTime}
+                        onChange={(e) => setEmgPreferredTime(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-3 text-xs">
+                    <div>
+                      <label className="font-semibold block mb-1">1. What emergency or medical problem are you currently experiencing? *</label>
+                      <input
+                        type="text"
+                        value={emgProblem}
+                        onChange={(e) => setEmgProblem(e.target.value)}
+                        placeholder="Describe the urgent medical problem..."
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-semibold block mb-1">2. What symptoms are you experiencing? *</label>
+                      <input
+                        type="text"
+                        value={emgSymptoms}
+                        onChange={(e) => setEmgSymptoms(e.target.value)}
+                        placeholder="e.g., fever, dizziness, chest tightness..."
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="font-semibold block mb-1">3. When did the symptoms start? *</label>
+                        <input
+                          type="text"
+                          value={emgSymptomStart}
+                          onChange={(e) => setEmgSymptomStart(e.target.value)}
+                          placeholder="e.g., 2 hours ago / this morning"
+                          className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="font-semibold block mb-1">4. How severe is the condition? *</label>
+                        <select
+                          value={emgSeverity}
+                          onChange={(e) => setEmgSeverity(e.target.value as EmergencySeverity)}
+                          className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        >
+                          <option value="mild">Mild</option>
+                          <option value="moderate">Moderate</option>
+                          <option value="severe">Severe</option>
+                          <option value="life-threatening">Life-threatening</option>
+                        </select>
+                      </div>
+                    </div>
+                    <label className="flex items-center gap-2 font-semibold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={emgImmediate}
+                        onChange={(e) => setEmgImmediate(e.target.checked)}
+                      />
+                      <span>5. Immediate medical attention is required</span>
+                    </label>
+                  </div>
+
+                  {emgError && <p className="text-xs text-rose-600 font-semibold">{emgError}</p>}
+
+                  <button
+                    type="button"
+                    disabled={emgSubmitting}
+                    onClick={handleEmergencyRequestSubmit}
+                    className="w-full py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold min-h-[44px]"
+                  >
+                    {emgSubmitting ? 'Submitting Emergency Request...' : 'Submit Emergency Appointment Request'}
+                  </button>
+                </div>
+              )}
 
               {appointmentType === 'In-person' && availableLocations.length > 1 && (
                 <div className="space-y-2">

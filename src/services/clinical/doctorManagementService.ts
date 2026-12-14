@@ -47,7 +47,7 @@ export interface DoctorAccount {
   hospitalName: string;
   phone: string;
   bio: string;
-  status: 'active' | 'deactivated';
+  status: 'active' | 'deactivated' | 'pending_approval' | 'rejected';
   assignedSeniorDoctorId?: string;
   assignedSeniorDoctorName?: string;
   assignedPatientIds: string[];
@@ -136,12 +136,12 @@ const ACTIVE_DOCTOR_SESSION_KEY = 'olmera_active_doctor_profile';
 const DEFAULT_DOCTORS: DoctorAccount[] = [
   {
     id: 'doc-sr-01',
-    fullName: 'Dr. A Suresh',
+    fullName: 'Dr. Suresh',
     email: 'suresh.a@olmera.health',
     accessCode: 'senior123',
     hierarchyRole: 'senior_consultant',
     qualification: 'MBBS, MD (General Medicine), DM (Cardiology)',
-    specialization: 'Interventional Cardiology',
+    specialization: 'Cardiology',
     experienceYears: 18,
     licenseNumber: 'APMC-2008-14920',
     hospitalId: 'hosp-2',
@@ -154,46 +154,23 @@ const DEFAULT_DOCTORS: DoctorAccount[] = [
     updatedAt: '2026-11-20T09:30:00.000Z',
   },
   {
-    id: 'doc-jr-01',
-    fullName: 'Dr. Rahul Varma',
-    email: 'rahul.varma@olmera.health',
-    accessCode: 'junior123',
-    hierarchyRole: 'junior_resident',
-    qualification: 'MBBS, MD Resident (Internal Medicine)',
-    specialization: 'Internal Medicine & Primary Triage',
-    experienceYears: 3,
-    licenseNumber: 'APMC-2023-51042',
-    hospitalId: 'hosp-2',
-    hospitalName: 'Olmera Institute of Medical Sciences (OIMS)',
+    id: 'doc-sr-02',
+    fullName: 'Dr. Abhilash',
+    email: 'abhilash@olmera.health',
+    accessCode: 'senior123',
+    hierarchyRole: 'senior_consultant',
+    qualification: 'MBBS, MD (Internal Medicine)',
+    specialization: 'Internal Medicine',
+    experienceYears: 12,
+    licenseNumber: 'APMC-2014-31204',
+    hospitalId: 'hosp-1',
+    hospitalName: 'Olmera Center for Health',
     phone: '+91 98480 41209',
-    bio: 'Junior Resident physician managing outpatient follow-ups, patient monitoring, and supervised diagnostic triage under Dr. A Suresh.',
+    bio: 'Senior Consultant in Internal Medicine managing acute diagnostics, chronic care coordination, and inpatient consultations.',
     status: 'active',
-    assignedSeniorDoctorId: 'doc-sr-01',
-    assignedSeniorDoctorName: 'Dr. A Suresh',
-    assignedPatientIds: ['demo-patient-uid', 'pt-101'],
+    assignedPatientIds: ['demo-patient-uid', 'pt-101', 'pt-102'],
     createdAt: '2026-02-14T10:00:00.000Z',
     updatedAt: '2026-11-21T14:20:00.000Z',
-  },
-  {
-    id: 'doc-jr-02',
-    fullName: 'Dr. Sneha Reddy',
-    email: 'sneha.reddy@olmera.health',
-    accessCode: 'junior123',
-    hierarchyRole: 'junior_resident',
-    qualification: 'MBBS, DNB Resident (Cardiology)',
-    specialization: 'Preventive Cardiology & Follow-up Care',
-    experienceYears: 2,
-    licenseNumber: 'APMC-2024-62918',
-    hospitalId: 'hosp-2',
-    hospitalName: 'Olmera Institute of Medical Sciences (OIMS)',
-    phone: '+91 98491 77320',
-    bio: 'Junior Resident specializing in post-discharge cardiac telemetry monitoring and medication adherence follow-ups.',
-    status: 'active',
-    assignedSeniorDoctorId: 'doc-sr-01',
-    assignedSeniorDoctorName: 'Dr. A Suresh',
-    assignedPatientIds: ['pt-102', 'pt-103'],
-    createdAt: '2026-04-02T09:15:00.000Z',
-    updatedAt: '2026-11-22T11:00:00.000Z',
   },
 ];
 
@@ -467,11 +444,16 @@ export class DoctorManagementService {
         staffId: doctor.id,
         email: doctor.email,
         role: doctor.hierarchyRole,
-        details: 'Login blocked: Junior Doctor account is deactivated.'
+        details: `Login blocked: Doctor account status is "${doctor.status}".`
       });
+      const reasonMap: Record<string, string> = {
+        pending_approval: 'Your doctor registration is pending Master Admin approval. You cannot access the Doctor Portal until approved.',
+        rejected: 'Your doctor registration request was rejected by the Master Admin.',
+        deactivated: 'This doctor account has been deactivated by the Master Admin.'
+      };
       return {
         success: false,
-        error: 'This Junior Doctor account has been deactivated by the supervising Senior Doctor.',
+        error: reasonMap[doctor.status] || 'Doctor account is not active.',
       };
     }
     if (!constantTimeEqual(doctor.accessCode, accessCode)) {
@@ -585,7 +567,7 @@ export class DoctorManagementService {
       hospitalName: seniorDoctor.hospitalName,
       phone: params.phone.trim(),
       bio: params.bio?.trim() || `Junior Resident supervised by ${seniorDoctor.fullName}.`,
-      status: 'active',
+      status: 'pending_approval',
       assignedSeniorDoctorId: seniorDoctor.id,
       assignedSeniorDoctorName: seniorDoctor.fullName,
       assignedPatientIds: params.assignedPatientIds || ['demo-patient-uid'],
@@ -603,10 +585,79 @@ export class DoctorManagementService {
       doctorRole: seniorDoctor.hierarchyRole,
       seniorDoctorId: seniorDoctor.id,
       actionType: 'account_created',
-      summary: `Registered Junior Doctor ${newJunior.fullName} (${newJunior.email}) under supervision.`,
+      summary: `Submitted Junior Doctor registration for ${newJunior.fullName} (${newJunior.email}) — pending Master Admin approval.`,
     });
 
     return { success: true, doctor: newJunior };
+  }
+
+  /**
+   * Synchronize doctor account state from Master Admin Command Center
+   */
+  syncDoctorFromMasterAdmin(record: {
+    id: string;
+    fullName: string;
+    email: string;
+    phone: string;
+    specialization: string;
+    qualification: string;
+    experienceYears: number;
+    hospitalName: string;
+    hierarchyRole: DoctorHierarchyRole;
+    status: DoctorAccount['status'];
+    licenseNumber?: string;
+  }): void {
+    const doctors = this.getDoctorsStore();
+    const cleanEmail = record.email.trim().toLowerCase();
+    const idx = doctors.findIndex(d => d.id === record.id || d.email.toLowerCase() === cleanEmail);
+    const now = new Date().toISOString();
+
+    if (idx >= 0) {
+      doctors[idx] = {
+        ...doctors[idx],
+        fullName: record.fullName,
+        email: cleanEmail,
+        phone: record.phone,
+        specialization: record.specialization,
+        qualification: record.qualification,
+        experienceYears: record.experienceYears,
+        hospitalName: record.hospitalName,
+        hierarchyRole: record.hierarchyRole,
+        status: record.status,
+        ...(record.licenseNumber ? { licenseNumber: record.licenseNumber } : {}),
+        updatedAt: now,
+      };
+    } else {
+      doctors.push({
+        id: record.id,
+        fullName: record.fullName,
+        email: cleanEmail,
+        accessCode: record.hierarchyRole === 'senior_consultant' ? 'senior123' : 'junior123',
+        hierarchyRole: record.hierarchyRole,
+        qualification: record.qualification || 'MBBS, MD',
+        specialization: record.specialization,
+        experienceYears: record.experienceYears,
+        licenseNumber: record.licenseNumber || 'OLM-VERIFIED',
+        hospitalId: 'hosp-1',
+        hospitalName: record.hospitalName,
+        phone: record.phone,
+        bio: `${record.hierarchyRole === 'senior_consultant' ? 'Senior Consultant' : 'Junior Resident'} in ${record.specialization}.`,
+        status: record.status,
+        assignedPatientIds: ['demo-patient-uid'],
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    this.saveDoctorsStore(doctors);
+  }
+
+  removeDoctorByEmailOrId(id: string, email?: string): void {
+    const doctors = this.getDoctorsStore();
+    const cleanEmail = email?.trim().toLowerCase();
+    const filtered = doctors.filter(
+      d => d.id !== id && (!cleanEmail || d.email.toLowerCase() !== cleanEmail)
+    );
+    this.saveDoctorsStore(filtered);
   }
 
   updateJuniorDoctor(
@@ -678,6 +729,14 @@ export class DoctorManagementService {
     return { success: true, doctor: doctors[idx] };
   }
 
+  private assertDoctorApprovedForApi(doctor: DoctorAccount): string | null {
+    const stored = this.getDoctorByEmail(doctor.email);
+    if (!stored || stored.status !== 'active') {
+      return '403 Forbidden: Doctor account requires active Master Admin approval before calling Doctor Portal endpoints.';
+    }
+    return null;
+  }
+
   // --- Clinical Submissions & Mandatory Senior Approval Workflow ---
   submitClinicalRecommendation(
     juniorDoctor: DoctorAccount,
@@ -690,6 +749,10 @@ export class DoctorManagementService {
       medicationList?: ClinicalSubmission['medicationList'];
     }
   ): { success: boolean; submission?: ClinicalSubmission; error?: string } {
+    const apiGateError = this.assertDoctorApprovedForApi(juniorDoctor);
+    if (apiGateError) {
+      return { success: false, error: apiGateError };
+    }
     if (!juniorDoctor.assignedSeniorDoctorId || !juniorDoctor.assignedSeniorDoctorName) {
       return {
         success: false,
@@ -751,6 +814,10 @@ export class DoctorManagementService {
     submissionId: string,
     updates: { title: string; clinicalDetails: string }
   ): { success: boolean; submission?: ClinicalSubmission; error?: string } {
+    const apiGateError = this.assertDoctorApprovedForApi(juniorDoctor);
+    if (apiGateError) {
+      return { success: false, error: apiGateError };
+    }
     const submissions = this.getSubmissionsStore();
     const target = submissions.find(s => s.id === submissionId);
     if (!target) return { success: false, error: 'Submission not found.' };

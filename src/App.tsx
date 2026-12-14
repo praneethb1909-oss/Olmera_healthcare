@@ -3,6 +3,7 @@ import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { LandingPage } from './components/LandingPage';
 import { MedicareWaveLoader } from './components/common/MedicareWaveLoader';
 import { sessionManager } from './services/auth/sessionManager';
+import { masterAdminService } from './services/admin/masterAdminService';
 import { Activity } from 'lucide-react';
 
 // Lazy-loaded routes and role portals to keep initial public bundle fast
@@ -38,6 +39,8 @@ const SessionTimeoutModal = lazy(() => import('./components/auth/SessionTimeoutM
 const DiagnosticLabPortal = lazy(() => import('./components/clinical/DiagnosticLabPortal').then(m => ({ default: m.DiagnosticLabPortal })));
 const PharmacyPartnerPortal = lazy(() => import('./components/clinical/PharmacyPartnerPortal').then(m => ({ default: m.PharmacyPartnerPortal })));
 const NearbyHealthcareDiscovery = lazy(() => import('./components/location/NearbyHealthcareDiscovery').then(m => ({ default: m.NearbyHealthcareDiscovery })));
+const DoctorCommunityPage = lazy(() => import('./components/doctor/DoctorCommunityPage').then(m => ({ default: m.DoctorCommunityPage })));
+const DoctorAIAssistantPage = lazy(() => import('./components/doctor/DoctorAIAssistantPage').then(m => ({ default: m.DoctorAIAssistantPage })));
 
 type View = 
   // Shared Views
@@ -49,8 +52,12 @@ type View =
   | 'admin-medical-reports' | 'admin-files' | 'admin-payments' | 'admin-notifications'
   // Doctor Views
   | 'doctor-portal' | 'doctor-appointments' | 'doctor-patients' | 'doctor-records' 
-  | 'doctor-lab' | 'doctor-prescriptions' | 'doctor-notes' | 'doctor-notifications' | 'doctor-profile'
+  | 'doctor-lab' | 'doctor-prescriptions' | 'doctor-notes' | 'doctor-community' | 'doctor-ai-assistant'
+  | 'doctor-notifications' | 'doctor-profile'
   | 'doctor-medical-reports' | 'doctor-settings'
+  // Lab & Pharmacy Partner Views
+  | 'lab-portal' | 'lab-reports' | 'lab-notifications' | 'lab-profile'
+  | 'pharmacy-portal' | 'pharmacy-notifications' | 'pharmacy-profile'
   // Patient Views
   | 'dashboard' | 'hospitals' | 'departments' | 'doctors' | 'booking' | 'payment'
   | 'patient-appointments' | 'patient-records' | 'patient-lab' | 'patient-prescriptions' 
@@ -71,14 +78,14 @@ interface ViewState {
 function PlaceholderView({ title }: { title: string }) {
   return (
     <div className="card p-12 text-center animate-fadeIn">
-      <div className="bg-blue-50 dark:bg-blue-900/20 w-16 h-16 rounded-2xl flex items-center justify-center mx-auto mb-6">
-        <Activity className="text-blue-600 dark:text-blue-400 w-8 h-8" />
+      <div className="bg-[var(--color-mist)]/50 w-16 h-16 rounded-2xl flex items-center justify-center mx-auto mb-6">
+        <Activity className="text-[var(--color-primary)] w-8 h-8" />
       </div>
-      <h2 className="text-2xl font-bold text-slate-800 dark:text-white mb-2">{title}</h2>
-      <p className="text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+      <h2 className="font-display text-2xl font-semibold text-[var(--color-ink)] mb-2">{title}</h2>
+      <p className="text-[var(--color-muted)] max-w-md mx-auto text-sm">
         This module is currently under development. Our team is working hard to bring you the best experience for {title.toLowerCase()}.
       </p>
-      <button className="btn-primary mt-8">Learn More</button>
+      <button className="btn-primary mt-8 min-h-[44px] px-6">Learn More</button>
     </div>
   );
 }
@@ -88,6 +95,8 @@ type PublicView = 'landing' | 'auth' | 'doctors' | 'hospitals' | 'services-conta
 function resolvePublicViewFromPath(): PublicView {
   if (typeof window === 'undefined') return 'landing';
   const path = window.location.pathname.toLowerCase();
+  const params = new URLSearchParams(window.location.search);
+  if (params.has('staff_activate') || params.has('invite')) return 'auth';
   if (path === '/' || path === '') return 'landing';
   if (path === '/services-contact' || path === '/services' || path.startsWith('/services/') || path === '/contact-us' || path === '/contact' || path.startsWith('/contact')) return 'services-contact';
   if (path === '/doctors' || path.startsWith('/doctors/')) return 'doctors';
@@ -95,7 +104,30 @@ function resolvePublicViewFromPath(): PublicView {
   if (path === '/about-us' || path === '/about' || path.startsWith('/about')) return 'about-us';
   if (path === '/privacy') return 'about-us';
   if (path === '/auth' || path === '/login' || path === '/admin-login') return 'auth';
+  if (
+    path.startsWith('/dashboard') ||
+    path.startsWith('/patient') ||
+    path.startsWith('/doctor') ||
+    path.startsWith('/lab') ||
+    path.startsWith('/pharmacy') ||
+    path.startsWith('/admin') ||
+    path.startsWith('/settings') ||
+    path.startsWith('/booking') ||
+    path.startsWith('/payment')
+  ) {
+    return 'auth';
+  }
   return 'not-found';
+}
+
+function resolveInitialAuthRoleFromPath(): 'patient' | 'doctor' | 'admin' | 'lab_technician' | 'pharmacist' {
+  if (typeof window === 'undefined') return 'patient';
+  const path = window.location.pathname.toLowerCase();
+  if (path === '/admin-login' || path.startsWith('/admin')) return 'admin';
+  if (path.startsWith('/lab')) return 'lab_technician';
+  if (path.startsWith('/pharmacy')) return 'pharmacist';
+  if (path.startsWith('/doctor')) return 'doctor';
+  return 'patient';
 }
 
 function getPathForPublicView(view: PublicView): string {
@@ -113,9 +145,10 @@ function getPathForPublicView(view: PublicView): string {
 }
 
 function AppContent() {
-  const { user, loading, role, loginAsDemo, signOut, signInHospitalAdmin } = useAuth();
+  const { user, loading, role, partnerStatus, signOut, signInHospitalAdmin } = useAuth();
   const [publicView, setPublicView] = useState<PublicView>(resolvePublicViewFromPath);
-  const [authRole, setAuthRole] = useState<'patient' | 'doctor' | 'admin'>('patient');
+  const [selectedPublicDepartment, setSelectedPublicDepartment] = useState<string | undefined>(undefined);
+  const [authRole, setAuthRole] = useState<'patient' | 'doctor' | 'admin' | 'lab_technician' | 'pharmacist'>(resolveInitialAuthRoleFromPath);
   const [viewState, setViewState] = useState<ViewState>({ 
     current: 'dashboard' 
   });
@@ -148,7 +181,16 @@ function AppContent() {
   // Handle Initial Role-Based Redirect
   useEffect(() => {
     if (!loading && user && role) {
-      const homeView = role === 'doctor' ? 'doctor-portal' : role === 'admin' ? 'admin-portal' : 'dashboard';
+      const homeView =
+        role === 'doctor'
+          ? 'doctor-portal'
+          : role === 'admin'
+            ? 'admin-portal'
+            : role === 'lab_technician'
+              ? 'lab-portal'
+              : role === 'pharmacist'
+                ? 'pharmacy-portal'
+                : 'dashboard';
       setViewState({ current: homeView as View });
     }
   }, [role, user, loading]);
@@ -230,7 +272,11 @@ function AppContent() {
         <div className="min-h-screen bg-slate-50 dark:bg-slate-950 p-4 sm:p-8">
           <main id="main-content">
             <FindDoctorPage 
-              onBack={() => navigateToPublicView('landing')} 
+              initialSpecialty={selectedPublicDepartment}
+              onBack={() => {
+                setSelectedPublicDepartment(undefined);
+                navigateToPublicView('landing');
+              }} 
               onSelectDoctor={(_doctorId) => {
                 setAuthRole('patient');
                 navigateToPublicView('auth');
@@ -277,11 +323,11 @@ function AppContent() {
 
     if (publicView === 'about-us') {
       return (
-        <div className="min-h-screen bg-slate-50 dark:bg-slate-950 p-4 sm:p-8">
+        <div className="min-h-screen bg-[var(--color-bg)] p-4 sm:p-8">
           <div className="max-w-7xl mx-auto">
             <button
               onClick={() => navigateToPublicView('landing')}
-              className="inline-flex items-center gap-2 text-xs font-bold text-slate-500 hover:text-blue-600 transition-colors mb-6 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 min-h-[44px]"
+              className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--color-muted)] hover:text-[var(--color-primary)] transition-colors mb-6 px-3.5 py-2 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] min-h-[44px]"
             >
               ← Back to Homepage
             </button>
@@ -319,8 +365,9 @@ function AppContent() {
           if (selectedRole) setAuthRole(selectedRole);
           navigateToPublicView('auth');
         }}
-        onNavigateToView={(view) => {
+        onNavigateToView={(view, data) => {
           if (['doctors', 'hospitals', 'services-contact', 'services', 'about-us', 'contact-us'].includes(view)) {
+            setSelectedPublicDepartment(view === 'doctors' ? data?.department : undefined);
             navigateToPublicView(view as any);
           } else {
             setAuthRole('patient');
@@ -343,19 +390,107 @@ function AppContent() {
 
     // Role-Based Routing
     if (currentRole === 'doctor') {
+      if (!isDevelopmentSkipLogin) {
+        const docAccess = masterAdminService.checkDoctorLoginAccess(currentUser?.email || '');
+        if (!docAccess.allowed) {
+          return (
+            <div className="card p-8 max-w-lg mx-auto my-12 text-center space-y-4">
+              <h2 className="font-display text-2xl font-semibold text-[var(--color-ink)]">
+                Doctor Portal Access Pending
+              </h2>
+              <p className="text-sm text-[var(--color-muted)]">
+                {docAccess.reason || 'Your doctor registration requires Master Admin approval before accessing the Doctor Portal.'}
+              </p>
+              <button
+                onClick={() => signOut()}
+                className="btn-primary px-6 py-2.5 text-xs font-semibold min-h-[44px]"
+              >
+                Sign Out
+              </button>
+            </div>
+          );
+        }
+      }
       switch (viewState.current) {
         case 'doctor-portal': return <DoctorPortal />;
         case 'doctor-appointments': return <MyAppointments />;
         case 'doctor-patients': return <DoctorPatients />;
         case 'doctor-notes': return <CaseNotes />;
+        case 'doctor-community': return <DoctorCommunityPage />;
+        case 'doctor-ai-assistant': return <DoctorAIAssistantPage />;
         case 'doctor-prescriptions': return <PrescriptionsPage />;
         case 'doctor-notifications': return <NotificationsPage />;
         case 'doctor-medical-reports': return <MedicalReportPage />;
+        case 'doctor-records': return <MedicalReportPage pageLabel="Patient Clinical Records" />;
+        case 'doctor-lab': return <DiagnosticLabPortal />;
         case 'doctor-profile': return <DoctorProfilePage />;
         case 'doctor-settings':
         case 'settings':
           return <DoctorSettingsPage />;
         default: return <DoctorPortal />;
+      }
+    }
+
+    if (currentRole === 'lab_technician') {
+      if (partnerStatus && partnerStatus !== 'active') {
+        return (
+          <div className="card p-8 max-w-lg mx-auto my-12 text-center space-y-4">
+            <h2 className="font-display text-2xl font-semibold text-[var(--color-ink)]">
+              {partnerStatus === 'revoked' ? 'Lab Partner Access Revoked' : 'Lab Partner Access Pending'}
+            </h2>
+            <p className="text-sm text-[var(--color-muted)]">
+              {partnerStatus === 'revoked'
+                ? 'Your Diagnostic Lab Partner access has been revoked by the Master Admin.'
+                : 'Your Diagnostic Lab Partner registration is awaiting Master Admin approval and RBAC permission assignment.'}
+            </p>
+            <button
+              onClick={() => signOut()}
+              className="btn-primary px-6 py-2.5 text-xs font-semibold min-h-[44px]"
+            >
+              Sign Out
+            </button>
+          </div>
+        );
+      }
+      switch (viewState.current) {
+        case 'lab-reports': return <MedicalReportPage pageLabel="Published Diagnostic Reports" />;
+        case 'lab-notifications': return <NotificationsPage />;
+        case 'lab-profile': return <ProfilePage />;
+        case 'settings': return <SettingsPage />;
+        case 'lab-portal':
+        default:
+          return <DiagnosticLabPortal />;
+      }
+    }
+
+    if (currentRole === 'pharmacist') {
+      if (partnerStatus && partnerStatus !== 'active') {
+        return (
+          <div className="card p-8 max-w-lg mx-auto my-12 text-center space-y-4">
+            <h2 className="font-display text-2xl font-semibold text-[var(--color-ink)]">
+              {partnerStatus === 'revoked' ? 'Pharmacy Partner Access Revoked' : 'Pharmacy Partner Access Pending'}
+            </h2>
+            <p className="text-sm text-[var(--color-muted)]">
+              {partnerStatus === 'revoked'
+                ? 'Your Pharmacy Partner access has been revoked by the Master Admin.'
+                : 'Your Pharmacy Partner registration is awaiting Master Admin approval and RBAC permission assignment.'}
+            </p>
+            <button
+              onClick={() => signOut()}
+              className="btn-primary px-6 py-2.5 text-xs font-semibold min-h-[44px]"
+            >
+              Sign Out
+            </button>
+          </div>
+        );
+      }
+      switch (viewState.current) {
+        case 'pharmacy-notifications': return <NotificationsPage />;
+        case 'pharmacy-profile': return <ProfilePage />;
+        case 'settings': return <SettingsPage />;
+        case 'pharmacy-portal':
+        default:
+          return <PharmacyPartnerPortal />;
       }
     }
 
@@ -384,7 +519,9 @@ function AppContent() {
             onSelectDoctor={navigateToBooking}
             onBack={() => setView('departments')}
           />
-        ) : null;
+        ) : (
+          <FindDoctorPage />
+        );
       case 'booking':
         return viewState.selectedDoctor ? (
           <BookingForm
@@ -399,7 +536,9 @@ function AppContent() {
               }))
             }
           />
-        ) : null;
+        ) : (
+          <HospitalList onSelectHospital={selectHospital} />
+        );
       case 'payment':
         return (
           <PaymentPage
@@ -423,6 +562,9 @@ function AppContent() {
       case 'patient-location-map': 
         return <NearbyHealthcareDiscovery onSelectHospitalForBooking={selectHospital} onNavigateToView={(view) => setView(view as any)} />;
       case 'telemedicine': return <TelemedicineUI onBack={() => setView('dashboard')} />;
+      case 'pharmacy': return <SmartMedicationSchedule />;
+      case 'bed-availability': return <PlaceholderView title="Bed & ICU Availability" />;
+      case 'ambulance': return <PlaceholderView title="Emergency Ambulance Dispatch" />;
       case 'settings': return <SettingsPage />;
       default: return <Dashboard onBookNew={() => setView('hospitals')} />;
     }

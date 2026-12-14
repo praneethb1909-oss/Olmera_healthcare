@@ -1,13 +1,12 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Bell, Calendar, Receipt, FileText, AlertCircle, Info, CheckCircle2, Trash2, Search, Filter, MoreVertical, Clock } from 'lucide-react';
-import { db } from '../lib/firebase';
-import { collection, query, where, getDocs, orderBy, doc, updateDoc, deleteDoc } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
 import { MedicareWaveLoader } from './common/MedicareWaveLoader';
+import { notificationService, ClinicalNotification } from '../services/notifications/notificationService';
 
 interface Notification {
   id: string;
-  type: 'appointment' | 'payment' | 'report' | 'system' | 'alert';
+  type: 'appointment' | 'payment' | 'report' | 'pharmacy' | 'system' | 'alert';
   title: string;
   description: string;
   time: any;
@@ -15,9 +14,19 @@ interface Notification {
 }
 
 export function NotificationsPage() {
-  const { user } = useAuth();
+  const { user, role } = useAuth();
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [loading, setLoading] = useState(true);
+
+  const mapClinicalToUI = (items: ClinicalNotification[]): Notification[] =>
+    items.map((n) => ({
+      id: n.id,
+      type: n.type,
+      title: n.title,
+      description: n.description,
+      time: n.createdAt,
+      isRead: n.isRead,
+    }));
 
   const loadNotifications = useCallback(async () => {
     if (!user) {
@@ -26,30 +35,30 @@ export function NotificationsPage() {
     }
     try {
       setLoading(true);
-      const q = query(
-        collection(db, 'notifications'),
-        where('user_id', '==', user.uid)
-      );
-      const querySnapshot = await getDocs(q);
-      const data = querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Notification));
-      setNotifications(data);
+      const items = await notificationService.fetchForUser(user.uid, role || 'patient');
+      setNotifications(mapClinicalToUI(items));
     } catch (error) {
       console.error('Error loading notifications:', error);
       setNotifications([]);
     } finally {
       setLoading(false);
     }
-  }, [user]);
+  }, [user, role]);
 
   useEffect(() => {
     loadNotifications();
-  }, [loadNotifications]);
+    if (!user) return;
+    return notificationService.subscribeFirestore(user.uid, role || 'patient', (items) => {
+      setNotifications(mapClinicalToUI(items));
+    });
+  }, [loadNotifications, user, role]);
 
   const getIcon = (type: Notification['type']) => {
     switch (type) {
       case 'appointment': return <Calendar className="text-blue-500" />;
       case 'payment': return <Receipt className="text-amber-500" />;
       case 'report': return <FileText className="text-purple-500" />;
+      case 'pharmacy': return <CheckCircle2 className="text-teal-500" />;
       case 'alert': return <AlertCircle className="text-red-500" />;
       case 'system': return <Info className="text-emerald-500" />;
       default: return <Bell className="text-slate-500" />;
@@ -58,10 +67,7 @@ export function NotificationsPage() {
 
   const markAllRead = async () => {
     try {
-      const updates = notifications
-        .filter(n => !n.isRead)
-        .map(n => updateDoc(doc(db, 'notifications', n.id), { isRead: true }));
-      await Promise.all(updates);
+      await notificationService.markAllRead(user?.uid, role || 'patient');
       setNotifications(notifications.map(n => ({ ...n, isRead: true })));
     } catch (error) {
       console.error('Error marking all read:', error);
@@ -70,7 +76,7 @@ export function NotificationsPage() {
 
   const deleteNotification = async (id: string) => {
     try {
-      await deleteDoc(doc(db, 'notifications', id));
+      await notificationService.deleteNotification(id);
       setNotifications(notifications.filter(n => n.id !== id));
     } catch (error) {
       console.error('Error deleting notification:', error);
@@ -80,8 +86,7 @@ export function NotificationsPage() {
   const deleteAll = async () => {
     if (!confirm('Are you sure you want to delete all notifications?')) return;
     try {
-      const deletions = notifications.map(n => deleteDoc(doc(db, 'notifications', n.id)));
-      await Promise.all(deletions);
+      await Promise.all(notifications.map(n => notificationService.deleteNotification(n.id)));
       setNotifications([]);
     } catch (error) {
       console.error('Error deleting all notifications:', error);

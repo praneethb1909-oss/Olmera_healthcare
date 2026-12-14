@@ -1,6 +1,4 @@
 import { useEffect, useState, useMemo, useCallback } from 'react';
-import { db } from '../lib/firebase';
-import { collection, query, getDocs, orderBy } from 'firebase/firestore';
 import { Building2, ChevronRight, Search, Activity, Phone, Mail, Users, MapPin, Navigation, Compass, LayoutGrid, Map } from 'lucide-react';
 import { MedicareWaveLoader } from './common/MedicareWaveLoader';
 import { locationService } from '../services/location/locationService';
@@ -8,6 +6,7 @@ import { facilitiesService } from '../services/location/facilitiesService';
 import { HEALTHCARE_FACILITIES } from '../services/location/facilitiesRegistry';
 import { UserLocation, HealthcareFacility } from '../services/location/types';
 import { OlmeraInteractiveMap } from './location/OlmeraInteractiveMap';
+import { masterAdminService } from '../services/admin/masterAdminService';
 
 interface Hospital {
   id: string;
@@ -38,10 +37,36 @@ export function HospitalList({ onSelectHospital, onBack }: HospitalListProps) {
   const [viewMode, setViewMode] = useState<'cards' | 'map'>('cards');
   const [selectedMapFacility, setSelectedMapFacility] = useState<HealthcareFacility | null>(null);
 
+  const loadHospitals = useCallback(() => {
+    const masterHospitals = masterAdminService.getHospitalDoctorCounts();
+    const mapped: Hospital[] = masterHospitals.map(({ hospital, doctorCount }) => {
+      const match = HEALTHCARE_FACILITIES.find(f =>
+        f.name.toLowerCase().includes(hospital.name.toLowerCase()) ||
+        hospital.name.toLowerCase().includes(f.name.toLowerCase()) ||
+        f.city.toLowerCase() === hospital.city.toLowerCase()
+      );
+      return {
+        id: hospital.id,
+        name: hospital.name,
+        address: match?.address || `${hospital.city} (${hospital.code})`,
+        city: hospital.city,
+        phone: match?.phone || '+91 891 274 8800',
+        email: hospital.contactEmail,
+        description: `${doctorCount} Active ${doctorCount === 1 ? 'Doctor' : 'Doctors'} • ${hospital.totalBeds} Beds • ${hospital.icuBeds} ICU Beds`,
+        image_url: match?.imageUrl || '/images/hospital-institute-800.webp',
+        latitude: match ? match.coords.latitude : 18.4520,
+        longitude: match ? match.coords.longitude : 83.6580,
+      };
+    });
+    setHospitals(mapped);
+    setLoading(false);
+  }, []);
+
   useEffect(() => {
     loadHospitals();
     acquireLocation();
-  }, []);
+    return masterAdminService.subscribe(loadHospitals);
+  }, [loadHospitals]);
 
   const acquireLocation = async () => {
     setIsLocating(true);
@@ -53,68 +78,6 @@ export function HospitalList({ onSelectHospital, onBack }: HospitalListProps) {
       setUserLocation(fallback);
     } finally {
       setIsLocating(false);
-    }
-  };
-
-  const loadHospitals = async () => {
-    try {
-      const q = query(collection(db, 'hospitals'), orderBy('name'));
-      const querySnapshot = await getDocs(q);
-      const hospitalsData = querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Hospital));
-
-      if (hospitalsData.length === 0) {
-        // Fallback to registered network hospitals
-        const registryHospitals: Hospital[] = HEALTHCARE_FACILITIES
-          .filter(f => f.type === 'hospital')
-          .map(f => ({
-            id: f.id,
-            name: f.name,
-            address: f.address,
-            city: f.city,
-            phone: f.phone,
-            email: f.email,
-            description: `${f.category.replace('_', ' ').toUpperCase()} • ${f.totalBeds} Beds • 24/7 ICU & Emergency Trauma Center`,
-            image_url: f.imageUrl || '/images/hospital-institute-800.webp',
-            latitude: f.coords.latitude,
-            longitude: f.coords.longitude
-          }));
-        setHospitals(registryHospitals);
-      } else {
-        // Enrich with coordinates from registry if available
-        const enriched = hospitalsData.map(h => {
-          const match = HEALTHCARE_FACILITIES.find(f =>
-            f.name.toLowerCase().includes(h.name.toLowerCase()) ||
-            h.name.toLowerCase().includes(f.name.toLowerCase()) ||
-            f.city.toLowerCase() === h.city.toLowerCase()
-          );
-          return {
-            ...h,
-            latitude: match ? match.coords.latitude : 18.4520,
-            longitude: match ? match.coords.longitude : 83.6580
-          };
-        });
-        setHospitals(enriched);
-      }
-    } catch (error) {
-      console.error('Error loading hospitals:', error);
-      // Fallback to registry
-      const registryHospitals: Hospital[] = HEALTHCARE_FACILITIES
-        .filter(f => f.type === 'hospital')
-        .map(f => ({
-          id: f.id,
-          name: f.name,
-          address: f.address,
-          city: f.city,
-          phone: f.phone,
-          email: f.email,
-          description: `${f.category.replace('_', ' ').toUpperCase()} • ${f.totalBeds} Beds • 24/7 ICU & Emergency Trauma Center`,
-          image_url: f.imageUrl || '/images/hospital-institute-800.webp',
-          latitude: f.coords.latitude,
-          longitude: f.coords.longitude
-        }));
-      setHospitals(registryHospitals);
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -277,7 +240,7 @@ export function HospitalList({ onSelectHospital, onBack }: HospitalListProps) {
           />
 
           {selectedMapFacility && (
-            <div className="card p-4 bg-white dark:bg-[#0A2220] border-[var(--color-line)] rounded-xl flex items-center justify-between gap-4 animate-fadeIn text-xs">
+            <div className="card p-4 border-[var(--color-line)] rounded-xl flex items-center justify-between gap-4 animate-fadeIn text-xs">
               <div>
                 <span className="text-[10px] uppercase font-bold text-[var(--color-primary)]">Selected Hospital</span>
                 <h3 className="font-display font-semibold text-base text-[var(--color-ink)]">{selectedMapFacility.name}</h3>

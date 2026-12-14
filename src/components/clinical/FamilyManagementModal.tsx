@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { 
   Users, X, Plus, User, Heart, Shield, Calendar, Phone, 
-  Trash2, Edit3, CheckCircle2 
+  Trash2, Edit3, CheckCircle2, Mail, Copy 
 } from 'lucide-react';
 import { familyService, FamilyMember, DuplicateFamilyMemberError, persistFamilyMemberToFirestore, deleteFamilyMemberFromFirestore } from '../../services/clinical/familyService';
 import { IndianPhoneInput } from '../common/IndianPhoneInput';
@@ -20,8 +20,11 @@ export function FamilyManagementModal({ isOpen, onClose, onSelectMemberForBookin
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
+  const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
+  const [inviteInfo, setInviteInfo] = useState<{ memberId: string; url: string; email: string } | null>(null);
   const [formData, setFormData] = useState({
     fullName: '',
+    email: '',
     relationship: 'Child' as FamilyMember['relationship'],
     age: 10,
     gender: 'Female' as FamilyMember['gender'],
@@ -40,8 +43,10 @@ export function FamilyManagementModal({ isOpen, onClose, onSelectMemberForBookin
   if (!isOpen) return null;
 
   const resetForm = () => {
+    setEditingMemberId(null);
     setFormData({
       fullName: '',
+      email: '',
       relationship: 'Child',
       age: 10,
       gender: 'Female',
@@ -52,6 +57,34 @@ export function FamilyManagementModal({ isOpen, onClose, onSelectMemberForBookin
     });
   };
 
+  const handleStartEdit = (m: FamilyMember) => {
+    setEditingMemberId(m.id);
+    setFormError('');
+    setFormData({
+      fullName: m.fullName,
+      email: m.email || '',
+      relationship: m.relationship,
+      age: m.age,
+      gender: m.gender,
+      bloodGroup: m.bloodGroup,
+      allergies: (m.knownAllergies || []).join(', '),
+      conditions: (m.chronicConditions || []).join(', '),
+      emergencyContactPhone: m.emergencyContactPhone || '',
+    });
+    setShowAddForm(true);
+  };
+
+  const handleInviteMember = (m: FamilyMember) => {
+    if (!user) return;
+    const res = familyService.createAccountInvitation(user.uid, m.id);
+    if (!res.success || !res.registrationUrl) {
+      setFormError(res.error || 'Add an email address on this profile before sending an invitation.');
+      return;
+    }
+    setMembers(familyService.getFamilyMembers(user.uid));
+    setInviteInfo({ memberId: m.id, url: res.registrationUrl, email: res.invitation!.email });
+  };
+
   const handleAddMember = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || saving) return;
@@ -59,22 +92,43 @@ export function FamilyManagementModal({ isOpen, onClose, onSelectMemberForBookin
     setSaving(true);
 
     try {
-      const created = familyService.addFamilyMember({
-        primaryPatientId: user.uid,
-        fullName: formData.fullName,
-        relationship: formData.relationship,
-        age: Number(formData.age),
-        gender: formData.gender,
-        bloodGroup: formData.bloodGroup,
-        knownAllergies: formData.allergies ? formData.allergies.split(',').map(s => s.trim()).filter(Boolean) : [],
-        chronicConditions: formData.conditions ? formData.conditions.split(',').map(s => s.trim()).filter(Boolean) : [],
-        ...(formData.emergencyContactPhone ? { emergencyContactPhone: formData.emergencyContactPhone } : {})
-      });
+      const allergiesArr = formData.allergies ? formData.allergies.split(',').map(s => s.trim()).filter(Boolean) : [];
+      const conditionsArr = formData.conditions ? formData.conditions.split(',').map(s => s.trim()).filter(Boolean) : [];
 
-      try {
-        await persistFamilyMemberToFirestore(user.uid, created);
-      } catch (syncErr) {
-        console.warn('[FamilyManagementModal] Family member cloud sync deferred:', syncErr);
+      let savedMember: FamilyMember | null = null;
+      if (editingMemberId) {
+        savedMember = familyService.updateFamilyMember(editingMemberId, {
+          fullName: formData.fullName,
+          email: formData.email.trim().toLowerCase() || undefined,
+          relationship: formData.relationship,
+          age: Number(formData.age),
+          gender: formData.gender,
+          bloodGroup: formData.bloodGroup,
+          knownAllergies: allergiesArr,
+          chronicConditions: conditionsArr,
+          ...(formData.emergencyContactPhone ? { emergencyContactPhone: formData.emergencyContactPhone } : {}),
+        });
+      } else {
+        savedMember = familyService.addFamilyMember({
+          primaryPatientId: user.uid,
+          fullName: formData.fullName,
+          email: formData.email.trim().toLowerCase() || undefined,
+          relationship: formData.relationship,
+          age: Number(formData.age),
+          gender: formData.gender,
+          bloodGroup: formData.bloodGroup,
+          knownAllergies: allergiesArr,
+          chronicConditions: conditionsArr,
+          ...(formData.emergencyContactPhone ? { emergencyContactPhone: formData.emergencyContactPhone } : {}),
+        });
+      }
+
+      if (savedMember) {
+        try {
+          await persistFamilyMemberToFirestore(user.uid, savedMember);
+        } catch (syncErr) {
+          console.warn('[FamilyManagementModal] Family member cloud sync deferred:', syncErr);
+        }
       }
 
       setMembers(familyService.getFamilyMembers(user.uid));
@@ -183,16 +237,32 @@ export function FamilyManagementModal({ isOpen, onClose, onSelectMemberForBookin
                           <p className="text-xs text-[var(--color-muted)] mt-0.5">
                             {m.age} Yrs • {m.gender} • Blood Group: <strong className="text-[var(--color-ink)]">{m.bloodGroup}</strong>
                           </p>
+                          {m.email && (
+                            <p className="text-[11px] text-[var(--color-muted)] mt-0.5 flex items-center gap-1">
+                              <Mail size={11} /> {m.email}
+                            </p>
+                          )}
                         </div>
 
-                        <button
-                          onClick={() => handleRemove(m)}
-                          disabled={removingId === m.id}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg opacity-0 group-hover:opacity-100 transition-opacity disabled:opacity-50"
-                          title="Remove profile"
-                        >
-                          <Trash2 size={14} />
-                        </button>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleStartEdit(m)}
+                            className="p-1.5 text-slate-400 hover:text-[var(--color-primary)] rounded-lg"
+                            title="Edit profile"
+                          >
+                            <Edit3 size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemove(m)}
+                            disabled={removingId === m.id}
+                            className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg disabled:opacity-50"
+                            title="Remove profile"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
                       </div>
 
                       {m.chronicConditions.length > 0 && (
@@ -207,22 +277,55 @@ export function FamilyManagementModal({ isOpen, onClose, onSelectMemberForBookin
                         </div>
                       )}
 
-                      <div className="pt-2 border-t border-[var(--color-line)] flex items-center justify-between">
+                      <div className="pt-2 border-t border-[var(--color-line)] flex flex-wrap items-center justify-between gap-2">
                         <span className="text-[10px] text-[var(--color-muted)]">
                           ID: {m.id}
                         </span>
-                        {onSelectMemberForBooking && (
+                        <div className="flex items-center gap-1.5">
                           <button
-                            onClick={() => {
-                              onSelectMemberForBooking(m);
-                              onClose();
-                            }}
-                            className="px-2.5 py-1 bg-[var(--color-surface-subtle)] hover:bg-[var(--color-primary)] hover:text-white rounded-lg text-xs font-semibold text-[var(--color-ink)] transition-colors"
+                            type="button"
+                            onClick={() => handleInviteMember(m)}
+                            className="px-2.5 py-1 border border-[var(--color-line)] hover:border-[var(--color-primary)] rounded-lg text-[11px] font-semibold text-[var(--color-primary)] transition-colors"
                           >
-                            Book For {m.relationship}
+                            {m.invitedAccountStatus === 'invited' ? 'Resend Invite' : 'Invite to Create Account'}
                           </button>
-                        )}
+                          {onSelectMemberForBooking && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onSelectMemberForBooking(m);
+                                onClose();
+                              }}
+                              className="px-2.5 py-1 bg-[var(--color-surface-subtle)] hover:bg-[var(--color-primary)] hover:text-white rounded-lg text-xs font-semibold text-[var(--color-ink)] transition-colors"
+                            >
+                              Book For {m.relationship}
+                            </button>
+                          )}
+                        </div>
                       </div>
+                      {inviteInfo?.memberId === m.id && (
+                        <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-[11px] space-y-1">
+                          <p className="font-semibold text-emerald-800 dark:text-emerald-200">
+                            Single-use 48h invitation generated for {inviteInfo.email}:
+                          </p>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              readOnly
+                              value={inviteInfo.url}
+                              className="flex-1 px-2 py-1 rounded bg-white dark:bg-slate-900 border border-emerald-200 text-[10px] font-mono"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => navigator.clipboard?.writeText(inviteInfo.url)}
+                              className="p-1.5 rounded bg-emerald-600 text-white"
+                              title="Copy invitation link"
+                            >
+                              <Copy size={12} />
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -231,10 +334,12 @@ export function FamilyManagementModal({ isOpen, onClose, onSelectMemberForBookin
           ) : (
             <form onSubmit={handleAddMember} className="space-y-4 animate-fadeIn">
               <div className="flex items-center justify-between pb-2 border-b border-[var(--color-line)]">
-                <h4 className="font-display font-semibold text-sm">Add New Household Member</h4>
+                <h4 className="font-display font-semibold text-sm">
+                  {editingMemberId ? 'Edit Household Member' : 'Add New Household Member'}
+                </h4>
                 <button 
                   type="button" 
-                  onClick={() => { setShowAddForm(false); setFormError(''); }} 
+                  onClick={() => { setShowAddForm(false); setFormError(''); resetForm(); }} 
                   className="text-xs text-[var(--color-muted)] hover:text-[var(--color-ink)]"
                 >
                   Cancel
@@ -262,6 +367,19 @@ export function FamilyManagementModal({ isOpen, onClose, onSelectMemberForBookin
                     className="input-field w-full text-xs font-semibold"
                     placeholder="e.g. Ramesh Rao"
                     required
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-bold uppercase tracking-wider text-[var(--color-muted)]">
+                    Email Address (For Account Invite)
+                  </label>
+                  <input
+                    type="email"
+                    value={formData.email}
+                    onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                    className="input-field w-full text-xs font-semibold"
+                    placeholder="family.member@example.com"
                   />
                 </div>
 
