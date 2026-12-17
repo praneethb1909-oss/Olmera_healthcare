@@ -709,6 +709,53 @@ async function runTestSuite() {
     );
   }
 
+  // 11. Multi-Account Doctor Profile Isolation & Auth Synchronization Tests
+  console.log('\n\x1b[36m[11/11] Testing Multi-Account Doctor Profile Isolation & Auth Sync...\x1b[0m');
+  {
+    // Simulate Dr. Suresh logging in and caching active session
+    const sureshAuth = doctorManagementService.authenticateDoctorLogin('suresh.a@olmera.health', 'senior123');
+    assert(sureshAuth.success && sureshAuth.doctor?.id === 'doc-sr-01', 'Dr. Suresh login succeeds');
+
+    // Now switch to Dr. Abhilash (pre-seeded email) while Suresh's session key is still in localStorage
+    const abhilashProfile = doctorManagementService.resolveActiveDoctor('abhilash@olmera.health', 'uid-abhilash-seed');
+    assert(
+      abhilashProfile.id === 'doc-sr-02' && abhilashProfile.email === 'abhilash@olmera.health',
+      'Resolving abhilash@olmera.health returns Dr. Abhilash instead of cached Dr. Suresh'
+    );
+
+    // Simulate Firebase Auth user with a different email/UID (e.g. Dr. D. Abhilash Naidu)
+    const firebaseAbhilash = doctorManagementService.resolveActiveDoctor(
+      'dr.abhilash.naidu@olmera.health',
+      'firebase-uid-abhilash-99',
+      {
+        displayName: 'Dr. D. Abhilash Naidu',
+        hospitalId: 'hosp-1',
+        specialization: 'Internal Medicine',
+      }
+    );
+    assert(
+      firebaseAbhilash.id === 'firebase-uid-abhilash-99' &&
+        firebaseAbhilash.fullName === 'Dr. D. Abhilash Naidu' &&
+        firebaseAbhilash.email === 'dr.abhilash.naidu@olmera.health',
+      'Firebase-authenticated Dr. D. Abhilash Naidu dynamically resolves own profile without falling back to Dr. Suresh'
+    );
+    assert(
+      firebaseAbhilash.id !== 'doc-sr-01' && firebaseAbhilash.email !== 'suresh.a@olmera.health',
+      'Zero cross-user data leakage from Dr. Suresh into Dr. Abhilash profile'
+    );
+
+    // Syncing Firestore profile updates only the authenticated doctor
+    const synced = doctorManagementService.syncAuthenticatedDoctorProfile(firebaseAbhilash.id, {
+      qualification: 'MBBS, MD (Internal Medicine)',
+      phone: '+91 98480 41209',
+    });
+    assert(
+      synced?.qualification === 'MBBS, MD (Internal Medicine)' &&
+        doctorManagementService.getDoctorById('doc-sr-01')?.fullName === 'Dr. Suresh',
+      'syncAuthenticatedDoctorProfile updates only authenticated doctor without mutating Dr. Suresh'
+    );
+  }
+
   // Summary
   console.log('\n======================================================');
   console.log(`  TEST RESULTS: ${passed} PASSED, ${failed} FAILED`);

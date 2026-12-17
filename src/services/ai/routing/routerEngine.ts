@@ -487,7 +487,7 @@ export class SmartLLMRouter {
           key,
           request.prompt,
           request.systemInstruction,
-          request.temperature ?? 0.5,
+          0.1,
           request.maxTokens ?? 1024
         );
 

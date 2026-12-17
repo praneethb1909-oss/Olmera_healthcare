@@ -5,6 +5,7 @@
   --brand-name: "Olmera Healthcare";
   --color-primary: #0C544D;      /* Deep Fern (shifted off Tailwind teal-900): brand primary */
   --color-primary-hover: #093F3A;
+  --color-primary-subtle: #E4EDEB; /* Pale Deep Fern tint for selected / subtle surfaces */
   --color-accent: #FF7A59;       /* Signal Coral: single-action accent */
   --color-accent-hover: #E86544;
   --color-coral: #FF7A59;
@@ -40,6 +41,7 @@ html.dark, body.dark {
   --color-line: #264742;
   --color-primary: #2D8A82;
   --color-primary-hover: #24726B;
+  --color-primary-subtle: #123C37; /* Subtle Deep Fern surface tint (dark theme) */
   --color-neon-cyan: #7BB5AE;
   --color-violet: #8D99BC;
   --color-rose: #E58570;

@@ -16,6 +16,17 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { notificationService } from '../notifications/notificationService';
+import { HEALTHCARE_FACILITIES } from '../location/facilitiesRegistry';
+
+export interface DiagnosticLabOption {
+  id: string;
+  name: string;
+  location: string;
+  address: string;
+  phone: string;
+  isOpen24x7: boolean;
+  diagnosticServices: string[];
+}
 
 export interface StructuredBiomarker {
   name: string;
@@ -42,6 +53,9 @@ export interface DiagnosticRequisition {
   referringDoctorName: string;
   hospitalId?: string;
   hospitalName?: string;
+  assignedLabId?: string;
+  assignedLabName?: string;
+  assignedLabLocation?: string;
   appointmentId?: string;
   testName: string;
   testNames?: string[];
@@ -221,11 +235,35 @@ export class PartnerService {
     referringDoctorName: string;
     hospitalId?: string;
     hospitalName?: string;
+    assignedLabId?: string;
+    assignedLabName?: string;
+    assignedLabLocation?: string;
     appointmentId?: string;
-    testName: string;
+    testName?: string;
+    testNames?: string[];
     doctorInstructions?: string;
     urgency?: 'routine' | 'urgent' | 'stat';
   }): DiagnosticRequisition {
+    const rawNames = [
+      ...(Array.isArray(params.testNames) ? params.testNames : []),
+      ...(params.testName ? [params.testName] : []),
+    ]
+      .map((s) => String(s || '').trim())
+      .filter(Boolean);
+
+    // Deduplicate test entries case-insensitively
+    const seen = new Set<string>();
+    const uniqueTests: string[] = [];
+    for (const t of rawNames) {
+      const key = t.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        uniqueTests.push(t);
+      }
+    }
+    const resolvedTestNames = uniqueTests.length > 0 ? uniqueTests : ['Diagnostic Panel'];
+    const resolvedTestName = resolvedTestNames.join(', ');
+
     const list = this.getRequisitions();
     const now = new Date().toISOString();
     const newReq: DiagnosticRequisition = {
@@ -236,9 +274,12 @@ export class PartnerService {
       referringDoctorName: params.referringDoctorName,
       hospitalId: params.hospitalId || 'hosp-01',
       hospitalName: params.hospitalName || 'Olmera Healthcare',
+      ...(params.assignedLabId ? { assignedLabId: params.assignedLabId } : {}),
+      ...(params.assignedLabName ? { assignedLabName: params.assignedLabName } : {}),
+      ...(params.assignedLabLocation ? { assignedLabLocation: params.assignedLabLocation } : {}),
       ...(params.appointmentId ? { appointmentId: params.appointmentId } : {}),
-      testName: params.testName,
-      testNames: [params.testName],
+      testName: resolvedTestName,
+      testNames: resolvedTestNames,
       ...(params.doctorInstructions ? { doctorInstructions: params.doctorInstructions } : {}),
       urgency: params.urgency || 'routine',
       status: 'pending',
@@ -252,7 +293,9 @@ export class PartnerService {
           actorId: params.referringDoctorId,
           actorRole: 'doctor',
           actorName: params.referringDoctorName,
-          note: 'Laboratory test requisition submitted by ordering physician.',
+          note: params.assignedLabName
+            ? `Laboratory test requisition (${resolvedTestNames.length} test${resolvedTestNames.length > 1 ? 's' : ''}) assigned to ${params.assignedLabName}.`
+            : 'Laboratory test requisition submitted by ordering physician.',
         },
       ],
     };
@@ -481,6 +524,68 @@ export class PartnerService {
       status: b.isAbnormal ? 'high' : 'normal'
     }));
     return this.uploadDiagnosticReport(id, normalized, 'Laboratory test analysis concluded.');
+  }
+
+  getRequisitionsForPatient(patientId: string): DiagnosticRequisition[] {
+    if (!patientId) return [];
+    return this.getRequisitions().filter(r => r.patientId === patientId);
+  }
+
+  searchDiagnosticLabs(queryText = ''): DiagnosticLabOption[] {
+    const q = queryText.trim().toLowerCase();
+    const labs = HEALTHCARE_FACILITIES.filter(f => f.type === 'diagnostic_lab').map(f => ({
+      id: f.id,
+      name: f.name,
+      location: `${f.city}, ${f.district}`,
+      address: f.address,
+      phone: f.phone,
+      isOpen24x7: f.isOpen24x7,
+      diagnosticServices: f.diagnosticServices || [],
+    }));
+    if (!q) return labs;
+    return labs.filter(lab =>
+      lab.name.toLowerCase().includes(q) ||
+      lab.id.toLowerCase().includes(q) ||
+      lab.location.toLowerCase().includes(q) ||
+      lab.address.toLowerCase().includes(q)
+    );
+  }
+
+  assignRequisitionToLab(
+    requisitionId: string,
+    lab: { id: string; name: string; location: string },
+    actorName = 'Ordering Physician'
+  ): DiagnosticRequisition | null {
+    const list = this.getRequisitions();
+    const item = list.find(r => r.id === requisitionId);
+    if (!item) return null;
+
+    const now = new Date().toISOString();
+    item.assignedLabId = lab.id;
+    item.assignedLabName = lab.name;
+    item.assignedLabLocation = lab.location;
+    item.auditTrail = [
+      ...(item.auditTrail || []),
+      {
+        timestamp: now,
+        status: item.status,
+        actorRole: 'doctor',
+        actorName,
+        note: `Assigned requisition to ${lab.name} (${lab.location}).`,
+      },
+    ];
+    this.saveRequisitions(list);
+
+    if (isFirebaseConfigured) {
+      updateDoc(doc(db, 'lab_requisitions', item.id), {
+        assignedLabId: lab.id,
+        assignedLabName: lab.name,
+        assignedLabLocation: lab.location,
+        auditTrail: item.auditTrail,
+      }).catch(e => console.warn('Firestore lab assignment update warning:', e));
+    }
+
+    return item;
   }
 }
 

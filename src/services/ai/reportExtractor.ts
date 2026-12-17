@@ -127,6 +127,102 @@ const CLINICAL_BENCHMARKS: Record<string, {
       te: 'TSH: థైరాయిడ్ గ్రంధి పనితీరు మరియు జీవక్రియ నియంత్రణను సూచిస్తుంది.',
       hi: 'TSH: थायरॉयड ग्रंथि और मेटाबॉलिज्म की कार्यप्रणाली को नियंत्रित करता है।'
     }
+  },
+  'ldl cholesterol': {
+    category: 'Lipid',
+    unit: 'mg/dL',
+    min: 0,
+    max: 100,
+    display: '< 100 mg/dL',
+    layman: {
+      en: 'Low-density lipoprotein cholesterol; elevated levels increase atherosclerotic cardiovascular risk.',
+      te: 'LDL కొలెస్ట్రాల్: అధిక స్థాయిలు గుండె మరియు రక్తనాళాల ప్రమాదాన్ని పెంచుతాయి.',
+      hi: 'LDL कोलेस्ट्रॉल: उच्च स्तर हृदय और रक्त वाहिकाओं के जोखिम को बढ़ाता है।'
+    }
+  },
+  'hdl cholesterol': {
+    category: 'Lipid',
+    unit: 'mg/dL',
+    min: 40,
+    max: 90,
+    display: '>= 40 mg/dL',
+    layman: {
+      en: 'High-density lipoprotein cholesterol that helps clear excess lipids from arteries.',
+      te: 'HDL కొలెస్ట్రాల్: రక్తనాళాల నుండి అదనపు కొవ్వును తొలగించడంలో సహాయపడుతుంది.',
+      hi: 'HDL कोलेस्ट्रॉल: धमनियों से अतिरिक्त वसा को साफ करने में मदद करता है।'
+    }
+  },
+  'triglycerides': {
+    category: 'Lipid',
+    unit: 'mg/dL',
+    min: 0,
+    max: 150,
+    display: '< 150 mg/dL',
+    layman: {
+      en: 'Circulating blood fats influenced by carbohydrate and lipid metabolism.',
+      te: 'ట్రైగ్లిజరైడ్స్: రక్తంలో ఉండే కొవ్వుల స్థాయిని సూచిస్తుంది.',
+      hi: 'ट्राइग्लिसराइड्स: रक्त में वसा के स्तर को दर्शाता है।'
+    }
+  },
+  'egfr': {
+    category: 'Renal',
+    unit: 'mL/min/1.73m2',
+    min: 60,
+    max: 120,
+    display: '>= 60 mL/min/1.73m2',
+    layman: {
+      en: 'Estimated glomerular filtration rate measuring overall kidney filtration capacity.',
+      te: 'eGFR: మూత్రపిండాల వడపోత సామర్థ్యాన్ని అంచనా వేస్తుంది.',
+      hi: 'eGFR: किडनी की छानने की क्षमता का अनुमान लगाता है।'
+    }
+  },
+  'alt': {
+    category: 'Liver',
+    unit: 'U/L',
+    min: 7,
+    max: 56,
+    display: '7 - 56 U/L',
+    layman: {
+      en: 'Alanine aminotransferase enzyme reflecting hepatocellular integrity.',
+      te: 'ALT: కాలేయ ఆరోగ్యాన్ని సూచించే ముఖ్యమైన ఎంజైమ్.',
+      hi: 'ALT: लिवर के स्वास्थ्य को दर्शाने वाला प्रमुख एंजाइम।'
+    }
+  },
+  'ast': {
+    category: 'Liver',
+    unit: 'U/L',
+    min: 10,
+    max: 40,
+    display: '10 - 40 U/L',
+    layman: {
+      en: 'Aspartate aminotransferase enzyme evaluated alongside ALT for liver function.',
+      te: 'AST: కాలేయ పనితీరును అంచనా వేసే ఎంజైమ్.',
+      hi: 'AST: लिवर की कार्यप्रणाली को मापने वाला एंजाइम।'
+    }
+  },
+  'wbc': {
+    category: 'Hematology',
+    unit: 'cells/uL',
+    min: 4000,
+    max: 11000,
+    display: '4,000 - 11,000 /uL',
+    layman: {
+      en: 'White blood cell count reflecting immune response and infection status.',
+      te: 'తెల్ల రక్త కణాలు: రోగనిరోధక శక్తి మరియు ఇన్ఫెక్షన్ స్థితిని సూచిస్తాయి.',
+      hi: 'श्वेत रक्त कोशिकाएं: प्रतिरक्षा प्रतिक्रिया और संक्रमण की स्थिति दर्शाती हैं।'
+    }
+  },
+  'vitamin d': {
+    category: 'Metabolic',
+    unit: 'ng/mL',
+    min: 30,
+    max: 100,
+    display: '30 - 100 ng/mL',
+    layman: {
+      en: '25-hydroxy vitamin D essential for bone mineralization and immune regulation.',
+      te: 'విటమిన్ D: ఎముకల బలం మరియు రోగనిరోధక శక్తికి అవసరం.',
+      hi: 'विटामिन D: हड्डियों की मजबूती और प्रतिरक्षा के लिए आवश्यक।'
+    }
   }
 };
 
@@ -137,8 +233,8 @@ export function extractReportBiomarkers(reportText: string, reportTitle: string 
 
   // Parse known biomarkers
   for (const [key, benchmark] of Object.entries(CLINICAL_BENCHMARKS)) {
-    // Regex looking for biomarker name followed by numeric value
-    const regex = new RegExp(`${key}[^0-9]*?([0-9]+(?:\\.[0-9]+)?)`, 'i');
+    // Regex looking for whole-word biomarker name followed by numeric value on the same line
+    const regex = new RegExp(`\\b${key}\\b[^\\n0-9]*?([0-9]+(?:\\.[0-9]+)?)`, 'i');
     const match = normalized.match(regex);
 
     if (match) {
@@ -174,53 +270,25 @@ export function extractReportBiomarkers(reportText: string, reportTitle: string 
     }
   }
 
-  // Fallback realistic panel if reportText is unstructured
-  if (biomarkers.length === 0) {
-    biomarkers.push(
-      {
-        testName: 'Fasting Blood Glucose',
-        category: 'Metabolic',
-        value: 128,
-        unit: 'mg/dL',
-        referenceRange: { min: 70, max: 99, display: '70 - 99 mg/dL' },
-        status: 'high',
-        laymanExplanation: CLINICAL_BENCHMARKS['fasting blood glucose'].layman,
-        clinicalRecommendation: 'Mild hyperglycemia noted. Review with endocrinologist or diabetologist.'
-      },
-      {
-        testName: 'HbA1c (Glycated Hemoglobin)',
-        category: 'Metabolic',
-        value: 6.8,
-        unit: '%',
-        referenceRange: { min: 4.0, max: 5.6, display: '4.0 - 5.6 %' },
-        status: 'high',
-        laymanExplanation: CLINICAL_BENCHMARKS['hba1c'].layman,
-        clinicalRecommendation: 'Indicates pre-diabetes or managed diabetic control. Continue prescribed oral hypoglycemics.'
-      },
-      {
-        testName: 'Serum Creatinine',
-        category: 'Renal',
-        value: 0.9,
-        unit: 'mg/dL',
-        referenceRange: { min: 0.6, max: 1.2, display: '0.6 - 1.2 mg/dL' },
-        status: 'normal',
-        laymanExplanation: CLINICAL_BENCHMARKS['serum creatinine'].layman,
-        clinicalRecommendation: 'Normal kidney filtration function verified.'
-      },
-      {
-        testName: 'Hemoglobin',
-        category: 'Hematology',
-        value: 14.2,
-        unit: 'g/dL',
-        referenceRange: { min: 12.0, max: 16.5, display: '12.0 - 16.5 g/dL' },
-        status: 'normal',
-        laymanExplanation: CLINICAL_BENCHMARKS['hemoglobin'].layman,
-        clinicalRecommendation: 'Optimal oxygen-carrying blood count.'
-      }
-    );
-    alerts.push('FASTING BLOOD GLUCOSE: 128 mg/dL is elevated above normal threshold (70-99 mg/dL).');
-    alerts.push('HBA1C: 6.8% indicates moderate elevation requiring follow-up.');
-  }
+  // Dynamically build summary exclusively from the biomarkers extracted from reportText
+  const abnormalCount = biomarkers.filter(b => b.status !== 'normal').length;
+  const normalCount = biomarkers.length - abnormalCount;
+  const highlightedList = biomarkers
+    .map(b => `${b.testName}: ${b.value} ${b.unit} (${b.status})`)
+    .join('; ');
+
+  const overallSummary =
+    biomarkers.length === 0
+      ? {
+          en: `No structured numeric biomarkers were detected in the uploaded content of "${reportTitle}". Review the source document directly or upload a text-readable lab report/image for quantitative extraction.`,
+          te: `"${reportTitle}" నివేదికలో సంఖ్యాత్మక బయోమార్కర్లు గుర్తించబడలేదు. దయచేసి మూల పత్రాన్ని పరిశీలించండి.`,
+          hi: `"${reportTitle}" रिपोर्ट में कोई संख्यात्मक बायोमार्कर नहीं मिला। कृपया मूल दस्तावेज़ की समीक्षा करें।`,
+        }
+      : {
+          en: `Extracted ${biomarkers.length} biomarker(s) from "${reportTitle}" (${normalCount} within reference range, ${abnormalCount} out-of-range): ${highlightedList}.`,
+          te: `"${reportTitle}" నుండి ${biomarkers.length} బయోమార్కర్లు గుర్తించబడ్డాయి (${normalCount} సాధారణం, ${abnormalCount} పరిధి వెలుపల): ${highlightedList}.`,
+          hi: `"${reportTitle}" से ${biomarkers.length} बायोमार्कर निकाले गए (${normalCount} सामान्य, ${abnormalCount} सीमा से बाहर): ${highlightedList}.`,
+        };
 
   return {
     reportId: `rep-${Date.now()}`,
@@ -229,11 +297,7 @@ export function extractReportBiomarkers(reportText: string, reportTitle: string 
     laboratoryName: 'Olmera Diagnostic Center (NABL Accredited)',
     biomarkers: biomarkers,
     criticalAlerts: alerts,
-    overallSummary: {
-      en: 'The diagnostic report shows optimal renal and hematological health. However, glucose indices (Fasting Glucose: 128 mg/dL, HbA1c: 6.8%) are elevated, indicating the need for glycemic management.',
-      te: 'ఈ నివేదిక ప్రకారం మూత్రపిండాలు మరియు రక్త కణాల స్థాయి బాగుంది. అయితే రక్తంలో చక్కెర పరిమాణం అధికంగా ఉన్నందున వైద్యుల పర్యవేక్షణ అవసరం.',
-      hi: 'रिपोर्ट से पता चलता है कि किडनी और हीमोग्लोबिन स्तर सामान्य हैं। हालांकि, ग्लूकोज का स्तर बढ़ा हुआ है जिसके लिए डॉक्टर से परामर्श जरूरी है।'
-    }
+    overallSummary,
   };
 }
 
@@ -258,7 +322,7 @@ export async function analyzeReportWithLLM(
     const res = await router.completePrompt({
       prompt,
       systemInstruction: 'You are an Olmera AI Clinical Pathologist. Explain laboratory biomarkers clearly and accurately.',
-      temperature: 0.5,
+      temperature: 0.1,
       maxTokens: 1024,
       taskType: 'clinical_summary'
     });

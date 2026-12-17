@@ -230,7 +230,7 @@ export async function parsePrescriptionWithLLM(
     const res = await router.completePrompt({
       prompt,
       systemInstruction: 'You are an Olmera AI Clinical Pharmacist. Extract all medications accurately into valid JSON. Output strictly the raw JSON array without markdown formatting.',
-      temperature: 0.5,
+      temperature: 0.1,
       maxTokens: 1024,
       taskType: 'prescription_ocr'
     });

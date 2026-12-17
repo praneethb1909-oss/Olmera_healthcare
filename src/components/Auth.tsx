@@ -94,6 +94,10 @@ export function Auth({ onBack, initialRole = 'patient', onSwitchToHospitalAdmin 
   const [otpSecondsLeft, setOtpSecondsLeft] = useState(OTP_VALIDITY_SECONDS);
   const [fullName, setFullName] = useState('');
   const [role, setRole] = useState<'patient' | 'doctor' | 'admin' | string>(initialRole);
+
+  useEffect(() => {
+    setRole(initialRole);
+  }, [initialRole]);
   const [doctorHierarchyRole, setDoctorHierarchyRole] = useState<'senior_consultant' | 'junior_resident'>('junior_resident');
   const [doctorSpecialization, setDoctorSpecialization] = useState('General Medicine');
   const [doctorLicenseNumber, setDoctorLicenseNumber] = useState('');

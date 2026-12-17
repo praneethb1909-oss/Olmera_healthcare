@@ -420,7 +420,8 @@ export async function callLlmWithAdapter(params: {
   userMessage: string;
   temperature?: number;
 }): Promise<LlmAdapterResult> {
-  const temperature = Math.min(0.2, Math.max(0, params.temperature ?? 0.1));
+  // Fixed clinical temperature (0.1) — cannot be modified by callers
+  const temperature = 0.1;
 
   if (params.provider === 'gemini') {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(

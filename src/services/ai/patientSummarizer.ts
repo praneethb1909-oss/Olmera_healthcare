@@ -253,7 +253,7 @@ Output only the drafted document content.`;
     const res = await router.completePrompt({
       prompt,
       systemInstruction: 'You are an Olmera AI Clinical Documentation Assistant. Generate professional, accredited clinical letters and certificates.',
-      temperature: 0.5,
+      temperature: 0.1,
       maxTokens: 1024,
       taskType: 'clinical_summary'
     });

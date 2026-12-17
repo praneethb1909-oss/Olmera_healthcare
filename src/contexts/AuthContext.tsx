@@ -139,6 +139,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const establishAuthenticatedSession = (authRole: AppUserRole, email: string, fullName?: string, customHospitalId?: string) => {
     const cleanEmail = String(email || '').trim().toLowerCase();
     if (!cleanEmail) return;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem('olmera_active_doctor_profile');
+      }
+    } catch {
+      // ignore storage errors
+    }
     const displayName = fullName || cleanEmail.split('@')[0];
     const uid = `auth-${authRole}-${cleanEmail.replace(/[^a-z0-9]/g, '_')}`;
 
@@ -391,6 +398,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const cleanEmail = String(email || '').trim().toLowerCase();
     if (!cleanEmail || !String(password || '').trim()) {
       return { error: new Error('Email and password are required.') };
+    }
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem('olmera_active_doctor_profile');
+      }
+    } catch {
+      // ignore storage errors
     }
 
     if (!isFirebaseConfigured) {

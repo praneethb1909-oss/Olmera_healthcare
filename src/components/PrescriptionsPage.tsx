@@ -6,6 +6,8 @@ import {
   Pill, Plus, Search, Edit2, History, Save, X, Trash2, AlertCircle, TestTube2, CheckCircle2
 } from 'lucide-react';
 import { partnerService } from '../services/clinical/partnerService';
+import { masterAdminService } from '../services/admin/masterAdminService';
+import { OrderLabTestModal } from './clinical/OrderLabTestModal';
 import { pharmacyOrderService, FulfillmentType } from '../services/clinical/pharmacyOrderService';
 import { processClinicalFileUpload } from '../services/storage/clinicalStorage';
 import { MedicalBackground } from './MedicalBackground';
@@ -83,57 +85,91 @@ export function PrescriptionsPage() {
   const [customFreqIds, setCustomFreqIds] = useState<Record<string, boolean>>({});
   const [customDurIds, setCustomDurIds] = useState<Record<string, boolean>>({});
   const [showLabModal, setShowLabModal] = useState(false);
-  const [labPatientId, setLabPatientId] = useState('');
-  const [labTestName, setLabTestName] = useState('');
-  const [labInstructions, setLabInstructions] = useState('');
-  const [labUrgency, setLabUrgency] = useState<'routine' | 'urgent' | 'stat'>('routine');
   const [labNotice, setLabNotice] = useState<string | null>(null);
-
-  const handleOrderLabTest = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!labPatientId || !labTestName.trim()) return;
-    const pInfo = patients.find(p => p.id === labPatientId);
-    const req = partnerService.createRequisition({
-      patientId: labPatientId,
-      patientName: pInfo?.full_name || 'Patient',
-      referringDoctorId: doctorId || user?.uid || 'doc-1',
-      referringDoctorName: doctorName || 'Doctor',
-      testName: labTestName.trim(),
-      doctorInstructions: labInstructions.trim() || undefined,
-      urgency: labUrgency,
-    });
-    setLabNotice(`Lab test request (${req.id}) sent for ${pInfo?.full_name || 'patient'}.`);
-    setShowLabModal(false);
-    setLabPatientId('');
-    setLabTestName('');
-    setLabInstructions('');
-    setLabUrgency('routine');
-    setTimeout(() => setLabNotice(null), 4000);
-  };
 
   const loadData = useCallback(async () => {
     if (!user) return;
     try {
       setLoading(true);
+      let drId = user.uid;
+      let drName = user.displayName || 'Doctor';
+
       const drSnap = await getDocs(query(collection(db, 'doctors'), where('user_id', '==', user.uid)));
-      let drId = '';
-      let drName = 'Doctor';
       if (!drSnap.empty) {
         drId = drSnap.docs[0].id;
-        drName = drSnap.docs[0].data().name;
-        setDoctorId(drId);
-        setDoctorName(drName);
+        drName = drSnap.docs[0].data().name || drName;
+      } else if (user.email) {
+        const emailSnap = await getDocs(query(collection(db, 'doctors'), where('email', '==', user.email)));
+        if (!emailSnap.empty) {
+          drId = emailSnap.docs[0].id;
+          drName = emailSnap.docs[0].data().name || drName;
+        } else {
+          const directDoc = await getDoc(doc(db, 'doctors', user.uid));
+          if (directDoc.exists()) {
+            drId = directDoc.id;
+            drName = directDoc.data().name || drName;
+          }
+        }
+      }
+      setDoctorId(drId);
+      setDoctorName(drName);
+
+      const patientMap = new Map<string, any>();
+
+      // 1. Load patients from Firestore patients collection
+      try {
+        const allPatientsSnap = await getDocs(collection(db, 'patients'));
+        allPatientsSnap.docs.forEach((pDoc) => {
+          const data = pDoc.data();
+          if (data?.full_name) {
+            patientMap.set(pDoc.id, { id: pDoc.id, ...data });
+          }
+        });
+      } catch (patientErr) {
+        console.warn('Could not list all patients collection:', patientErr);
       }
 
+      // 2. Merge patients referenced in this doctor's appointments
       const aptsSnap = await getDocs(query(collection(db, 'appointments'), where('doctor_id', '==', drId)));
-      const pIds = Array.from(new Set(aptsSnap.docs.map(d => d.data().patient_id)));
-
-      const pList: any[] = [];
-      for (const pid of pIds) {
-        if (!pid) continue;
-        const pDoc = await getDoc(doc(db, 'patients', pid));
-        if (pDoc.exists()) pList.push({ id: pDoc.id, ...pDoc.data() });
+      for (const aptDoc of aptsSnap.docs) {
+        const aptData = aptDoc.data();
+        const pid = aptData.patient_id;
+        if (!pid || patientMap.has(pid)) continue;
+        try {
+          const pDoc = await getDoc(doc(db, 'patients', pid));
+          if (pDoc.exists()) {
+            patientMap.set(pDoc.id, { id: pDoc.id, ...pDoc.data() });
+            continue;
+          }
+        } catch {
+          // Fall back to appointment metadata
+        }
+        const fallbackName = aptData.patient_name || aptData.patient?.full_name;
+        if (fallbackName) {
+          patientMap.set(pid, {
+            id: pid,
+            full_name: fallbackName,
+            phone: aptData.patient_phone || aptData.patient?.phone || '',
+            email: aptData.patient_email || '',
+          });
+        }
       }
+
+      // 3. Merge registered patients from masterAdminService fallback
+      masterAdminService.getPatients().forEach((mp) => {
+        if (mp.id && mp.fullName && !patientMap.has(mp.id)) {
+          patientMap.set(mp.id, {
+            id: mp.id,
+            full_name: mp.fullName,
+            phone: mp.phone || '',
+            email: mp.email || '',
+          });
+        }
+      });
+
+      const pList = Array.from(patientMap.values()).sort((a, b) =>
+        String(a.full_name || '').localeCompare(String(b.full_name || ''), undefined, { sensitivity: 'base' })
+      );
       setPatients(pList);
 
       const presSnap = await getDocs(
@@ -1040,87 +1076,19 @@ export function PrescriptionsPage() {
           )}
         </>
       )}
-      {showLabModal && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[var(--color-surface)] border border-[var(--color-line)] rounded-3xl shadow-2xl w-full max-w-md p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-[var(--color-line)] pb-3">
-              <h3 className="font-display text-xl font-semibold text-[var(--color-ink)]">
-                Order Laboratory Test
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowLabModal(false)}
-                className="p-1.5 rounded-xl text-[var(--color-muted)] hover:text-[var(--color-ink)]"
-              >
-                <X size={18} />
-              </button>
-            </div>
-            <form onSubmit={handleOrderLabTest} className="space-y-4">
-              <div>
-                <label className="text-xs font-semibold text-[var(--color-ink)] block mb-1">Patient *</label>
-                <select
-                  required
-                  value={labPatientId}
-                  onChange={(e) => setLabPatientId(e.target.value)}
-                  className="input-field w-full"
-                >
-                  <option value="">Select Patient...</option>
-                  {patients.map(p => (
-                    <option key={p.id} value={p.id}>{p.full_name}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="text-xs font-semibold text-[var(--color-ink)] block mb-1">Requested Test(s) *</label>
-                <input
-                  type="text"
-                  required
-                  value={labTestName}
-                  onChange={(e) => setLabTestName(e.target.value)}
-                  placeholder="e.g., HbA1c, Complete Blood Picture"
-                  className="input-field w-full"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-semibold text-[var(--color-ink)] block mb-1">Urgency</label>
-                <select
-                  value={labUrgency}
-                  onChange={(e) => setLabUrgency(e.target.value as 'routine' | 'urgent' | 'stat')}
-                  className="input-field w-full"
-                >
-                  <option value="routine">Routine</option>
-                  <option value="urgent">Urgent</option>
-                  <option value="stat">STAT (Immediate)</option>
-                </select>
-              </div>
-              <div>
-                <label className="text-xs font-semibold text-[var(--color-ink)] block mb-1">Doctor Instructions</label>
-                <textarea
-                  value={labInstructions}
-                  onChange={(e) => setLabInstructions(e.target.value)}
-                  placeholder="Optional fasting or sample collection instructions..."
-                  className="input-field w-full min-h-[80px]"
-                />
-              </div>
-              <div className="flex gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowLabModal(false)}
-                  className="btn-outline flex-1 py-2.5 text-xs font-semibold min-h-[44px]"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="btn-primary flex-1 py-2.5 text-xs font-semibold min-h-[44px]"
-                >
-                  Submit Lab Request
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <OrderLabTestModal
+        isOpen={showLabModal}
+        onClose={() => setShowLabModal(false)}
+        patients={patients}
+        loadingPatients={loading}
+        referringDoctorId={doctorId || user?.uid || 'doc-1'}
+        referringDoctorName={doctorName || 'Doctor'}
+        onSubmitted={(req) => {
+          const labSuffix = req.assignedLabName ? ` • Assigned to ${req.assignedLabName}` : '';
+          setLabNotice(`Lab test request (${req.id}) sent for ${req.patientName}${labSuffix}.`);
+          setTimeout(() => setLabNotice(null), 5000);
+        }}
+      />
     </div>
   );
 }

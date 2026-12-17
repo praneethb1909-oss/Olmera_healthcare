@@ -4,8 +4,10 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "test": "tsx src/services/tests/runClinicalTests.ts && tsx src/services/tests/runLocationTests.ts && tsx src/services/tests/runSecurityTests.ts && tsx src/services/tests/runMasterAdminTests.ts && tsx src/services/tests/runMobileAndE2EETests.ts && tsx src/services/tests/runTelecallingTests.ts && tsx src/services/tests/runSlotManagementTests.ts && tsx src/services/tests/runPrescriptionTests.ts && tsx src/services/tests/runE2EWorkflowTests.ts",
+    "test": "tsx src/services/tests/runClinicalTests.ts && tsx src/services/tests/runLocationTests.ts && tsx src/services/tests/runSecurityTests.ts && tsx src/services/tests/runMasterAdminTests.ts && tsx src/services/tests/runMobileAndE2EETests.ts && tsx src/services/tests/runTelecallingTests.ts && tsx src/services/tests/runSlotManagementTests.ts && tsx src/services/tests/runPrescriptionTests.ts && tsx src/services/tests/runE2EWorkflowTests.ts && tsx src/services/tests/runOlmeraAITests.ts",
+    "test:ai": "tsx src/services/tests/runOlmeraAITests.ts",
     "test:e2e": "tsx src/services/tests/runE2EWorkflowTests.ts",
+    "test:doctor-ai": "tsx src/services/tests/runDoctorAIAssistantTests.ts",
     "test:prescriptions": "tsx src/services/tests/runPrescriptionTests.ts",
     "test:slots": "tsx src/services/tests/runSlotManagementTests.ts",
     "test:telecalling": "tsx src/services/tests/runTelecallingTests.ts",

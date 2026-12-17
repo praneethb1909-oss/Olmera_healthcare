@@ -42,3 +42,12 @@ PUBLIC_APP_URL=https://olmera-healthcare.vercel.app
    npm run build
    ```
 4. Verify Twilio Voice webhook reaches `https://<your-domain>/api/telecalling/webhook` with valid `X-Twilio-Signature`.
+
+## Persistent Doctor Phone Verification & Number Change Flow
+
+- **One-Time Verification Persistence**:
+  - Once a doctor completes 6-digit SMS OTP verification (`action: 'verify-otp'`), `/api/telecalling/doctor-phone` persists `verified: true` in `telephony_private_contacts/{uid}` and `phoneVerified: true`, `phoneMasked`, and `phoneVerifiedAt` on the doctor's `doctors` record (resolved by `doc(uid)`, `where('user_id', '==', uid)`, or `where('email', '==', email)`).
+  - The client (`telecallingClient.ts`) also caches the confirmed status per UID (`olmera_doctor_phone_status_v1_{uid}`) and syncs to Firestore so subsequent logins, browser reloads, and serverless cold starts permanently suppress the verification popup.
+- **Changing a Verified Phone Number**:
+  - Confirmed doctors can view their current masked calling line and click **Change Number** in the `DoctorPortal` header or **Change Verified Phone Number** in `DoctorProfilePage`.
+  - Initiating a change (`action: 'reverify-start'`) logs an audit event while preserving the existing confirmed phone number until the new number successfully completes 6-digit OTP verification. Cancelling the modal never reverts the doctor to unverified.

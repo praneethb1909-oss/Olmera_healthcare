@@ -5,7 +5,7 @@ import {
   OlmeraLockIcon, OlmeraSunIcon, OlmeraMoonIcon, OlmeraMenuIcon, OlmeraCloseIcon,
   OlmeraCheckIcon, OlmeraVideoIcon, OlmeraRecordIcon, OlmeraBedIcon,
   OlmeraPhoneIcon, OlmeraSpecialistIcon, OlmeraNeuroIcon, OlmeraOrthoIcon,
-  OlmeraCareRingIcon
+  OlmeraCareRingIcon, OlmeraLabIcon, OlmeraPharmacyIcon
 } from './icons/OlmeraIcons';
 import { OlmeraWordmark } from './brand/OlmeraWordmark';
 import { TrustFallback } from './3d/SceneFallbacks';
@@ -14,7 +14,7 @@ import { masterAdminService, SpecialityCount, MasterDoctorRecord } from '../serv
 const ClinicalTrustScene = lazy(() => import('./3d/ClinicalTrustScene'));
 
 interface LandingPageProps {
-  onOpenAuth: (role?: 'patient' | 'doctor' | 'admin') => void;
+  onOpenAuth: (role?: 'patient' | 'doctor' | 'admin' | 'lab_technician' | 'pharmacist') => void;
   onNavigateToView?: (view: string, data?: any) => void;
 }
 
@@ -549,13 +549,54 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
 
                   <button
                     onClick={() => onOpenAuth('admin')}
-                    className="p-3 rounded-2xl bg-[var(--color-surface)] border border-[var(--color-line)] hover:border-[var(--color-primary)] transition-all flex items-center gap-2.5 text-left min-h-[48px]"
+                    className="p-3 rounded-2xl bg-[var(--color-surface)] border border-[var(--color-line)] hover:border-[var(--color-primary)] transition-all flex items-center gap-2.5 text-left min-h-[48px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] focus-visible:ring-offset-2"
                   >
                     <OlmeraHospitalIcon className="text-[var(--color-primary)] shrink-0" size={16} />
                     <div>
                       <p className="font-semibold text-xs text-[var(--color-ink)] font-ui">Master Admin Portal</p>
                       <p className="text-[10px] text-[var(--color-muted)] font-ui">Credits & Governance</p>
                     </div>
+                  </button>
+                </div>
+
+                {/* Partner Role-Specific Logins: Lab Staff & Pharmacy */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5" role="group" aria-label="Partner Portal Logins">
+                  <button
+                    type="button"
+                    data-testid="lab-staff-login-btn"
+                    onClick={() => onOpenAuth('lab_technician')}
+                    aria-label="Lab Staff Login — Diagnostics and lab report portal"
+                    className="p-3.5 rounded-2xl bg-[var(--color-surface)] border border-[var(--color-line)] hover:border-[var(--color-primary)] hover:bg-[var(--color-surface-subtle)]/70 transition-all flex items-center justify-between gap-2.5 text-left min-h-[52px] group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] focus-visible:ring-offset-2"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="w-8 h-8 rounded-xl bg-[var(--color-mist)] text-[var(--color-primary)] flex items-center justify-center shrink-0">
+                        <OlmeraLabIcon size={16} />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="font-semibold text-xs text-[var(--color-ink)] font-ui truncate">Lab Staff Login</p>
+                        <p className="text-[10px] text-[var(--color-muted)] font-ui truncate">Diagnostics & lab report portal</p>
+                      </div>
+                    </div>
+                    <OlmeraArrowRightIcon size={14} className="text-[var(--color-muted)] group-hover:text-[var(--color-primary)] group-hover:translate-x-0.5 transition-all shrink-0" />
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="pharmacy-login-btn"
+                    onClick={() => onOpenAuth('pharmacist')}
+                    aria-label="Pharmacy Login — Prescription fulfillment and pickup OTP"
+                    className="p-3.5 rounded-2xl bg-[var(--color-surface)] border border-[var(--color-line)] hover:border-[var(--color-primary)] hover:bg-[var(--color-surface-subtle)]/70 transition-all flex items-center justify-between gap-2.5 text-left min-h-[52px] group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] focus-visible:ring-offset-2"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="w-8 h-8 rounded-xl bg-[var(--color-mist)] text-[var(--color-primary)] flex items-center justify-center shrink-0">
+                        <OlmeraPharmacyIcon size={16} />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="font-semibold text-xs text-[var(--color-ink)] font-ui truncate">Pharmacy Login</p>
+                        <p className="text-[10px] text-[var(--color-muted)] font-ui truncate">Rx fulfillment & pickup OTP</p>
+                      </div>
+                    </div>
+                    <OlmeraArrowRightIcon size={14} className="text-[var(--color-muted)] group-hover:text-[var(--color-primary)] group-hover:translate-x-0.5 transition-all shrink-0" />
                   </button>
                 </div>
               </div>
@@ -810,8 +851,10 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
               <h4 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-ink)]">Portal Gateway</h4>
               <ul className="space-y-1.5 text-xs">
                 <li><button onClick={() => onOpenAuth('patient')} className="hover:text-[var(--color-primary)] transition-colors min-h-[28px] inline-flex items-center">Patient Sign In</button></li>
-                <li><button onClick={() => onOpenAuth('doctor')} className="hover:text-[var(--color-primary)] transition-colors min-h-[28px] inline-flex items-center">Specialist Login</button></li>
-                <li><button onClick={() => onOpenAuth('admin')} className="hover:text-[var(--color-primary)] transition-colors min-h-[28px] inline-flex items-center font-semibold text-[var(--color-primary)]">Master Admin Portal</button></li>
+                <li><button onClick={() => onOpenAuth('doctor')} className="hover:text-[var(--color-primary)] transition-colors min-h-[28px] inline-flex items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] rounded">Specialist Login</button></li>
+                <li><button onClick={() => onOpenAuth('lab_technician')} className="hover:text-[var(--color-primary)] transition-colors min-h-[28px] inline-flex items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] rounded">Lab Staff Login</button></li>
+                <li><button onClick={() => onOpenAuth('pharmacist')} className="hover:text-[var(--color-primary)] transition-colors min-h-[28px] inline-flex items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] rounded">Pharmacy Login</button></li>
+                <li><button onClick={() => onOpenAuth('admin')} className="hover:text-[var(--color-primary)] transition-colors min-h-[28px] inline-flex items-center font-semibold text-[var(--color-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] rounded">Master Admin Portal</button></li>
                 <li><button onClick={() => onNavigateToView ? onNavigateToView('about-us') : onOpenAuth('patient')} className="hover:text-[var(--color-primary)] transition-colors min-h-[28px] inline-flex items-center">About Olmera</button></li>
                 <li><button onClick={() => onNavigateToView ? onNavigateToView('services-contact') : onOpenAuth('patient')} className="hover:text-[var(--color-primary)] transition-colors min-h-[28px] inline-flex items-center">Services & Contact</button></li>
               </ul>

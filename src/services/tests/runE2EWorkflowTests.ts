@@ -11,6 +11,8 @@
  */
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 
 // ---------------------------------------------------------------------------
 // Minimal localStorage polyfill for Node/tsx execution
@@ -655,6 +657,108 @@ async function runAll() {
     assert.equal(ready?.status, 'ready_for_collection');
     const patNotifs = notificationService.getNotificationsForUser('pat-int-2', 'patient');
     assert.ok(patNotifs.some((n) => n.event === 'pharmacy_ready_for_collection' && n.referenceId === order.id));
+  });
+
+  // =========================================================================
+  // 8. Homepage Lab Staff & Pharmacy Login Buttons + Role Routing
+  // =========================================================================
+  console.log('\n[8/8] Testing Homepage Lab Staff & Pharmacy Role-Specific Login Buttons...');
+
+  await test('LandingPage exposes accessible Lab Staff Login & Pharmacy Login buttons routed to Auth', async () => {
+    const root = process.cwd();
+    const landingSrc = fs.readFileSync(path.join(root, 'src', 'components', 'LandingPage.tsx'), 'utf8');
+    const appSrc = fs.readFileSync(path.join(root, 'src', 'App.tsx'), 'utf8');
+    const authSrc = fs.readFileSync(path.join(root, 'src', 'components', 'Auth.tsx'), 'utf8');
+
+    assert.ok(landingSrc.includes("onOpenAuth('lab_technician')"), 'Homepage triggers lab_technician role login');
+    assert.ok(landingSrc.includes("onOpenAuth('pharmacist')"), 'Homepage triggers pharmacist role login');
+    assert.ok(landingSrc.includes('Lab Staff Login'), 'Lab Staff Login label present on homepage');
+    assert.ok(landingSrc.includes('Pharmacy Login'), 'Pharmacy Login label present on homepage');
+    assert.ok(landingSrc.includes('data-testid="lab-staff-login-btn"'), 'Lab Staff Login button has test id');
+    assert.ok(landingSrc.includes('data-testid="pharmacy-login-btn"'), 'Pharmacy Login button has test id');
+    assert.ok(landingSrc.includes('focus-visible:ring-2'), 'Buttons include accessible focus-visible ring');
+    assert.ok(landingSrc.includes('grid-cols-1 sm:grid-cols-2'), 'Partner login grid adapts responsively');
+
+    assert.ok(appSrc.includes("if (path.startsWith('/lab')) return 'lab_technician';"), 'App routes /lab* to lab_technician');
+    assert.ok(appSrc.includes("if (path.startsWith('/pharmacy')) return 'pharmacist';"), 'App routes /pharmacy* to pharmacist');
+    assert.ok(authSrc.includes('setRole(initialRole);'), 'Auth syncs initialRole prop into role state');
+  });
+
+  // =========================================================================
+  // 9. Lab Management: Multi-Test Orders, Lab Search/Assignment & Portal Fixes
+  // =========================================================================
+  console.log('\n[9/9] Testing Lab Management (Multi-Test Deduplication, Lab Search/Assignment, Patient List & Notification Banner)...');
+
+  await test('partnerService.createRequisition supports multiple tests, deduplicates case-insensitively, and retrieves per-patient history', () => {
+    const multiReq = partnerService.createRequisition({
+      patientId: 'pat-multi-101',
+      patientName: 'Ananya Sharma',
+      referringDoctorId: 'doc-101',
+      referringDoctorName: 'Dr. Abhilash',
+      testName: 'HbA1c',
+      testNames: ['Complete Blood Picture (CBC)', 'HbA1c', 'hba1c', 'Lipid Profile', 'LIPID PROFILE'],
+      urgency: 'urgent',
+    });
+
+    assert.ok(multiReq.id);
+    assert.deepEqual(multiReq.testNames, ['Complete Blood Picture (CBC)', 'HbA1c', 'Lipid Profile']);
+    assert.equal(multiReq.testName, 'Complete Blood Picture (CBC), HbA1c, Lipid Profile');
+
+    const history = partnerService.getRequisitionsForPatient('pat-multi-101');
+    assert.ok(history.some((r) => r.id === multiReq.id));
+  });
+
+  await test('partnerService.searchDiagnosticLabs searches by name, ID, and location and assignRequisitionToLab assigns facility', () => {
+    const allLabs = partnerService.searchDiagnosticLabs('');
+    assert.ok(allLabs.length >= 3, 'Should return accredited diagnostic lab facilities');
+
+    const byId = partnerService.searchDiagnosticLabs('lab-center-vijaya');
+    assert.ok(byId.some((l) => l.id === 'lab-center-vijaya'), 'Search by facility ID matches');
+
+    const byName = partnerService.searchDiagnosticLabs('Lucid');
+    assert.ok(byName.some((l) => l.name.includes('Lucid')), 'Search by facility name matches');
+
+    const byLocation = partnerService.searchDiagnosticLabs('Central District');
+    assert.ok(byLocation.length >= 2, 'Search by city/district location matches');
+
+    const targetLab = byId[0] || allLabs[0];
+    const req = partnerService.createRequisition({
+      patientId: 'pat-lab-assign-1',
+      patientName: 'Rohan Verma',
+      referringDoctorId: 'doc-101',
+      referringDoctorName: 'Dr. Abhilash',
+      testNames: ['Thyroid Profile (TSH, T3, T4)', 'Vitamin D'],
+    });
+    const assigned = partnerService.assignRequisitionToLab(req.id, targetLab, 'Dr. Abhilash');
+    assert.ok(assigned);
+    assert.equal(assigned?.assignedLabId, targetLab.id);
+    assert.equal(assigned?.assignedLabName, targetLab.name);
+    assert.ok(assigned?.assignedLabLocation);
+
+    const patientOrders = partnerService.getRequisitionsForPatient('pat-lab-assign-1');
+    assert.equal(patientOrders[0]?.assignedLabId, targetLab.id);
+  });
+
+  await test('PrescriptionsPage, DoctorPortal, and OrderLabTestModal fix patient dropdown, multi-test UI, lab assignment, and banner positioning', () => {
+    const root = process.cwd();
+    const modalSrc = fs.readFileSync(path.join(root, 'src', 'components', 'clinical', 'OrderLabTestModal.tsx'), 'utf8');
+    const prescSrc = fs.readFileSync(path.join(root, 'src', 'components', 'PrescriptionsPage.tsx'), 'utf8');
+    const portalSrc = fs.readFileSync(path.join(root, 'src', 'components', 'DoctorPortal.tsx'), 'utf8');
+
+    assert.ok(modalSrc.includes('data-testid="lab-patient-select"'), 'Patient selector test id present');
+    assert.ok(modalSrc.includes('data-testid="lab-bulk-panel-btn"'), 'Bulk panel button present');
+    assert.ok(modalSrc.includes('data-testid="lab-custom-test-input"'), 'Custom test input present');
+    assert.ok(modalSrc.includes('data-testid="lab-facility-search"'), 'Lab search input present');
+    assert.ok(modalSrc.includes('data-testid="lab-facility-option"'), 'Lab facility option present');
+    assert.ok(modalSrc.includes('data-testid="ordered-tests-history"'), 'Ordered tests history section present');
+
+    assert.ok(prescSrc.includes("collection(db, 'patients')"), 'PrescriptionsPage fetches patients collection');
+    assert.ok(prescSrc.includes('masterAdminService.getPatients()'), 'PrescriptionsPage merges masterAdminService patients fallback');
+    assert.ok(prescSrc.includes('<OrderLabTestModal'), 'PrescriptionsPage uses OrderLabTestModal');
+
+    assert.ok(portalSrc.includes('data-testid="completed-lab-ready-banner"'), 'DoctorPortal renders inline completed lab banner');
+    assert.ok(!portalSrc.includes('fixed bottom-6 left-6 z-40'), 'DoctorPortal no longer uses clipped fixed bottom-left banner');
+    assert.ok(portalSrc.includes('<OrderLabTestModal'), 'DoctorPortal uses OrderLabTestModal');
   });
 
   console.log('\n======================================================');

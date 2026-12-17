@@ -27,6 +27,7 @@ import {
   transitionAppointmentStatus,
 } from '../services/clinical/appointmentService';
 import { partnerService } from '../services/clinical/partnerService';
+import { OrderLabTestModal } from './clinical/OrderLabTestModal';
 
 interface Appointment {
   id: string;
@@ -56,9 +57,6 @@ export function DoctorPortal() {
   const [emergencyRequests, setEmergencyRequests] = useState<EmergencyAppointmentRequest[]>([]);
   const [emgResponseNotes, setEmgResponseNotes] = useState<Record<string, string>>({});
   const [labModalApt, setLabModalApt] = useState<Appointment | null>(null);
-  const [labTestName, setLabTestName] = useState('');
-  const [labInstructions, setLabInstructions] = useState('');
-  const [labUrgency, setLabUrgency] = useState<'routine' | 'urgent' | 'stat'>('routine');
   const [labToast, setLabToast] = useState<string | null>(null);
   const [completedLabCount, setCompletedLabCount] = useState(0);
 
@@ -104,25 +102,32 @@ export function DoctorPortal() {
   const loadDoctorInfo = useCallback(async () => {
     if (!user) return;
     try {
-      fetchDoctorPhoneStatus()
-        .then(status => {
-          setPhoneVerified(status.verified);
-          setMaskedDoctorPhone(status.maskedPhone);
-          if (!status.verified) {
-            setIsReverifyingPhone(false);
-            setShowPhoneModal(true);
-          }
-        })
-        .catch(() => {
-          // Non-blocking in offline/local preview mode
-        });
+      const statusPromise = fetchDoctorPhoneStatus(user.uid).catch(() => null);
       const byUserId = await getDocs(query(
         collection(db, 'doctors'),
         where('user_id', '==', user.uid),
         limit(1)
       ));
+      let docData: any = null;
       if (!byUserId.empty) {
-        setDoctorInfo({ ...byUserId.docs[0].data(), id: byUserId.docs[0].id });
+        docData = { ...byUserId.docs[0].data(), id: byUserId.docs[0].id };
+        setDoctorInfo(docData);
+      }
+
+      const status = await statusPromise;
+      const isAlreadyVerified = Boolean(status?.verified || docData?.phoneVerified);
+      const resolvedMasked = status?.maskedPhone || docData?.phoneMasked || null;
+
+      setPhoneVerified(isAlreadyVerified);
+      setMaskedDoctorPhone(resolvedMasked);
+
+      if (isAlreadyVerified) {
+        // Permanently suppress mandatory verification popup for confirmed doctors
+        setShowPhoneModal(false);
+        setIsReverifyingPhone(false);
+      } else {
+        setIsReverifyingPhone(false);
+        setShowPhoneModal(true);
       }
     } catch (error) {
       console.error('Error loading doctor info:', error);
@@ -290,28 +295,6 @@ export function DoctorPortal() {
     }
   };
 
-  const handleSubmitLabRequest = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!labModalApt || !labTestName.trim()) return;
-    const req = partnerService.createRequisition({
-      patientId: labModalApt.patient_id,
-      patientName: labModalApt.patient.full_name,
-      referringDoctorId: doctorInfo?.id || user?.uid || 'doc-1',
-      referringDoctorName: doctorInfo?.name || user?.displayName || 'Attending Physician',
-      hospitalId: hospitalId || undefined,
-      appointmentId: labModalApt.id,
-      testName: labTestName.trim(),
-      doctorInstructions: labInstructions.trim() || undefined,
-      urgency: labUrgency,
-    });
-    setLabToast(`Lab request (${req.id}) sent to Diagnostics Lab for ${labModalApt.patient.full_name}.`);
-    setLabModalApt(null);
-    setLabTestName('');
-    setLabInstructions('');
-    setLabUrgency('routine');
-    setTimeout(() => setLabToast(null), 4000);
-  };
-
   const formatTime = (timeString: string) => timeString.slice(0, 5);
 
   const handleConsult = (aptId: string) => {
@@ -372,19 +355,22 @@ export function DoctorPortal() {
         <div className="flex items-center gap-4">
           <button
             type="button"
-            onClick={async () => {
+            data-testid="doctor-phone-manage-btn"
+            onClick={() => {
               if (phoneVerified) {
-                await startDoctorPhoneReverification().catch(() => {});
+                startDoctorPhoneReverification().catch(() => {});
                 setIsReverifyingPhone(true);
+              } else {
+                setIsReverifyingPhone(false);
               }
               setShowPhoneModal(true);
             }}
-            className="px-3.5 py-2 bg-white dark:bg-slate-800 rounded-2xl border border-slate-100 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[var(--color-primary)] transition-all shadow-sm flex items-center gap-2"
+            className="px-3.5 py-2 bg-white dark:bg-slate-800 rounded-2xl border border-slate-100 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[var(--color-primary)] transition-all shadow-sm flex items-center gap-2 min-h-[44px]"
           >
             <ShieldCheck size={15} className={phoneVerified ? 'text-emerald-600' : 'text-amber-600'} />
             <span>
-              {phoneVerified && maskedDoctorPhone
-                ? `Calling Line: ${maskedDoctorPhone} (Update)`
+              {phoneVerified
+                ? `Calling Line: ${maskedDoctorPhone || 'Verified'} · Change Number`
                 : 'Verify Mobile for Calling'}
             </span>
           </button>
@@ -406,6 +392,35 @@ export function DoctorPortal() {
           </div>
         </div>
       </div>
+
+      {completedLabCount > 0 && (
+        <div
+          data-testid="completed-lab-ready-banner"
+          className="relative z-10 px-5 py-3.5 rounded-2xl bg-[var(--color-surface)] border border-[var(--color-line)] shadow-sm flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-[var(--color-primary-soft)] text-[var(--color-primary)] flex items-center justify-center shrink-0">
+              <TestTube2 size={18} />
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-[var(--color-ink)]">
+                {completedLabCount} Completed Lab {completedLabCount === 1 ? 'Report' : 'Reports'} Ready
+              </p>
+              <p className="text-xs text-[var(--color-muted)]">
+                Diagnostic findings are finalized and ready for clinical review.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => (window as any).setView('doctor-medical-reports')}
+            className="btn-primary px-4 py-2 text-xs font-semibold min-h-[44px] flex items-center gap-1.5 shrink-0"
+          >
+            <span>View Reports</span>
+            <ChevronRight size={15} />
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 relative z-10">
         {[
@@ -751,90 +766,28 @@ export function DoctorPortal() {
         </div>
       )}
 
-      {completedLabCount > 0 && (
-        <div className="fixed bottom-6 left-6 z-40 px-4 py-2.5 rounded-2xl bg-[var(--color-surface)] border border-[var(--color-line)] text-xs font-semibold text-[var(--color-ink)] shadow-lg flex items-center gap-2">
-          <TestTube2 size={15} className="text-[var(--color-primary)]" />
-          <span>{completedLabCount} Completed Lab {completedLabCount === 1 ? 'Report' : 'Reports'} Ready</span>
-          <button
-            type="button"
-            onClick={() => (window as any).setView('doctor-medical-reports')}
-            className="text-[var(--color-primary)] underline font-bold ml-1"
-          >
-            View
-          </button>
-        </div>
-      )}
-
-      {labModalApt && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[var(--color-surface)] border border-[var(--color-line)] rounded-3xl shadow-2xl w-full max-w-md p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-[var(--color-line)] pb-3">
-              <h3 className="font-display text-xl font-semibold text-[var(--color-ink)]">
-                Order Laboratory Test
-              </h3>
-              <button
-                type="button"
-                onClick={() => setLabModalApt(null)}
-                className="p-1.5 rounded-xl text-[var(--color-muted)] hover:text-[var(--color-ink)]"
-              >
-                <X size={18} />
-              </button>
-            </div>
-            <p className="text-xs text-[var(--color-muted)]">
-              Patient: <strong className="text-[var(--color-ink)]">{labModalApt.patient.full_name}</strong>
-            </p>
-            <form onSubmit={handleSubmitLabRequest} className="space-y-4">
-              <div>
-                <label className="text-xs font-semibold text-[var(--color-ink)] block mb-1">Requested Test(s) *</label>
-                <input
-                  type="text"
-                  required
-                  value={labTestName}
-                  onChange={(e) => setLabTestName(e.target.value)}
-                  placeholder="e.g., Complete Blood Picture (CBC), Lipid Profile"
-                  className="input-field w-full"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-semibold text-[var(--color-ink)] block mb-1">Urgency</label>
-                <select
-                  value={labUrgency}
-                  onChange={(e) => setLabUrgency(e.target.value as 'routine' | 'urgent' | 'stat')}
-                  className="input-field w-full"
-                >
-                  <option value="routine">Routine</option>
-                  <option value="urgent">Urgent</option>
-                  <option value="stat">STAT (Immediate)</option>
-                </select>
-              </div>
-              <div>
-                <label className="text-xs font-semibold text-[var(--color-ink)] block mb-1">Doctor Instructions</label>
-                <textarea
-                  value={labInstructions}
-                  onChange={(e) => setLabInstructions(e.target.value)}
-                  placeholder="e.g., 12-hour fasting sample required..."
-                  className="input-field w-full min-h-[80px]"
-                />
-              </div>
-              <div className="flex gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setLabModalApt(null)}
-                  className="btn-outline flex-1 py-2.5 text-xs font-semibold min-h-[44px]"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="btn-primary flex-1 py-2.5 text-xs font-semibold min-h-[44px]"
-                >
-                  Send to Lab
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <OrderLabTestModal
+        isOpen={Boolean(labModalApt)}
+        onClose={() => setLabModalApt(null)}
+        lockedPatient={
+          labModalApt
+            ? {
+                id: labModalApt.patient_id,
+                full_name: labModalApt.patient.full_name,
+                phone: labModalApt.patient.phone,
+              }
+            : null
+        }
+        appointmentId={labModalApt?.id}
+        referringDoctorId={doctorInfo?.id || user?.uid || 'doc-1'}
+        referringDoctorName={doctorInfo?.name || user?.displayName || 'Attending Physician'}
+        hospitalId={hospitalId || undefined}
+        onSubmitted={(req) => {
+          const labSuffix = req.assignedLabName ? ` • Assigned to ${req.assignedLabName}` : '';
+          setLabToast(`Lab request (${req.id}) sent for ${req.patientName}${labSuffix}.`);
+          setTimeout(() => setLabToast(null), 5000);
+        }}
+      />
     </div>
   );
 }

@@ -37,7 +37,7 @@ export async function executeProviderCall(
   keyConfig: LLMKeyConfig,
   prompt: string,
   systemInstruction?: string,
-  temperature: number = 0.5,
+  temperature: number = 0.1,
   maxTokens: number = 1024
 ): Promise<ProviderCallResult> {
   const startTime = Date.now();

@@ -117,7 +117,7 @@ function readConnections(): Record<string, string[]> {
 
 export function DoctorCommunityPage() {
   const { user } = useAuth();
-  const currentEmail = (user?.email || 'suresh.a@olmera.health').trim().toLowerCase();
+  const currentEmail = (user?.email || '').trim().toLowerCase();
 
   const [activeDoctors, setActiveDoctors] = useState<MasterDoctorRecord[]>(() =>
     masterAdminService.getActiveDoctors()

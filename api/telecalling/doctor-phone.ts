@@ -91,8 +91,18 @@ export default async function handler(req: any, res: any): Promise<void> {
 
     if (action === 'reverify-start') {
       const existing = devContactsStore.get(user.uid) || {};
-      devContactsStore.set(user.uid, { ...existing, verified: false });
-      sendRedactedJson(res, 200, { verified: false, requiresOnboarding: true });
+      // Keep existing verified status intact until the new number completes OTP verification
+      devContactsStore.set(user.uid, {
+        ...existing,
+        reverificationPendingAt: new Date().toISOString(),
+      });
+      sendRedactedJson(res, 200, {
+        verified: Boolean(existing?.verified),
+        maskedPhone: existing?.maskedLabel || null,
+        carrierHint: existing?.carrierHint || null,
+        verifiedAt: existing?.verifiedAt || null,
+        requiresOnboarding: !existing?.verified,
+      });
       return;
     }
 
@@ -171,40 +181,63 @@ export default async function handler(req: any, res: any): Promise<void> {
 
   ensureFirebaseAdmin();
   const db = getFirestore();
-  const doctorRef = db.collection('doctors').doc(user.uid);
-  const doctorSnap = await doctorRef.get();
+  let doctorRef = db.collection('doctors').doc(user.uid);
+  let doctorSnap = await doctorRef.get();
+  if (!doctorSnap.exists) {
+    const byUserId = await db.collection('doctors').where('user_id', '==', user.uid).get();
+    if (byUserId.size > 1) {
+      sendRedactedJson(res, 409, {
+        error: 'Ambiguous doctor profile: multiple records match this account. Contact an administrator.',
+      });
+      return;
+    }
+    if (byUserId.size === 1) {
+      doctorSnap = byUserId.docs[0];
+      doctorRef = doctorSnap.ref;
+    } else if (user.email) {
+      const byEmail = await db.collection('doctors').where('email', '==', user.email).get();
+      if (byEmail.size > 1) {
+        sendRedactedJson(res, 409, {
+          error: 'Ambiguous doctor profile: multiple records match this email. Contact an administrator.',
+        });
+        return;
+      }
+      if (byEmail.size === 1) {
+        doctorSnap = byEmail.docs[0];
+        doctorRef = doctorSnap.ref;
+      }
+    }
+  }
   if (!doctorSnap.exists) {
     sendRedactedJson(res, 403, { error: 'Doctor profile is required for phone verification.' });
     return;
   }
 
   const contactRef = db.collection('telephony_private_contacts').doc(user.uid);
+  const doctorProfileData = doctorSnap.data() || {};
 
   if (action === 'status') {
     const contactSnap = await contactRef.get();
     const contact = contactSnap.data();
-    const verified = Boolean(contact?.verified);
+    const verified = Boolean(contact?.verified || doctorProfileData.phoneVerified);
     sendRedactedJson(res, 200, {
       verified,
-      maskedPhone: contact?.maskedLabel || null,
+      maskedPhone: contact?.maskedLabel || doctorProfileData.phoneMasked || null,
       carrierHint: contact?.carrierHint || null,
-      verifiedAt: contact?.verifiedAt || null,
+      verifiedAt: contact?.verifiedAt || doctorProfileData.phoneVerifiedAt || null,
       requiresOnboarding: !verified,
     });
     return;
   }
 
   if (action === 'reverify-start') {
+    const contactSnap = await contactRef.get();
+    const contact = contactSnap.data();
+    const currentlyVerified = Boolean(contact?.verified || doctorProfileData.phoneVerified);
+    // Preserve existing verified status so cancelling a phone change never locks out or triggers onboarding
     await contactRef.set(
       {
-        verified: false,
         reverificationPendingAt: new Date().toISOString(),
-      },
-      { merge: true }
-    );
-    await doctorRef.set(
-      {
-        phoneVerified: false,
       },
       { merge: true }
     );
@@ -214,7 +247,13 @@ export default async function handler(req: any, res: any): Promise<void> {
       actorRole: 'doctor',
       status: 'pending',
     });
-    sendRedactedJson(res, 200, { verified: false, requiresOnboarding: true });
+    sendRedactedJson(res, 200, {
+      verified: currentlyVerified,
+      maskedPhone: contact?.maskedLabel || doctorProfileData.phoneMasked || null,
+      carrierHint: contact?.carrierHint || null,
+      verifiedAt: contact?.verifiedAt || doctorProfileData.phoneVerifiedAt || null,
+      requiresOnboarding: !currentlyVerified,
+    });
     return;
   }
 

@@ -229,3 +229,22 @@ export function OlmeraCareRingIcon({ size = 18, className = '', strokeWidth = 1.
     </svg>
   );
 }
+
+export function OlmeraLabIcon({ size = 18, className = '', strokeWidth = 1.65 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+      <path d="M9 3.5h6M10.5 3.5v5.2L6.2 16.4A2.2 2.2 0 0 0 8.1 19.5h7.8a2.2 2.2 0 0 0 1.9-3.1l-4.3-7.7V3.5" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M7.6 14.5h8.8" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function OlmeraPharmacyIcon({ size = 18, className = '', strokeWidth = 1.65 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+      <rect x="4.5" y="7.5" width="15" height="12.5" rx="2.5" stroke="currentColor" strokeWidth={strokeWidth} />
+      <path d="M8.5 7.5V5.5a1.5 1.5 0 0 1 1.5-1.5h4a1.5 1.5 0 0 1 1.5 1.5v2" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
+      <path d="M12 11.2v5M9.5 13.7h5" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
+    </svg>
+  );
+}

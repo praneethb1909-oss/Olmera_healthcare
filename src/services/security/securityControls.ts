@@ -480,54 +480,246 @@ export function consumeExpiringResetToken(
 // ---------------------------------------------------------------------------
 // 6. STRICT FILE UPLOAD VALIDATION (MIME + Size + Magic-Byte Signatures)
 // ---------------------------------------------------------------------------
+export type DetectedFileType =
+  | 'pdf'
+  | 'jpeg'
+  | 'png'
+  | 'webp'
+  | 'gif'
+  | 'mp4'
+  | 'webm'
+  | 'mov'
+  | 'docx'
+  | 'text';
+
 export interface FileValidationResult {
   valid: boolean;
   error?: string;
-  detectedType?: 'pdf' | 'jpeg' | 'png';
+  detectedType?: DetectedFileType;
+  category?: 'image' | 'video' | 'document' | 'pdf';
+}
+
+export interface FileValidationOptions {
+  maxSizeMb: number;
+  allowPdf?: boolean;
+  allowVideo?: boolean;
+  allowDocuments?: boolean;
+  maxVideoSizeMb?: number;
 }
 
 export async function validateUploadedFile(
   file: File,
-  options: { maxSizeMb: number; allowPdf?: boolean } = { maxSizeMb: 10, allowPdf: true }
+  options: FileValidationOptions = { maxSizeMb: 10, allowPdf: true }
 ): Promise<FileValidationResult> {
   if (!file) return { valid: false, error: 'No file provided.' };
 
-  const maxBytes = options.maxSizeMb * 1024 * 1024;
   if (file.size <= 0) {
     return { valid: false, error: 'Uploaded file is empty.' };
   }
-  if (file.size > maxBytes) {
-    return { valid: false, error: `File exceeds maximum allowed size of ${options.maxSizeMb} MB.` };
+
+  const lowerName = (file.name || '').toLowerCase();
+  const mime = (file.type || '').toLowerCase();
+
+  // Block dangerous executable or script extensions explicitly
+  if (/\.(exe|bat|cmd|sh|ps1|vbs|js|mjs|cjs|msi|dll|scr|php|py|pl|rb)$/i.test(lowerName)) {
+    return { valid: false, error: `Executable or script file "${file.name}" is blocked by clinical security policy.` };
   }
 
-  const allowedMimes = options.allowPdf
-    ? ['image/jpeg', 'image/jpg', 'image/png', 'application/pdf']
-    : ['image/jpeg', 'image/jpg', 'image/png'];
+  const isVideoCandidate =
+    Boolean(options.allowVideo) &&
+    (mime.startsWith('video/') || /\.(mp4|webm|mov)$/i.test(lowerName));
 
-  if (file.type && !allowedMimes.includes(file.type.toLowerCase())) {
+  const effectiveMaxMb = isVideoCandidate
+    ? (options.maxVideoSizeMb ?? 50)
+    : options.maxSizeMb;
+  const maxBytes = effectiveMaxMb * 1024 * 1024;
+
+  if (file.size > maxBytes) {
+    return { valid: false, error: `File exceeds maximum allowed size of ${effectiveMaxMb} MB.` };
+  }
+
+  const allowedMimes = new Set<string>(['image/jpeg', 'image/jpg', 'image/png']);
+  if (options.allowPdf) allowedMimes.add('application/pdf');
+  if (options.allowVideo || options.allowDocuments) {
+    allowedMimes.add('image/webp');
+    allowedMimes.add('image/gif');
+  }
+  if (options.allowVideo) {
+    allowedMimes.add('video/mp4');
+    allowedMimes.add('video/webm');
+    allowedMimes.add('video/quicktime');
+  }
+  if (options.allowDocuments) {
+    allowedMimes.add('text/plain');
+    allowedMimes.add('text/csv');
+    allowedMimes.add('text/markdown');
+    allowedMimes.add('application/json');
+    allowedMimes.add('application/rtf');
+    allowedMimes.add('text/rtf');
+    allowedMimes.add('application/msword');
+    allowedMimes.add('application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+  }
+
+  if (mime && !allowedMimes.has(mime)) {
     return { valid: false, error: `Disallowed file type "${file.type}".` };
   }
 
   // Inspect file header magic bytes to block disguised scripts/executables
   try {
-    const headerSlice = await file.slice(0, 8).arrayBuffer();
+    const headerSlice = await file.slice(0, 16).arrayBuffer();
     const bytes = new Uint8Array(headerSlice);
 
     const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
     const isPng = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+    const isGif = bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38; // GIF8
+    const isWebp =
+      bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+      bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50; // RIFF....WEBP
     const isPdf = bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46; // %PDF
 
-    if (isJpeg) return { valid: true, detectedType: 'jpeg' };
-    if (isPng) return { valid: true, detectedType: 'png' };
-    if (isPdf && options.allowPdf) return { valid: true, detectedType: 'pdf' };
+    // Video magic bytes: ISO BMFF (MP4 / MOV) has "ftyp" at offset 4; WebM has EBML 0x1A 0x45 0xDF 0xA3
+    const isFtyp = bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70;
+    const isWebm = bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3;
+
+    // Office OpenXML (.docx) is a ZIP archive starting with PK\x03\x04
+    const isZipDocx = bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+
+    if (isJpeg) return { valid: true, detectedType: 'jpeg', category: 'image' };
+    if (isPng) return { valid: true, detectedType: 'png', category: 'image' };
+    if ((options.allowVideo || options.allowDocuments) && isGif) {
+      return { valid: true, detectedType: 'gif', category: 'image' };
+    }
+    if ((options.allowVideo || options.allowDocuments) && isWebp) {
+      return { valid: true, detectedType: 'webp', category: 'image' };
+    }
+    if (isPdf && options.allowPdf) return { valid: true, detectedType: 'pdf', category: 'pdf' };
+
+    if (options.allowVideo && isFtyp) {
+      const detectedVideoType: DetectedFileType =
+        mime === 'video/quicktime' || lowerName.endsWith('.mov') ? 'mov' : 'mp4';
+      return { valid: true, detectedType: detectedVideoType, category: 'video' };
+    }
+    if (options.allowVideo && isWebm) {
+      return { valid: true, detectedType: 'webm', category: 'video' };
+    }
+
+    if (options.allowDocuments && isZipDocx && /\.docx$/i.test(lowerName)) {
+      return { valid: true, detectedType: 'docx', category: 'document' };
+    }
+
+    if (
+      options.allowDocuments &&
+      (mime.startsWith('text/') ||
+        mime === 'application/json' ||
+        mime === 'application/rtf' ||
+        /\.(txt|csv|json|md|rtf)$/i.test(lowerName))
+    ) {
+      // Reject binary executables disguised as text (e.g., MZ / ELF / null bytes)
+      const isMzExe = bytes[0] === 0x4d && bytes[1] === 0x5a;
+      const isElf = bytes[0] === 0x7f && bytes[1] === 0x45 && bytes[2] === 0x4c && bytes[3] === 0x46;
+      const hasNullByte = bytes.some((b) => b === 0x00);
+      if (isMzExe || isElf || hasNullByte) {
+        return { valid: false, error: 'Binary or executable content is not permitted inside text documents.' };
+      }
+      return { valid: true, detectedType: 'text', category: 'document' };
+    }
 
     return {
       valid: false,
-      error: 'File content signature does not match an authentic JPG, PNG, or PDF document.',
+      error: options.allowVideo || options.allowDocuments
+        ? 'File content signature does not match a supported image, video, document, or PDF format.'
+        : 'File content signature does not match an authentic JPG, PNG, or PDF document.',
     };
   } catch {
     return { valid: false, error: 'Unable to inspect uploaded file signature.' };
   }
+}
+
+// ---------------------------------------------------------------------------
+// 6b. CLIENT-SIDE AES-256-GCM ENCRYPTION FOR CLINICAL FILE VAULT
+// ---------------------------------------------------------------------------
+async function deriveAesKey(secretScope: string, saltHex: string): Promise<CryptoKey | null> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) return null;
+  const enc = new TextEncoder();
+  const saltBytes = new Uint8Array((saltHex.match(/.{1,2}/g) || []).map((h) => parseInt(h, 16)));
+  const baseMaterial = await subtle.importKey(
+    'raw',
+    enc.encode(`olmera-clinical-vault-v1:${secretScope}`),
+    'PBKDF2',
+    false,
+    ['deriveKey']
+  );
+  return subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt: saltBytes,
+      iterations: 100_000,
+      hash: 'SHA-256',
+    },
+    baseMaterial,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+export async function encryptSensitivePayload(plaintext: string, secretScope: string): Promise<string> {
+  // Unique 16-byte PBKDF2 salt per encryption, stored in the payload so decryption
+  // can re-derive the key. Identical plaintexts therefore yield different ciphertexts.
+  let saltHex = '';
+  try {
+    saltHex = generateRandomHex(16);
+  } catch {
+    saltHex = '';
+  }
+  const key = saltHex ? await deriveAesKey(secretScope, saltHex) : null;
+  const enc = new TextEncoder();
+  if (key && globalThis.crypto?.subtle) {
+    const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+    const ciphertext = await globalThis.crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv },
+      key,
+      enc.encode(plaintext)
+    );
+    const ivHex = Array.from(iv).map((b) => b.toString(16).padStart(2, '0')).join('');
+    const cipherBytes = new Uint8Array(ciphertext);
+    let binary = '';
+    for (let i = 0; i < cipherBytes.length; i += 1) {
+      binary += String.fromCharCode(cipherBytes[i]);
+    }
+    const b64 = typeof btoa === 'function' ? btoa(binary) : Buffer.from(cipherBytes).toString('base64');
+    return `aes256gcm:${saltHex}:${ivHex}:${b64}`;
+  }
+  const b64 = typeof btoa === 'function' ? btoa(unescape(encodeURIComponent(plaintext))) : Buffer.from(plaintext, 'utf8').toString('base64');
+  return `plain_b64:${b64}`;
+}
+
+export async function decryptSensitivePayload(cipherPayload: string, secretScope: string): Promise<string> {
+  if (!cipherPayload) return '';
+  if (cipherPayload.startsWith('plain_b64:')) {
+    const b64 = cipherPayload.slice('plain_b64:'.length);
+    return typeof atob === 'function' ? decodeURIComponent(escape(atob(b64))) : Buffer.from(b64, 'base64').toString('utf8');
+  }
+  if (!cipherPayload.startsWith('aes256gcm:')) return cipherPayload;
+
+  const parts = cipherPayload.split(':');
+  if (parts.length !== 4) return '';
+  const [, saltHex, ivHex, b64] = parts;
+  const key = await deriveAesKey(secretScope, saltHex);
+  if (!key || !globalThis.crypto?.subtle) return '';
+
+  const iv = new Uint8Array((ivHex.match(/.{1,2}/g) || []).map((h) => parseInt(h, 16)));
+  const rawBytes =
+    typeof atob === 'function'
+      ? Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
+      : new Uint8Array(Buffer.from(b64, 'base64'));
+  const decrypted = await globalThis.crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv },
+    key,
+    rawBytes
+  );
+  return new TextDecoder().decode(decrypted);
 }
 
 // ---------------------------------------------------------------------------

@@ -36,6 +36,17 @@ export function DoctorPhoneVerificationModal({
   const liveValidation = validateMobileNumberFormat(mobileInput);
 
   useEffect(() => {
+    if (isOpen) {
+      setStep('phone');
+      setMobileInput('');
+      setOtpInput('');
+      setError(null);
+      setSecondsRemaining(0);
+      setMaskedPhone(existingMaskedPhone || '');
+    }
+  }, [isOpen, existingMaskedPhone]);
+
+  useEffect(() => {
     if (secondsRemaining <= 0) return;
     const timer = setInterval(() => {
       setSecondsRemaining(prev => (prev > 0 ? prev - 1 : 0));
@@ -112,6 +123,11 @@ export function DoctorPhoneVerificationModal({
             <p className="text-xs text-[var(--color-muted)] leading-relaxed">
               Required for masked PSTN doctor-patient calling. Your personal number is encrypted at rest and never shown to patients.
             </p>
+            {isReverification && existingMaskedPhone && (
+              <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400 pt-1">
+                Current verified number: <span className="font-mono">{existingMaskedPhone}</span> (remains active until your new number is confirmed)
+              </p>
+            )}
           </div>
           {!mandatory && onClose && (
             <button

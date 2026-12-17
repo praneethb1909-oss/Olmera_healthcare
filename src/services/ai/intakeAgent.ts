@@ -171,7 +171,7 @@ Format in concise, bulleted clinical presentation format.`;
     const res = await router.completePrompt({
       prompt,
       systemInstruction: 'You are an Olmera AI Clinical Intake Specialist assisting an outpatient physician.',
-      temperature: 0.5,
+      temperature: 0.1,
       maxTokens: 1024,
       taskType: 'clinical_summary'
     });

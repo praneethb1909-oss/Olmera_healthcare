@@ -387,10 +387,24 @@ export default async function handler(req: any, res: any) {
       typeof body.systemInstruction === 'string' ? body.systemInstruction.trim().slice(0, 2000) : undefined;
     const provider = typeof body.provider === 'string' ? body.provider : 'nvidia';
     const model = typeof body.model === 'string' ? body.model : 'mistralai/mistral-large-4-1t-a52b';
-    const temperature = Math.min(1, Math.max(0, Number(body.temperature ?? 0.5)));
-    const maxTokens = Math.min(2048, Math.max(64, Number(body.maxTokens ?? 1024)));
+    // Fixed clinical temperature (0.1) — not user-configurable
+    const temperature = 0.1;
+    const maxTokens = Math.min(4096, Math.max(64, Number(body.maxTokens ?? 1024)));
+    const rawAttachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 5) : [];
+    const attachments = rawAttachments
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item) => ({
+        name: typeof item.name === 'string' ? item.name.slice(0, 140) : 'attachment',
+        mimeType: typeof item.mimeType === 'string' ? item.mimeType.slice(0, 100) : 'application/octet-stream',
+        base64Data:
+          typeof item.base64Data === 'string' && item.base64Data.length <= 2_000_000
+            ? item.base64Data
+            : undefined,
+        extractedText:
+          typeof item.extractedText === 'string' ? item.extractedText.slice(0, 4000) : undefined,
+      }));
 
-    if (!prompt || prompt.length > 8000) {
+    if (!prompt || prompt.length > 16000) {
       return res.status(400).json({ error: 'Invalid prompt payload.' });
     }
 
@@ -414,11 +428,31 @@ export default async function handler(req: any, res: any) {
 
     if (provider === 'gemini') {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const parts: Array<Record<string, unknown>> = [{ text: prompt }];
+      for (const att of attachments) {
+        if (att.extractedText) {
+          parts.push({ text: `[Attachment: ${att.name} (${att.mimeType})]\n${att.extractedText}` });
+        }
+        if (
+          att.base64Data &&
+          /^(image\/(jpeg|jpg|png|webp|gif)|application\/pdf|video\/(mp4|webm|quicktime))$/.test(
+            att.mimeType.toLowerCase()
+          )
+        ) {
+          parts.push({
+            inlineData: {
+              mimeType: att.mimeType,
+              data: att.base64Data,
+            },
+          });
+        }
+      }
+
       const upstream = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
+          contents: [{ parts }],
           ...(systemInstruction ? { systemInstruction: { parts: [{ text: systemInstruction }] } } : {}),
           generationConfig: { temperature, maxOutputTokens: maxTokens },
         }),
@@ -432,9 +466,15 @@ export default async function handler(req: any, res: any) {
     }
 
     // Default: OpenAI-compatible NVIDIA NIM endpoint
+    const attachmentContext = attachments
+      .filter((att) => att.extractedText)
+      .map((att) => `[Attachment: ${att.name} (${att.mimeType})]\n${att.extractedText}`)
+      .join('\n\n');
+    const enrichedPrompt = attachmentContext ? `${prompt}\n\n${attachmentContext}` : prompt;
+
     const messages: Array<{ role: string; content: string }> = [];
     if (systemInstruction) messages.push({ role: 'system', content: systemInstruction });
-    messages.push({ role: 'user', content: prompt });
+    messages.push({ role: 'user', content: enrichedPrompt });
 
     const upstream = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
       method: 'POST',

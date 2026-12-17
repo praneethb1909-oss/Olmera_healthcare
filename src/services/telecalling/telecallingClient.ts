@@ -11,10 +11,13 @@ import { auth, db } from '../../lib/firebase';
 import {
   collection,
   doc,
+  getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
   query,
+  setDoc,
   where,
 } from 'firebase/firestore';
 
@@ -212,11 +215,174 @@ async function authedTelecallFetch<T>(
   return (data ?? {}) as T;
 }
 
-export async function fetchDoctorPhoneStatus(): Promise<DoctorPhoneStatus> {
-  return authedTelecallFetch<DoctorPhoneStatus>('/api/telecalling/doctor-phone', {
-    method: 'POST',
-    body: JSON.stringify({ action: 'status' }),
-  });
+const DOCTOR_PHONE_CACHE_PREFIX = 'olmera_doctor_phone_status_v1_';
+
+function resolveDoctorCacheUid(uidOverride?: string): string | null {
+  return uidOverride || auth.currentUser?.uid || null;
+}
+
+export function getCachedDoctorPhoneStatus(uidOverride?: string): DoctorPhoneStatus | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const uid = resolveDoctorCacheUid(uidOverride);
+    if (!uid) return null;
+    const raw = localStorage.getItem(`${DOCTOR_PHONE_CACHE_PREFIX}${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.verified === true) {
+      return {
+        verified: true,
+        maskedPhone: parsed.maskedPhone || null,
+        carrierHint: parsed.carrierHint || null,
+        verifiedAt: parsed.verifiedAt || null,
+        requiresOnboarding: false,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCachedDoctorPhoneStatus(status: DoctorPhoneStatus, uidOverride?: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const uid = resolveDoctorCacheUid(uidOverride);
+    if (!uid || !status.verified) return;
+    localStorage.setItem(
+      `${DOCTOR_PHONE_CACHE_PREFIX}${uid}`,
+      JSON.stringify({
+        verified: true,
+        maskedPhone: status.maskedPhone,
+        carrierHint: status.carrierHint,
+        verifiedAt: status.verifiedAt,
+        requiresOnboarding: false,
+      })
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+async function fetchDoctorPhoneFromFirestore(uid: string, email?: string | null): Promise<DoctorPhoneStatus | null> {
+  try {
+    const directSnap = await getDoc(doc(db, 'doctors', uid));
+    if (directSnap.exists()) {
+      const data = directSnap.data();
+      if (data?.phoneVerified === true) {
+        return {
+          verified: true,
+          maskedPhone: data.phoneMasked || null,
+          carrierHint: null,
+          verifiedAt: data.phoneVerifiedAt || null,
+          requiresOnboarding: false,
+        };
+      }
+    }
+
+    const byUidSnap = await getDocs(
+      query(collection(db, 'doctors'), where('user_id', '==', uid), limit(1))
+    );
+    if (!byUidSnap.empty) {
+      const data = byUidSnap.docs[0].data();
+      if (data?.phoneVerified === true) {
+        return {
+          verified: true,
+          maskedPhone: data.phoneMasked || null,
+          carrierHint: null,
+          verifiedAt: data.phoneVerifiedAt || null,
+          requiresOnboarding: false,
+        };
+      }
+    }
+
+    if (email) {
+      const byEmailSnap = await getDocs(
+        query(collection(db, 'doctors'), where('email', '==', email), limit(1))
+      );
+      if (!byEmailSnap.empty) {
+        const data = byEmailSnap.docs[0].data();
+        if (data?.phoneVerified === true) {
+          return {
+            verified: true,
+            maskedPhone: data.phoneMasked || null,
+            carrierHint: null,
+            verifiedAt: data.phoneVerifiedAt || null,
+            requiresOnboarding: false,
+          };
+        }
+      }
+    }
+  } catch {
+    // Ignore Firestore offline/permission fallback errors
+  }
+  return null;
+}
+
+async function syncDoctorPhoneToFirestore(status: DoctorPhoneStatus, uidOverride?: string): Promise<void> {
+  const uid = resolveDoctorCacheUid(uidOverride);
+  if (!uid || !status.verified) return;
+  const payload = {
+    phoneVerified: true,
+    phoneMasked: status.maskedPhone || null,
+    phoneVerifiedAt: status.verifiedAt || new Date().toISOString(),
+  };
+
+  try {
+    const byUidSnap = await getDocs(
+      query(collection(db, 'doctors'), where('user_id', '==', uid), limit(1))
+    );
+    if (!byUidSnap.empty) {
+      await setDoc(byUidSnap.docs[0].ref, payload, { merge: true });
+      return;
+    }
+    const directRef = doc(db, 'doctors', uid);
+    const directSnap = await getDoc(directRef);
+    if (directSnap.exists()) {
+      await setDoc(directRef, payload, { merge: true });
+    }
+  } catch {
+    // Non-blocking if running without live Firestore writes
+  }
+}
+
+export async function fetchDoctorPhoneStatus(uidOverride?: string): Promise<DoctorPhoneStatus> {
+  const uid = resolveDoctorCacheUid(uidOverride);
+  const email = auth.currentUser?.email || null;
+  const cached = getCachedDoctorPhoneStatus(uid || undefined);
+
+  try {
+    const apiStatus = await authedTelecallFetch<DoctorPhoneStatus>('/api/telecalling/doctor-phone', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'status' }),
+    });
+    if (apiStatus.verified) {
+      saveCachedDoctorPhoneStatus(apiStatus, uid || undefined);
+      return apiStatus;
+    }
+  } catch {
+    // Fall back to Firestore & persistent cache when API is unavailable
+  }
+
+  if (uid) {
+    const fsStatus = await fetchDoctorPhoneFromFirestore(uid, email);
+    if (fsStatus?.verified) {
+      saveCachedDoctorPhoneStatus(fsStatus, uid);
+      return fsStatus;
+    }
+  }
+
+  if (cached?.verified) {
+    return cached;
+  }
+
+  return {
+    verified: false,
+    maskedPhone: null,
+    carrierHint: null,
+    verifiedAt: null,
+    requiresOnboarding: true,
+  };
 }
 
 export async function sendDoctorPhoneOtp(mobileNumber: string): Promise<{
@@ -232,17 +398,34 @@ export async function sendDoctorPhoneOtp(mobileNumber: string): Promise<{
 }
 
 export async function verifyDoctorPhoneOtp(otpCode: string): Promise<DoctorPhoneStatus> {
-  return authedTelecallFetch('/api/telecalling/doctor-phone', {
+  const status = await authedTelecallFetch<DoctorPhoneStatus>('/api/telecalling/doctor-phone', {
     method: 'POST',
     body: JSON.stringify({ action: 'verify-otp', otpCode }),
   });
+  if (status.verified) {
+    saveCachedDoctorPhoneStatus(status);
+    await syncDoctorPhoneToFirestore(status);
+  }
+  return status;
 }
 
 export async function startDoctorPhoneReverification(): Promise<DoctorPhoneStatus> {
-  return authedTelecallFetch('/api/telecalling/doctor-phone', {
-    method: 'POST',
-    body: JSON.stringify({ action: 'reverify-start' }),
-  });
+  try {
+    return await authedTelecallFetch<DoctorPhoneStatus>('/api/telecalling/doctor-phone', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'reverify-start' }),
+    });
+  } catch {
+    return (
+      getCachedDoctorPhoneStatus() || {
+        verified: false,
+        maskedPhone: null,
+        carrierHint: null,
+        verifiedAt: null,
+        requiresOnboarding: true,
+      }
+    );
+  }
 }
 
 export async function initiateMaskedCall(

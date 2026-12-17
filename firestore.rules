@@ -403,6 +403,13 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // Agent-to-Agent (A2A) inter-agent communication audit ledger - immutable append-only
+    match /a2a_audit_logs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isSignedIn();
+      allow update, delete: if false;
+    }
+
     // Doctor-only AI clinical summaries (never readable by patients, isolated by doctor & hospital)
     match /clinical_summaries/{summaryId} {
       allow read: if isAdmin() || (

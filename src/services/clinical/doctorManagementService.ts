@@ -374,15 +374,39 @@ export class DoctorManagementService {
     return this.getDoctorsStore().find(d => d.email.toLowerCase() === normalized) || null;
   }
 
-  resolveActiveDoctor(email?: string | null, uid?: string | null): DoctorAccount {
-    // 1. Check active session override
+  /**
+   * Resolves the DoctorAccount for the currently authenticated user.
+   * Never falls back to another doctor's profile (e.g. Dr. Suresh) when
+   * an authenticated email or uid is supplied.
+   */
+  resolveActiveDoctor(
+    email?: string | null,
+    uid?: string | null,
+    profileHints?: {
+      displayName?: string | null;
+      hospitalId?: string | null;
+      hospitalName?: string | null;
+      qualification?: string | null;
+      specialization?: string | null;
+      experienceYears?: number | null;
+      licenseNumber?: string | null;
+      phone?: string | null;
+      bio?: string | null;
+    }
+  ): DoctorAccount {
+    const cleanEmail = email?.trim().toLowerCase() || '';
+    const cleanUid = uid?.trim() || '';
+
+    // 1. Check active session override ONLY if it matches the authenticated user
     try {
       const savedSession = localStorage.getItem(ACTIVE_DOCTOR_SESSION_KEY);
       if (savedSession) {
         const parsed = JSON.parse(savedSession) as DoctorAccount;
         const fresh = this.getDoctorById(parsed.id);
         if (fresh) {
-          if (!email || fresh.email.toLowerCase() === email.toLowerCase()) {
+          const emailMatches = cleanEmail && fresh.email.toLowerCase() === cleanEmail;
+          const uidMatches = cleanUid && fresh.id === cleanUid;
+          if (emailMatches || (!cleanEmail && uidMatches) || (!cleanEmail && !cleanUid)) {
             return fresh;
           }
         }
@@ -391,19 +415,93 @@ export class DoctorManagementService {
       // ignore storage read errors
     }
 
-    // 2. Match by email or UID
+    // 2. Match by authenticated email or UID in the doctor store
     const all = this.getDoctorsStore();
-    if (email) {
-      const byEmail = all.find(d => d.email.toLowerCase() === email.trim().toLowerCase());
+    if (cleanEmail) {
+      const byEmail = all.find(d => d.email.toLowerCase() === cleanEmail);
       if (byEmail) return byEmail;
     }
-    if (uid) {
-      const byId = all.find(d => d.id === uid);
+    if (cleanUid) {
+      const byId = all.find(d => d.id === cleanUid);
       if (byId) return byId;
     }
 
-    // 3. Default to primary Senior Consultant
+    // 3. If authenticated user has no pre-seeded entry, synthesize and persist
+    //    their own dynamic DoctorAccount instead of leaking another doctor's profile.
+    if (cleanEmail || cleanUid) {
+      const derivedName =
+        profileHints?.displayName?.trim() ||
+        (cleanEmail
+          ? `Dr. ${cleanEmail
+              .split('@')[0]
+              .replace(/[._-]+/g, ' ')
+              .replace(/\b\w/g, c => c.toUpperCase())}`
+          : 'Attending Physician');
+
+      const now = new Date().toISOString();
+      const dynamicDoctor: DoctorAccount = {
+        id: cleanUid || `doc-${cleanEmail.replace(/[^a-z0-9]/g, '-')}`,
+        fullName: derivedName,
+        email: cleanEmail || `${cleanUid}@olmera.health`,
+        accessCode: '',
+        hierarchyRole: 'senior_consultant',
+        qualification: profileHints?.qualification?.trim() || 'MBBS, MD',
+        specialization: profileHints?.specialization?.trim() || 'General Medicine',
+        experienceYears: typeof profileHints?.experienceYears === 'number' ? profileHints.experienceYears : 5,
+        licenseNumber: profileHints?.licenseNumber?.trim() || 'Verified Medical Registration',
+        hospitalId: profileHints?.hospitalId?.trim() || 'hosp-1',
+        hospitalName: profileHints?.hospitalName?.trim() || 'Olmera Healthcare Network',
+        phone: profileHints?.phone?.trim() || 'Not provided',
+        bio: profileHints?.bio?.trim() || 'Verified attending physician on the Olmera Healthcare platform.',
+        status: 'active',
+        assignedPatientIds: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      this.saveDoctorsStore([dynamicDoctor, ...all]);
+      return dynamicDoctor;
+    }
+
+    // 4. Unauthenticated fallback (e.g. non-logged-in unit test)
     return all.find(d => d.hierarchyRole === 'senior_consultant') || all[0];
+  }
+
+  /**
+   * Synchronizes profile fields fetched from Firestore/Auth into the authenticated doctor's record.
+   */
+  syncAuthenticatedDoctorProfile(
+    doctorId: string,
+    patch: Partial<
+      Pick<
+        DoctorAccount,
+        | 'fullName'
+        | 'email'
+        | 'qualification'
+        | 'specialization'
+        | 'experienceYears'
+        | 'licenseNumber'
+        | 'hospitalId'
+        | 'hospitalName'
+        | 'phone'
+        | 'bio'
+      >
+    >
+  ): DoctorAccount | null {
+    const all = this.getDoctorsStore();
+    const idx = all.findIndex(d => d.id === doctorId);
+    if (idx === -1) return null;
+
+    const cleanPatch = Object.fromEntries(
+      Object.entries(patch).filter(([, v]) => v !== undefined && v !== null && v !== '')
+    );
+    const updated: DoctorAccount = {
+      ...all[idx],
+      ...cleanPatch,
+      updatedAt: new Date().toISOString(),
+    };
+    all[idx] = updated;
+    this.saveDoctorsStore(all);
+    return updated;
   }
 
   authenticateDoctorLogin(

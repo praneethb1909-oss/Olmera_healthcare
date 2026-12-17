@@ -5,6 +5,8 @@ import {
   FileText, Pill, ClipboardList, Activity, Lock, RefreshCw, Eye, Send,
   History, UserCheck, UserX, MessageSquare
 } from 'lucide-react';
+import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
+import { db, isFirebaseConfigured } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import {
   doctorManagementService,
@@ -14,20 +16,44 @@ import {
   SubmissionType
 } from '../../services/clinical/doctorManagementService';
 import { masterAdminService } from '../../services/admin/masterAdminService';
+import { DoctorPhoneVerificationModal } from '../telecalling/DoctorPhoneVerificationModal';
+import {
+  fetchDoctorPhoneStatus,
+  startDoctorPhoneReverification,
+} from '../../services/telecalling/telecallingClient';
 
 type ProfileTab = 'profile' | 'junior_team' | 'clinical_reviews' | 'activity_audit';
 
 export function DoctorProfilePage() {
-  const { user } = useAuth();
+  const { user, hospitalId } = useAuth();
   const [activeTab, setActiveTab] = useState<ProfileTab>('profile');
   const [activeDoctor, setActiveDoctor] = useState<DoctorAccount>(() =>
-    doctorManagementService.resolveActiveDoctor(user?.email, user?.uid)
+    doctorManagementService.resolveActiveDoctor(user?.email, user?.uid, {
+      displayName: user?.displayName,
+      hospitalId,
+    })
   );
   const [juniorDoctors, setJuniorDoctors] = useState<DoctorAccount[]>([]);
   const [submissions, setSubmissions] = useState<ClinicalSubmission[]>([]);
   const [activities, setActivities] = useState<DoctorActivityEntry[]>([]);
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [feedbackBanner, setFeedbackBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [phoneVerifiedState, setPhoneVerifiedState] = useState<{ verified: boolean; maskedPhone: string | null }>({
+    verified: false,
+    maskedPhone: null,
+  });
+  const [showPhoneChangeModal, setShowPhoneChangeModal] = useState(false);
+
+  useEffect(() => {
+    fetchDoctorPhoneStatus(user?.uid)
+      .then((status) => {
+        setPhoneVerifiedState({
+          verified: status.verified,
+          maskedPhone: status.maskedPhone,
+        });
+      })
+      .catch(() => {});
+  }, [user?.uid]);
 
   // Own profile edit state
   const [isEditingProfile, setIsEditingProfile] = useState(false);
@@ -82,7 +108,12 @@ export function DoctorProfilePage() {
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
 
   const reloadAll = (docAccount?: DoctorAccount) => {
-    const current = docAccount || doctorManagementService.resolveActiveDoctor(user?.email, user?.uid);
+    const current =
+      docAccount ||
+      doctorManagementService.resolveActiveDoctor(user?.email, user?.uid, {
+        displayName: user?.displayName,
+        hospitalId,
+      });
     setActiveDoctor(current);
     setProfileForm({
       fullName: current.fullName,
@@ -100,7 +131,7 @@ export function DoctorProfilePage() {
     const seniorId =
       current.hierarchyRole === 'senior_consultant'
         ? current.id
-        : current.assignedSeniorDoctorId || 'doc-sr-01';
+        : current.assignedSeniorDoctorId || current.id;
 
     setJuniorDoctors(doctorManagementService.getJuniorDoctorsForSenior(seniorId));
     setSubmissions(doctorManagementService.getSubmissionsForDoctor(current));
@@ -109,8 +140,72 @@ export function DoctorProfilePage() {
 
   useEffect(() => {
     reloadAll();
+    if (!isFirebaseConfigured || (!user?.uid && !user?.email)) return;
+
+    let cancelled = false;
+    const hydrateFromFirestore = async () => {
+      try {
+        let docData: Record<string, any> | null = null;
+        if (user?.uid) {
+          const byUserId = await getDocs(query(collection(db, 'doctors'), where('user_id', '==', user.uid), limit(1)));
+          if (!byUserId.empty) {
+            docData = byUserId.docs[0].data();
+          } else {
+            const byDocId = await getDoc(doc(db, 'doctors', user.uid));
+            if (byDocId.exists()) docData = byDocId.data();
+          }
+        }
+        if (!docData && user?.email) {
+          const byEmail = await getDocs(
+            query(collection(db, 'doctors'), where('email', '==', user.email.trim().toLowerCase()), limit(1))
+          );
+          if (!byEmail.empty) docData = byEmail.docs[0].data();
+        }
+        if (cancelled) return;
+
+        const base = doctorManagementService.resolveActiveDoctor(user?.email, user?.uid, {
+          displayName: docData?.name || docData?.fullName || user?.displayName,
+          hospitalId: docData?.hospital_id || docData?.hospitalId || hospitalId,
+          hospitalName: docData?.hospital_name || docData?.hospitalName,
+          qualification: docData?.qualification,
+          specialization: docData?.specialty || docData?.specialization,
+          experienceYears: typeof docData?.experience_years === 'number' ? docData.experience_years : docData?.experienceYears,
+          licenseNumber: docData?.license_number || docData?.licenseNumber,
+          phone: docData?.phone,
+          bio: docData?.bio,
+        });
+
+        const synced =
+          doctorManagementService.syncAuthenticatedDoctorProfile(base.id, {
+            fullName: docData?.name || docData?.fullName || user?.displayName || undefined,
+            email: user?.email || undefined,
+            qualification: docData?.qualification,
+            specialization: docData?.specialty || docData?.specialization,
+            experienceYears:
+              typeof docData?.experience_years === 'number'
+                ? docData.experience_years
+                : docData?.experienceYears,
+            licenseNumber: docData?.license_number || docData?.licenseNumber,
+            hospitalId: docData?.hospital_id || docData?.hospitalId || hospitalId || undefined,
+            hospitalName: docData?.hospital_name || docData?.hospitalName,
+            phone: docData?.phone,
+            bio: docData?.bio,
+          }) || base;
+
+        if (!cancelled) {
+          reloadAll(synced);
+        }
+      } catch {
+        // Offline / unconfigured Firestore: rely on local resolved profile
+      }
+    };
+
+    hydrateFromFirestore();
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.email, user?.uid]);
+  }, [user?.email, user?.uid, user?.displayName, hospitalId]);
 
   const showToast = (type: 'success' | 'error', text: string) => {
     setFeedbackBanner({ type, text });
@@ -599,8 +694,44 @@ export function DoctorProfilePage() {
             )}
           </div>
 
-          {/* Right Column: RBAC Permissions + Account Switcher */}
+          {/* Right Column: Verified Clinical Mobile + RBAC Permissions + Account Switcher */}
           <div className="space-y-6">
+            <div className="card p-6 bg-[var(--color-surface)] border border-[var(--color-line)] rounded-3xl shadow-sm space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-[var(--color-primary)] font-semibold text-sm">
+                  <Phone size={16} />
+                  <span>Verified Clinical Mobile</span>
+                </div>
+                {phoneVerifiedState.verified ? (
+                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-500/10 text-emerald-700 dark:text-emerald-400">
+                    Confirmed
+                  </span>
+                ) : (
+                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-500/10 text-amber-700 dark:text-amber-400">
+                    Pending
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-[var(--color-muted)]">
+                {phoneVerifiedState.verified && phoneVerifiedState.maskedPhone
+                  ? `Active calling line: ${phoneVerifiedState.maskedPhone}. Your number stays encrypted and hidden from patients.`
+                  : 'Verify your mobile number once to unlock masked PSTN patient calling.'}
+              </p>
+              <button
+                type="button"
+                data-testid="profile-change-phone-btn"
+                onClick={() => {
+                  if (phoneVerifiedState.verified) {
+                    startDoctorPhoneReverification().catch(() => {});
+                  }
+                  setShowPhoneChangeModal(true);
+                }}
+                className="w-full py-2.5 px-4 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface-subtle)] hover:border-[var(--color-primary)] text-xs font-semibold text-[var(--color-ink)] transition-all min-h-[44px]"
+              >
+                {phoneVerifiedState.verified ? 'Change Verified Phone Number' : 'Verify Mobile Number'}
+              </button>
+            </div>
+
             <div className="card p-6 bg-[var(--color-surface)] border border-[var(--color-line)] rounded-3xl shadow-sm space-y-4">
               <div className="flex items-center gap-2 text-[var(--color-primary)] font-semibold text-sm">
                 <Lock size={16} />
@@ -1275,6 +1406,22 @@ export function DoctorProfilePage() {
           </div>
         </div>
       )}
+
+      <DoctorPhoneVerificationModal
+        isOpen={showPhoneChangeModal}
+        isReverification={phoneVerifiedState.verified}
+        existingMaskedPhone={phoneVerifiedState.maskedPhone}
+        mandatory={false}
+        onVerified={(masked) => {
+          setPhoneVerifiedState({ verified: true, maskedPhone: masked });
+          setShowPhoneChangeModal(false);
+          setFeedbackBanner({
+            type: 'success',
+            text: `Clinical calling number updated and verified (${masked}).`,
+          });
+        }}
+        onClose={() => setShowPhoneChangeModal(false)}
+      />
     </div>
   );
 }

@@ -9,7 +9,14 @@ import {
   TrendingUp, Activity, X, ChevronRight, AlertTriangle, ExternalLink, Plus, FolderOpen,
   Camera, Share2, KeyRound, Copy
 } from 'lucide-react';
-import { extractBiomarkers, analyzeReportWithLLM, ExtractedReportSummary, LabBiomarker } from '../services/ai/reportExtractor';
+import { extractBiomarkers, ExtractedReportSummary } from '../services/ai/reportExtractor';
+import {
+  runLiveBiomarkerAnalysis,
+  LiveBiomarkerAnalysisResult,
+  decodeUploadedReportContent,
+} from '../services/ai/liveBiomarkerAnalysis';
+import { extractTextFromPdfBytes } from '../services/ai/doctorAssistantEngine';
+import { Biomarker3DOrbitScene } from './3d/Biomarker3DOrbitScene';
 import { MedicareWaveLoader } from './common/MedicareWaveLoader';
 import { processClinicalFileUpload, resolveClinicalDocumentUrl } from '../services/storage/clinicalStorage';
 import { masterAdminService } from '../services/admin/masterAdminService';
@@ -27,6 +34,7 @@ interface Report {
   report_type: string;
   uploaded_at: string;
   patient_name?: string;
+  extracted_text?: string;
 }
 
 export function MedicalReportPage({ pageLabel = 'Medical Reports' }: { pageLabel?: string } = {}) {
@@ -74,6 +82,41 @@ export function MedicalReportPage({ pageLabel = 'Medical Reports' }: { pageLabel
   const [aiLanguage, setAiLanguage] = useState<'en' | 'te' | 'hi'>('en');
   const [aiDeepNarrative, setAiDeepNarrative] = useState<string | null>(null);
   const [isAnalyzingAI, setIsAnalyzingAI] = useState(false);
+  const [liveAnalysis, setLiveAnalysis] = useState<LiveBiomarkerAnalysisResult | null>(null);
+  const [activeReportForAI, setActiveReportForAI] = useState<Report | null>(null);
+  const [selectedBiomarkerIndex, setSelectedBiomarkerIndex] = useState(0);
+
+  const triggerLiveBiomarkerAnalysis = async (
+    report: Report,
+    langOverride?: 'en' | 'te' | 'hi'
+  ) => {
+    const lang = langOverride || aiLanguage;
+    const reportText = decodeUploadedReportContent(report.extracted_text, report.file_url);
+    setActiveReportForAI(report);
+    setSelectedBiomarkerIndex(0);
+    setAiReportSummary(extractBiomarkers(reportText || report.title, report.title));
+    setAiDeepNarrative(null);
+    setLiveAnalysis(null);
+    setIsAnalyzingAI(true);
+    try {
+      const result = await runLiveBiomarkerAnalysis({
+        reportId: report.id,
+        reportTitle: report.title,
+        reportType: report.report_type,
+        patientId: report.patient_id,
+        rawText: report.extracted_text,
+        fileUrl: report.file_url,
+        language: lang,
+      });
+      setLiveAnalysis(result);
+      setAiReportSummary(result.extractedSummary);
+      setAiDeepNarrative(result.narrative);
+    } catch (e) {
+      console.warn('Live AI biomarker analysis warning:', e);
+    } finally {
+      setIsAnalyzingAI(false);
+    }
+  };
 
   const loadReports = useCallback(async () => {
     if (!user) {
@@ -183,6 +226,19 @@ export function MedicalReportPage({ pageLabel = 'Medical Reports' }: { pageLabel
 
       clearInterval(progressTicker);
 
+      // Extract readable text from uploaded file for exclusive report-based AI analysis
+      let extractedText = '';
+      try {
+        if (selectedFile.type.startsWith('text/') || /\.(txt|csv|hl7)$/i.test(selectedFile.name)) {
+          extractedText = (await selectedFile.text()).slice(0, 20000);
+        } else if (selectedFile.type === 'application/pdf' || /\.pdf$/i.test(selectedFile.name)) {
+          const buf = await selectedFile.arrayBuffer();
+          extractedText = extractTextFromPdfBytes(new Uint8Array(buf)).text.slice(0, 20000);
+        }
+      } catch {
+        // Non-text binary files fall back to filename/title metadata
+      }
+
       const newReportItem: Report = {
         id: replacingReportId || storedFile.id,
         patient_id: targetPatientId,
@@ -190,7 +246,8 @@ export function MedicalReportPage({ pageLabel = 'Medical Reports' }: { pageLabel
         report_type: storedFile.report_type || reportType,
         file_url: storedFile.url,
         uploaded_at: storedFile.uploaded_at,
-        patient_name: targetPatientName
+        patient_name: targetPatientName,
+        ...(extractedText ? { extracted_text: extractedText } : {}),
       };
 
       // Update local state immediately so user sees their report right away in all views
@@ -689,69 +746,82 @@ export function MedicalReportPage({ pageLabel = 'Medical Reports' }: { pageLabel
               <p className="text-slate-500 dark:text-slate-400">Try adjusting your search terms or filters.</p>
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5" style={{ perspective: '1000px' }}>
               {filteredReports.map((report) => (
-                <div key={report.id} className="card p-5 group hover:border-blue-200 transition-all duration-300 flex items-start gap-4">
-                  <div className="w-12 h-12 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 rounded-xl flex items-center justify-center flex-shrink-0 group-hover:bg-blue-600 group-hover:text-white transition-all duration-300">
-                    <FileText size={24} />
+                <div
+                  key={report.id}
+                  className="card-olmera p-5 group hover:border-[var(--color-primary)]/50 hover:-translate-y-0.5 hover:shadow-lg transition-all duration-300 flex items-start gap-4"
+                >
+                  <div className="w-12 h-12 bg-[var(--color-primary-subtle)] text-[var(--color-primary)] rounded-[12px] flex items-center justify-center flex-shrink-0 group-hover:bg-[var(--color-primary)] group-hover:text-white transition-all duration-300 border border-[var(--color-line)]">
+                    <FileText size={22} />
                   </div>
                   <div className="flex-1 min-w-0">
-                    <h4 className="font-bold text-slate-900 dark:text-white text-lg truncate group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">{report.title}</h4>
-                    <p className="text-xs font-bold text-blue-600 dark:text-blue-400 uppercase tracking-tighter mt-1">{report.report_type}</p>
-                    <div className="flex items-center gap-4 mt-4 text-[10px] text-slate-400 font-bold uppercase tracking-widest">
-                      <span className="flex items-center gap-1.5"><Clock size={12} /> {new Date(report.uploaded_at).toLocaleDateString()}</span>
-                      <span className="flex items-center gap-1.5"><User size={12} /> Patient ID: {report.patient_id.slice(0, 8)}</span>
+                    <h4 className="font-display font-semibold text-[var(--color-ink)] text-lg truncate group-hover:text-[var(--color-primary)] transition-colors">
+                      {report.title}
+                    </h4>
+                    <p className="text-[11px] font-semibold text-[var(--color-primary)] uppercase tracking-wider mt-1 font-ui">
+                      {report.report_type}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-4 mt-3 text-[11px] text-[var(--color-muted)] font-medium uppercase tracking-wider font-ui">
+                      <span className="flex items-center gap-1.5">
+                        <Clock size={12} /> {new Date(report.uploaded_at).toLocaleDateString()}
+                      </span>
+                      <span className="flex items-center gap-1.5">
+                        <User size={12} /> Patient: {report.patient_id.slice(0, 8)}
+                      </span>
                     </div>
-                    <div className="mt-4 pt-3 border-t border-[var(--color-line)]/50 flex items-center justify-between">
-                      <button 
-                        onClick={async () => {
-                          const summary = extractBiomarkers(report.title, report.title);
-                          setAiReportSummary(summary);
-                          setAiDeepNarrative(null);
-                          setIsAnalyzingAI(true);
-                          try {
-                            const narrative = await analyzeReportWithLLM(summary, aiLanguage);
-                            setAiDeepNarrative(narrative);
-                          } catch (e) {
-                            console.warn('AI report narrative generation warning:', e);
-                          } finally {
-                            setIsAnalyzingAI(false);
-                          }
-                        }}
-                        className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--color-primary)] text-white text-xs font-semibold rounded-xl hover:opacity-90 transition-all shadow-sm active:scale-95"
-                        title="Analyze Biomarkers with Olmera AI"
+                    <div className="mt-4 pt-3 border-t border-[var(--color-line)] flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => triggerLiveBiomarkerAnalysis(report)}
+                        className="min-h-[44px] flex items-center gap-2 px-4 py-2 bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] text-white text-xs font-semibold rounded-[12px] transition-all shadow-sm active:scale-95 font-ui"
+                        title="Launch Live 3D AI Biomarker Analysis (A2A + RAG + MCP)"
                       >
                         <Sparkles size={14} className="text-[var(--color-mist)]" />
                         <span>AI Biomarkers</span>
                       </button>
-                      <span className="text-[11px] text-[var(--color-muted)] font-medium">NABL Validated</span>
+                      <span className="text-[11px] text-[var(--color-muted)] font-medium font-ui">
+                        NABL Validated
+                      </span>
                     </div>
                   </div>
                   <div className="flex flex-col gap-2">
-                    <button 
+                    <button
+                      type="button"
                       onClick={() => handleViewReport(report)}
-                      className="p-2.5 bg-slate-50 dark:bg-slate-800 text-slate-500 hover:bg-blue-600 hover:text-white rounded-xl transition-all duration-200" title="View Report">
-                      <Eye size={18} />
+                      className="min-w-[44px] min-h-[44px] flex items-center justify-center bg-[var(--color-surface-subtle)] text-[var(--color-muted)] hover:bg-[var(--color-primary)] hover:text-white rounded-[12px] transition-all duration-200 border border-[var(--color-line)]"
+                      title="View Report"
+                    >
+                      <Eye size={17} />
                     </button>
-                    <button 
+                    <button
+                      type="button"
                       onClick={() => handleDownload(report.file_url, report.title, report.id)}
-                      className="p-2.5 bg-slate-50 dark:bg-slate-800 text-slate-500 hover:bg-blue-600 hover:text-white rounded-xl transition-all duration-200" title="Download">
-                      <Download size={18} />
+                      className="min-w-[44px] min-h-[44px] flex items-center justify-center bg-[var(--color-surface-subtle)] text-[var(--color-muted)] hover:bg-[var(--color-primary)] hover:text-white rounded-[12px] transition-all duration-200 border border-[var(--color-line)]"
+                      title="Download"
+                    >
+                      <Download size={17} />
                     </button>
-                    <button 
+                    <button
+                      type="button"
                       onClick={() => {
                         setReplacingReportId(report.id);
                         setNewReport({ title: report.title, type: report.report_type });
                         setShowUploadModal(true);
                       }}
-                      className="p-2.5 bg-slate-50 dark:bg-slate-800 text-slate-500 hover:bg-[#1E88E5] hover:text-white rounded-xl transition-all duration-200" title="Replace File">
-                      <RefreshCw size={18} />
+                      className="min-w-[44px] min-h-[44px] flex items-center justify-center bg-[var(--color-surface-subtle)] text-[var(--color-muted)] hover:bg-[var(--color-primary)] hover:text-white rounded-[12px] transition-all duration-200 border border-[var(--color-line)]"
+                      title="Replace File"
+                    >
+                      <RefreshCw size={17} />
                     </button>
                     {canUpload && (
-                      <button 
+                      <button
+                        type="button"
                         onClick={() => deleteReport(report.id, report.file_url)}
-                        className="p-2.5 bg-red-50 dark:bg-red-900/20 text-red-500 hover:bg-red-600 hover:text-white rounded-xl transition-all duration-200" title="Delete">
-                        <Trash2 size={18} />
+                        className="min-w-[44px] min-h-[44px] flex items-center justify-center bg-[var(--color-surface-subtle)] text-[var(--color-rose)] hover:bg-[var(--color-rose)] hover:text-white rounded-[12px] transition-all duration-200 border border-[var(--color-line)]"
+                        title="Delete"
+                      >
+                        <Trash2 size={17} />
                       </button>
                     )}
                   </div>
@@ -1277,7 +1347,12 @@ export function MedicalReportPage({ pageLabel = 'Medical Reports' }: { pageLabel
                   {(['en', 'te', 'hi'] as const).map((lang) => (
                     <button
                       key={lang}
-                      onClick={() => setAiLanguage(lang)}
+                      onClick={() => {
+                        setAiLanguage(lang);
+                        if (activeReportForAI) {
+                          triggerLiveBiomarkerAnalysis(activeReportForAI, lang);
+                        }
+                      }}
                       className={`px-2.5 py-1 rounded-lg transition-colors uppercase ${
                         aiLanguage === lang
                           ? 'bg-white text-[var(--color-primary)]'
@@ -1302,19 +1377,101 @@ export function MedicalReportPage({ pageLabel = 'Medical Reports' }: { pageLabel
 
             {/* Modal Body */}
             <div className="flex-1 p-6 overflow-y-auto space-y-6">
-              {/* Overall Summary Card */}
-              <div className="p-5 bg-[var(--color-surface-subtle)] border border-[var(--color-line)] rounded-2xl">
-                <div className="flex items-center gap-2 mb-2 text-xs font-bold uppercase tracking-wider text-[var(--color-primary)]">
-                  <Activity size={14} />
-                  <span>Clinical Narrative Summary ({aiLanguage.toUpperCase()})</span>
+              {/* 3D Interactive Biomarker Orbit & Live Pipeline Controls */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+                <div className="lg:col-span-7">
+                  <Biomarker3DOrbitScene
+                    biomarkers={aiReportSummary.biomarkers}
+                    selectedIndex={selectedBiomarkerIndex}
+                    onSelectBiomarker={setSelectedBiomarkerIndex}
+                  />
+                </div>
+                <div className="lg:col-span-5 p-5 rounded-[18px] border border-[var(--color-line)] bg-[var(--color-surface-subtle)] flex flex-col justify-between gap-4">
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-3">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-primary)]">
+                        Live A2A • RAG • MCP Pipeline
+                      </span>
+                    </div>
+
+                    {/* Live Stage Telemetry */}
+                    <div className="space-y-1.5">
+                      {(liveAnalysis?.pipelineTrace || []).map((step) => (
+                        <div
+                          key={step.stage}
+                          className="flex items-center justify-between text-[11px] px-2.5 py-1.5 rounded-lg bg-[var(--color-surface)] border border-[var(--color-line)]"
+                        >
+                          <span className="font-medium text-[var(--color-ink)] truncate">{step.label}</span>
+                          <span className="text-[var(--color-primary)] font-mono shrink-0 ml-2">
+                            {step.latencyMs}ms
+                          </span>
+                        </div>
+                      ))}
+                      {isAnalyzingAI && (
+                        <div className="text-xs text-[var(--color-primary)] flex items-center gap-2 py-1">
+                          <span className="w-2 h-2 rounded-full bg-[var(--color-primary)] animate-ping" />
+                          <span>Orchestrating MedGemma, MCP, RAG & A2A agents...</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {activeReportForAI && (
+                    <button
+                      type="button"
+                      disabled={isAnalyzingAI}
+                      onClick={() => triggerLiveBiomarkerAnalysis(activeReportForAI)}
+                      className="min-h-[44px] w-full btn-primary px-4 py-2 text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
+                    >
+                      <RefreshCw size={14} className={isAnalyzingAI ? 'animate-spin' : ''} />
+                      <span>Re-run Live Analysis</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Overall Summary Card with Groundedness & RAG Citations */}
+              <div className="p-5 bg-[var(--color-surface-subtle)] border border-[var(--color-line)] rounded-2xl space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[var(--color-primary)]">
+                    <Activity size={14} />
+                    <span>Clinical Narrative Summary ({aiLanguage.toUpperCase()})</span>
+                  </div>
+                  {liveAnalysis && (
+                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                      <span className="px-2.5 py-1 rounded-full bg-[var(--color-primary-subtle)] text-[var(--color-primary)] font-semibold">
+                        Groundedness: {Math.round(liveAnalysis.factCheck.groundednessScore * 100)}%
+                      </span>
+                      <span className="px-2.5 py-1 rounded-full bg-[var(--color-surface)] border border-[var(--color-line)] text-[var(--color-ink)] font-medium">
+                        {liveAnalysis.a2aWorkflow.agentsExecuted} A2A Agents • MCP v{liveAnalysis.mcpContext.version}
+                      </span>
+                    </div>
+                  )}
                 </div>
                 <p className="text-sm text-[var(--color-ink)] leading-relaxed whitespace-pre-line">
                   {aiDeepNarrative || aiReportSummary.overallSummary[aiLanguage]}
                 </p>
-                {isAnalyzingAI && (
-                  <div className="mt-3 text-xs text-[var(--color-primary)] flex items-center gap-2">
-                    <span className="w-2 h-2 rounded-full bg-[var(--color-primary)] animate-ping"></span>
-                    <span className="font-medium">NVIDIA AI is synthesizing biomarker dynamics...</span>
+
+                {liveAnalysis && liveAnalysis.citations.length > 0 && (
+                  <div className="pt-3 border-t border-[var(--color-line)]">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-muted)] mb-2">
+                      RAG Evidence Sources & Guideline Citations
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {liveAnalysis.citations.map((cit) => (
+                        <div
+                          key={cit.docId}
+                          className="p-2.5 rounded-xl bg-[var(--color-surface)] border border-[var(--color-line)] text-[11px]"
+                        >
+                          <p className="font-semibold text-[var(--color-ink)] line-clamp-1">
+                            [{cit.index}] {cit.title}
+                          </p>
+                          <p className="text-[var(--color-muted)] mt-0.5 line-clamp-1">
+                            {cit.citationRef} • Level {cit.evidenceLevel}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>
@@ -1339,6 +1496,11 @@ export function MedicalReportPage({ pageLabel = 'Medical Reports' }: { pageLabel
                 <h4 className="font-display font-semibold text-base text-[var(--color-ink)] mb-4">
                   Extracted Biomarkers & Reference Ranges
                 </h4>
+                {aiReportSummary.biomarkers.length === 0 ? (
+                  <div className="p-6 rounded-2xl border border-[var(--color-line)] bg-[var(--color-surface-subtle)] text-center text-sm text-[var(--color-muted)]">
+                    No structured numeric biomarkers were detected in the uploaded content of this report.
+                  </div>
+                ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {aiReportSummary.biomarkers.map((b, idx) => {
                     const isNormal = b.status === 'normal';
@@ -1349,7 +1511,12 @@ export function MedicalReportPage({ pageLabel = 'Medical Reports' }: { pageLabel
                     return (
                       <div
                         key={idx}
-                        className="p-4 bg-[var(--color-surface)] border border-[var(--color-line)] rounded-2xl flex flex-col justify-between hover:border-[var(--color-primary)]/40 transition-colors"
+                        onClick={() => setSelectedBiomarkerIndex(idx)}
+                        className={`p-4 bg-[var(--color-surface)] border rounded-2xl flex flex-col justify-between transition-all cursor-pointer ${
+                          idx === selectedBiomarkerIndex
+                            ? 'border-[var(--color-primary)] ring-2 ring-[var(--color-primary)]/20'
+                            : 'border-[var(--color-line)] hover:border-[var(--color-primary)]/40'
+                        }`}
                       >
                         <div>
                           <div className="flex items-start justify-between gap-2 mb-2">
@@ -1430,34 +1597,7 @@ export function MedicalReportPage({ pageLabel = 'Medical Reports' }: { pageLabel
                     );
                   })}
                 </div>
-              </div>
-
-              {/* Historical Trend Timeline */}
-              <div className="p-5 bg-[var(--color-surface-subtle)] border border-[var(--color-line)] rounded-2xl">
-                <div className="flex items-center gap-2 mb-3">
-                  <TrendingUp size={16} className="text-[var(--color-primary)]" />
-                  <h4 className="font-display font-semibold text-sm text-[var(--color-ink)]">
-                    Historical Trend Comparisons
-                  </h4>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-                  <div className="p-3 bg-[var(--color-surface)] border border-[var(--color-line)] rounded-xl">
-                    <span className="font-semibold text-[var(--color-ink)]">Fasting Glucose Trend</span>
-                    <div className="flex items-center justify-between mt-2 text-[11px] text-[var(--color-muted)]">
-                      <span>Aug 2026: 142 mg/dL</span>
-                      <span>Oct 2026: 135 mg/dL</span>
-                      <span className="font-bold text-[var(--color-primary)]">Now: 128 mg/dL (↓)</span>
-                    </div>
-                  </div>
-                  <div className="p-3 bg-[var(--color-surface)] border border-[var(--color-line)] rounded-xl">
-                    <span className="font-semibold text-[var(--color-ink)]">HbA1c Trend</span>
-                    <div className="flex items-center justify-between mt-2 text-[11px] text-[var(--color-muted)]">
-                      <span>May 2026: 7.4%</span>
-                      <span>Aug 2026: 7.1%</span>
-                      <span className="font-bold text-[var(--color-primary)]">Now: 6.8% (↓)</span>
-                    </div>
-                  </div>
-                </div>
+                )}
               </div>
 
               {/* Safety Disclaimer */}

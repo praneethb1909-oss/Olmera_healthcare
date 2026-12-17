@@ -12,6 +12,13 @@
  */
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  fetchDoctorPhoneStatus,
+  getCachedDoctorPhoneStatus,
+  saveCachedDoctorPhoneStatus,
+} from '../telecalling/telecallingClient';
 import {
   decryptPhoneNumber,
   encryptPhoneNumber,
@@ -234,11 +241,81 @@ function runVirtualPoolLoadTest(): void {
   );
 }
 
-function main(): void {
+async function runDoctorPhonePersistenceTests(): Promise<void> {
+  // Polyfill localStorage for Node/tsx execution
+  const mem = new Map<string, string>();
+  if (typeof (globalThis as any).localStorage === 'undefined') {
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => mem.set(k, String(v)),
+      removeItem: (k: string) => mem.delete(k),
+    };
+  }
+
+  const testUid = 'doc-persist-test-uid';
+  saveCachedDoctorPhoneStatus(
+    {
+      verified: true,
+      maskedPhone: '+91 ••••••3210',
+      carrierHint: 'IN Mobile Carrier (9xxx)',
+      verifiedAt: '2026-12-15T10:00:00.000Z',
+      requiresOnboarding: false,
+    },
+    testUid
+  );
+
+  const cached = getCachedDoctorPhoneStatus(testUid);
+  assert.equal(cached?.verified, true);
+  assert.equal(cached?.maskedPhone, '+91 ••••••3210');
+
+  // Subsequent login check must return verified: true and suppress onboarding popup
+  const restored = await fetchDoctorPhoneStatus(testUid);
+  assert.equal(restored.verified, true);
+  assert.equal(restored.requiresOnboarding, false);
+  assert.equal(restored.maskedPhone, '+91 ••••••3210');
+
+  // Updating to a newly verified number retains verified status and updates masked phone
+  saveCachedDoctorPhoneStatus(
+    {
+      verified: true,
+      maskedPhone: '+91 ••••••9988',
+      carrierHint: 'IN Mobile Carrier (9xxx)',
+      verifiedAt: '2026-12-15T10:05:00.000Z',
+      requiresOnboarding: false,
+    },
+    testUid
+  );
+  const updated = await fetchDoctorPhoneStatus(testUid);
+  assert.equal(updated.verified, true);
+  assert.equal(updated.maskedPhone, '+91 ••••••9988');
+
+  // Verify backend & portal wiring prevents premature verified=false wipe and suppresses popup
+  const root = process.cwd();
+  const apiSrc = fs.readFileSync(path.join(root, 'api', 'telecalling', 'doctor-phone.ts'), 'utf8');
+  const portalSrc = fs.readFileSync(path.join(root, 'src', 'components', 'DoctorPortal.tsx'), 'utf8');
+  const profileSrc = fs.readFileSync(path.join(root, 'src', 'components', 'doctor', 'DoctorProfilePage.tsx'), 'utf8');
+
+  assert.ok(apiSrc.includes("where('user_id', '==', user.uid)"), 'Backend resolves doctor docs by user_id');
+  assert.ok(
+    apiSrc.includes('byUserId.size > 1') && apiSrc.includes('byEmail.size > 1'),
+    'Doctor fallback lookup rejects ambiguous (multiple) profile matches'
+  );
+  assert.ok(!apiSrc.includes('.limit(1)'), 'Doctor fallback lookup no longer silently caps to the first match');
+  assert.ok(
+    !apiSrc.includes("if (action === 'reverify-start') {\n    await contactRef.set(\n      {\n        verified: false"),
+    'Backend reverify-start preserves existing verified status until new OTP is confirmed'
+  );
+  assert.ok(portalSrc.includes('if (isAlreadyVerified) {'), 'DoctorPortal suppresses modal for verified doctors');
+  assert.ok(portalSrc.includes('data-testid="doctor-phone-manage-btn"'), 'DoctorPortal exposes Change Number button');
+  assert.ok(profileSrc.includes('data-testid="profile-change-phone-btn"'), 'DoctorProfilePage exposes Change Verified Phone Number button');
+}
+
+async function main(): Promise<void> {
   runUnitTests();
   runPenetrationAndPrivacyTests();
-  runVirtualPoolLoadTest();
-  console.log('All Olmera Secure Telecalling unit, privacy/penetration, and load tests passed.');
+  await runVirtualPoolLoadTest();
+  await runDoctorPhonePersistenceTests();
+  console.log('All Olmera Secure Telecalling unit, privacy/penetration, persistence, and load tests passed.');
 }
 
 main();
