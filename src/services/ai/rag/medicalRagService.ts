@@ -27,7 +27,8 @@ export interface MedicalKnowledgeDocument {
     | 'infectious_disease'
     | 'pharmacology'
     | 'emergency'
-    | 'institutional_protocol';
+    | 'institutional_protocol'
+    | 'patient_record';
   publicationYear: number;
   evidenceLevel: EvidenceLevel;
   guidelineStatus: GuidelineStatus;
@@ -613,6 +614,248 @@ export class MedicalRAGService {
       },
     };
   }
+
+  private patientChunks: Map<string, IndexedMedicalChunk[]> = new Map();
+  private patientStore: PatientRagChunkStore | null = createDefaultPatientRagStore();
+
+  /**
+   * Configures a custom persistent store (e.g., Upstash Redis, Firestore, or database cache)
+   * so patient RAG indexes survive restarts and are shared across horizontally scaled instances.
+   */
+  public setPatientChunkStore(store: PatientRagChunkStore | null): void {
+    this.patientStore = store;
+  }
+
+  private buildPatientChunks(
+    patientId: string,
+    records: Array<{
+      recordId: string;
+      type: 'prescription' | 'lab_report' | 'diagnosis' | 'clinical_document';
+      title: string;
+      date: string;
+      content: string;
+    }>
+  ): IndexedMedicalChunk[] {
+    const incoming: IndexedMedicalChunk[] = [];
+    for (const rec of records) {
+      const { sanitized } = redactPhiForRag(rec.content);
+      const doc: MedicalKnowledgeDocument = {
+        id: `pt-${patientId}-${rec.recordId}`,
+        title: `${rec.title} (${rec.date})`,
+        source: `Patient Record • ${rec.type.replace('_', ' ')}`,
+        category: 'patient_record',
+        publicationYear: Number(rec.date.slice(0, 4)) || 2026,
+        evidenceLevel: 'institutional',
+        guidelineStatus: 'current',
+        lastValidatedAt: new Date().toISOString(),
+        citationRef: `${rec.type}:${rec.recordId}`,
+        keywords: [rec.type, rec.title.toLowerCase()],
+        content: sanitized,
+      };
+      incoming.push({
+        chunkId: `${doc.id}::0`,
+        docId: doc.id,
+        doc,
+        text: sanitized,
+        embedding: computeMedicalEmbedding(`${doc.title} ${sanitized}`),
+        tokens: tokenizeClinicalText(`${doc.title} ${sanitized}`),
+      });
+    }
+    return incoming;
+  }
+
+  private mergePatientChunks(patientId: string, incoming: IndexedMedicalChunk[]): IndexedMedicalChunk[] {
+    const existing = this.patientChunks.get(patientId) || [];
+    const incomingDocIds = new Set(incoming.map((chunk) => chunk.docId));
+    // Preserve all existing records not replaced by the same recordId, then append incoming records.
+    const merged = [...existing.filter((chunk) => !incomingDocIds.has(chunk.docId)), ...incoming];
+    this.patientChunks.set(patientId, merged);
+    return merged;
+  }
+
+  /**
+   * Incrementally indexes a patient's prescriptions, labs, diagnoses, and clinical documents
+   * into an isolated per-patient retrieval namespace with PHI redaction applied.
+   * Existing in-memory chunks are preserved (records sharing a `recordId` are updated in place),
+   * and the combined chunk list is persisted asynchronously.
+   * Returns the number of records indexed in this call.
+   */
+  public indexPatientRecords(
+    patientId: string,
+    records: Array<{
+      recordId: string;
+      type: 'prescription' | 'lab_report' | 'diagnosis' | 'clinical_document';
+      title: string;
+      date: string;
+      content: string;
+    }>
+  ): number {
+    const incoming = this.buildPatientChunks(patientId, records);
+    const merged = this.mergePatientChunks(patientId, incoming);
+    if (this.patientStore) {
+      void this.patientStore.save(patientId, merged).catch((err) => {
+        console.error('[MedicalRAGService] Failed to persist patient RAG index:', {
+          patientId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+    }
+    return incoming.length;
+  }
+
+  /**
+   * Async variant that hydrates existing chunks from the persistent store on cache miss
+   * before merging new records, then awaits persistence of the combined index.
+   * Returns the number of records indexed in this call.
+   */
+  public async indexPatientRecordsAsync(
+    patientId: string,
+    records: Array<{
+      recordId: string;
+      type: 'prescription' | 'lab_report' | 'diagnosis' | 'clinical_document';
+      title: string;
+      date: string;
+      content: string;
+    }>
+  ): Promise<number> {
+    if (!this.patientChunks.has(patientId) && this.patientStore) {
+      const persisted = await this.patientStore.load(patientId).catch((err) => {
+        console.error('[MedicalRAGService] Failed to load existing patient RAG index:', {
+          patientId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return null;
+      });
+      if (persisted && persisted.length > 0) {
+        this.patientChunks.set(patientId, persisted);
+      }
+    }
+    const incoming = this.buildPatientChunks(patientId, records);
+    const merged = this.mergePatientChunks(patientId, incoming);
+    if (this.patientStore) {
+      await this.patientStore.save(patientId, merged);
+    }
+    return incoming.length;
+  }
+
+  /**
+   * Queries both curated clinical guidelines and the authorized patient's indexed history.
+   * Hydrates from the configured persistent store (e.g., Redis) on in-memory cache miss.
+   */
+  public async queryWithPatientContext(
+    patientId: string,
+    rawQuery: string,
+    topK = 4
+  ): Promise<MedicalRagResponse & { patientHistorySources: RagRetrievedSource[] }> {
+    const base = await this.query(rawQuery, { topK });
+    let ptChunks = this.patientChunks.get(patientId);
+    if (!ptChunks && this.patientStore) {
+      ptChunks = (await this.patientStore.load(patientId).catch(() => null)) || undefined;
+      if (ptChunks) {
+        this.patientChunks.set(patientId, ptChunks);
+      }
+    }
+    ptChunks = ptChunks || [];
+    const { sanitized } = redactPhiForRag(rawQuery);
+    const qEmb = computeMedicalEmbedding(sanitized);
+    const qTokens = new Set(tokenizeClinicalText(sanitized));
+
+    const patientHistorySources: RagRetrievedSource[] = ptChunks
+      .map((chunk) => {
+        const sim = cosineSimilarity(qEmb, chunk.embedding);
+        let overlap = 0;
+        for (const t of qTokens) {
+          if (chunk.tokens.includes(t)) overlap++;
+        }
+        const kw = qTokens.size > 0 ? overlap / qTokens.size : 0;
+        return {
+          docId: chunk.docId,
+          chunkId: chunk.chunkId,
+          title: chunk.doc.title,
+          source: chunk.doc.source,
+          citationRef: chunk.doc.citationRef,
+          evidenceLevel: chunk.doc.evidenceLevel,
+          publicationYear: chunk.doc.publicationYear,
+          similarityScore: Number(sim.toFixed(4)),
+          clinicalRankScore: Number((sim * 0.55 + kw * 0.45).toFixed(4)),
+          excerpt: chunk.text,
+        };
+      })
+      .sort((a, b) => b.clinicalRankScore - a.clinicalRankScore)
+      .slice(0, topK);
+
+    return { ...base, patientHistorySources };
+  }
+}
+
+export interface PatientRagChunkStore {
+  save(patientId: string, chunks: IndexedMedicalChunk[]): Promise<void>;
+  load(patientId: string): Promise<IndexedMedicalChunk[] | null>;
+}
+
+const RAG_PATIENT_PREFIX = 'olmera_rag_pt_';
+
+class UpstashRedisPatientRagStore implements PatientRagChunkStore {
+  constructor(private readonly url: string, private readonly token: string) {}
+
+  async save(patientId: string, chunks: IndexedMedicalChunk[]): Promise<void> {
+    const key = `${RAG_PATIENT_PREFIX}${patientId}`;
+    const resp = await fetch(`${this.url.replace(/\/$/, '')}/pipeline`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${this.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify([['SET', key, JSON.stringify(chunks), 'EX', String(60 * 60 * 24 * 7)]]),
+      signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(5000) : undefined,
+    });
+    if (!resp.ok) throw new Error(`Redis RAG save failed (${resp.status})`);
+  }
+
+  async load(patientId: string): Promise<IndexedMedicalChunk[] | null> {
+    const key = `${RAG_PATIENT_PREFIX}${patientId}`;
+    const resp = await fetch(`${this.url.replace(/\/$/, '')}/get/${encodeURIComponent(key)}`, {
+      headers: { Authorization: `Bearer ${this.token}` },
+      signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(5000) : undefined,
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as { result?: string | null };
+    return data?.result ? (JSON.parse(data.result) as IndexedMedicalChunk[]) : null;
+  }
+}
+
+class LocalStoragePatientRagStore implements PatientRagChunkStore {
+  async save(patientId: string, chunks: IndexedMedicalChunk[]): Promise<void> {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(`${RAG_PATIENT_PREFIX}${patientId}`, JSON.stringify(chunks));
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  async load(patientId: string): Promise<IndexedMedicalChunk[] | null> {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem(`${RAG_PATIENT_PREFIX}${patientId}`);
+        return raw ? (JSON.parse(raw) as IndexedMedicalChunk[]) : null;
+      }
+    } catch {
+      // ignore parse errors
+    }
+    return null;
+  }
+}
+
+function createDefaultPatientRagStore(): PatientRagChunkStore | null {
+  if (typeof process !== 'undefined' && process.env?.UPSTASH_REDIS_REST_URL && process.env?.UPSTASH_REDIS_REST_TOKEN) {
+    return new UpstashRedisPatientRagStore(
+      process.env.UPSTASH_REDIS_REST_URL,
+      process.env.UPSTASH_REDIS_REST_TOKEN
+    );
+  }
+  if (typeof localStorage !== 'undefined') {
+    return new LocalStoragePatientRagStore();
+  }
+  return null;
 }
 
 export const medicalRagService = new MedicalRAGService();

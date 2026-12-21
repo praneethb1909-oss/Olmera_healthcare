@@ -36,6 +36,13 @@ export interface OlmeraClinicalRecord {
   medications: Array<{ code?: string; name: string; dosage: string }>;
   observations: Array<{ code?: string; display: string; value: number; unit: string }>;
   carePlans: Array<{ title: string; description: string; status: 'active' | 'completed' }>;
+  practitioners?: Array<{ id?: string; name: string; licenseNumber?: string; specialty?: string }>;
+  organization?: { id?: string; name: string; type?: string };
+  encounters?: Array<{ id?: string; status?: string; classCode?: string; reason?: string; date?: string }>;
+  diagnosticReports?: Array<{ id?: string; title: string; conclusion?: string; date?: string }>;
+  documentReferences?: Array<{ id?: string; title: string; contentType?: string; url?: string; date?: string }>;
+  appointments?: Array<{ id?: string; status?: string; description?: string; start?: string }>;
+  allergies?: Array<{ substance: string; criticality?: 'low' | 'high' | 'unable-to-assess'; reaction?: string }>;
 }
 
 export interface FHIRStrictValidationResult {
@@ -128,6 +135,112 @@ export class FHIRSyncEngine {
       });
     });
 
+    // Attach Organization
+    if (record.organization) {
+      const orgRes: FHIRResource = {
+        resourceType: 'Organization',
+        id: record.organization.id || 'org-olmera-01',
+        name: record.organization.name,
+        active: true,
+        type: record.organization.type ? [{ text: record.organization.type }] : undefined,
+      };
+      baseBundle.entry.push({ fullUrl: `urn:uuid:${orgRes.id}`, resource: orgRes });
+    }
+
+    // Attach Practitioner resources
+    (record.practitioners || []).forEach((prac, idx) => {
+      const pracRes: FHIRResource = {
+        resourceType: 'Practitioner',
+        id: prac.id || `prac-${idx + 1}`,
+        active: true,
+        name: [{ use: 'official', text: prac.name }],
+        identifier: prac.licenseNumber
+          ? [{ system: 'https://olmera.health/fhir/identifiers/license', value: prac.licenseNumber }]
+          : undefined,
+        qualification: prac.specialty ? [{ code: { text: prac.specialty } }] : undefined,
+      };
+      baseBundle.entry.push({ fullUrl: `urn:uuid:${pracRes.id}`, resource: pracRes });
+    });
+
+    // Attach Encounter resources
+    (record.encounters || []).forEach((enc, idx) => {
+      const encRes: FHIRResource = {
+        resourceType: 'Encounter',
+        id: enc.id || `enc-${idx + 1}`,
+        status: enc.status || 'finished',
+        class: { system: 'http://terminology.hl7.org/CodeSystem/v3-ActCode', code: enc.classCode || 'AMB' },
+        subject: { reference: `Patient/${record.patientId}` },
+        reasonCode: enc.reason ? [{ text: enc.reason }] : undefined,
+        period: enc.date ? { start: enc.date } : undefined,
+      };
+      baseBundle.entry.push({ fullUrl: `urn:uuid:${encRes.id}`, resource: encRes });
+    });
+
+    // Attach DiagnosticReport resources
+    (record.diagnosticReports || []).forEach((dr, idx) => {
+      const drRes: FHIRResource = {
+        resourceType: 'DiagnosticReport',
+        id: dr.id || `dr-${idx + 1}`,
+        status: 'final',
+        code: { text: dr.title },
+        subject: { reference: `Patient/${record.patientId}` },
+        effectiveDateTime: dr.date || new Date().toISOString(),
+        conclusion: dr.conclusion,
+      };
+      baseBundle.entry.push({ fullUrl: `urn:uuid:${drRes.id}`, resource: drRes });
+    });
+
+    // Attach DocumentReference resources
+    (record.documentReferences || []).forEach((docRef, idx) => {
+      const docResource: FHIRResource = {
+        resourceType: 'DocumentReference',
+        id: docRef.id || `docref-${idx + 1}`,
+        status: 'current',
+        subject: { reference: `Patient/${record.patientId}` },
+        description: docRef.title,
+        date: docRef.date || new Date().toISOString(),
+        content: [
+          {
+            attachment: {
+              contentType: docRef.contentType || 'application/pdf',
+              url: docRef.url,
+              title: docRef.title,
+            },
+          },
+        ],
+      };
+      baseBundle.entry.push({ fullUrl: `urn:uuid:${docResource.id}`, resource: docResource });
+    });
+
+    // Attach Appointment resources
+    (record.appointments || []).forEach((apt, idx) => {
+      const aptRes: FHIRResource = {
+        resourceType: 'Appointment',
+        id: apt.id || `apt-${idx + 1}`,
+        status: apt.status || 'booked',
+        description: apt.description,
+        start: apt.start,
+        participant: [{ actor: { reference: `Patient/${record.patientId}` }, status: 'accepted' }],
+      };
+      baseBundle.entry.push({ fullUrl: `urn:uuid:${aptRes.id}`, resource: aptRes });
+    });
+
+    // Attach AllergyIntolerance resources
+    (record.allergies || []).forEach((allergy, idx) => {
+      const allergyRes: FHIRResource = {
+        resourceType: 'AllergyIntolerance',
+        id: `allergy-${idx + 1}`,
+        clinicalStatus: {
+          coding: [{ system: 'http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical', code: 'active' }],
+        },
+        criticality: allergy.criticality || 'low',
+        code: { text: allergy.substance },
+        patient: { reference: `Patient/${record.patientId}` },
+        reaction: allergy.reaction ? [{ manifestation: [{ text: allergy.reaction }] }] : undefined,
+      };
+      baseBundle.entry.push({ fullUrl: `urn:uuid:${allergyRes.id}`, resource: allergyRes });
+    });
+
     // Tag bundle meta with FHIR version
     (baseBundle as any).meta = {
       tag: [{ system: 'https://olmera.health/fhir/version', code: version }],
@@ -153,6 +266,13 @@ export class FHIRSyncEngine {
     const medications: OlmeraClinicalRecord['medications'] = [];
     const observations: OlmeraClinicalRecord['observations'] = [];
     const carePlans: OlmeraClinicalRecord['carePlans'] = [];
+    const practitioners: NonNullable<OlmeraClinicalRecord['practitioners']> = [];
+    let organization: OlmeraClinicalRecord['organization'] = undefined;
+    const encounters: NonNullable<OlmeraClinicalRecord['encounters']> = [];
+    const diagnosticReports: NonNullable<OlmeraClinicalRecord['diagnosticReports']> = [];
+    const documentReferences: NonNullable<OlmeraClinicalRecord['documentReferences']> = [];
+    const appointments: NonNullable<OlmeraClinicalRecord['appointments']> = [];
+    const allergies: NonNullable<OlmeraClinicalRecord['allergies']> = [];
 
     for (const entry of bundle.entry) {
       const res = entry.resource;
@@ -194,6 +314,62 @@ export class FHIRSyncEngine {
             status: res.status === 'completed' ? 'completed' : 'active',
           });
           break;
+        case 'Practitioner':
+          practitioners.push({
+            id: res.id,
+            name: res.name?.[0]?.text || 'Practitioner',
+            licenseNumber: res.identifier?.[0]?.value,
+            specialty: res.qualification?.[0]?.code?.text,
+          });
+          break;
+        case 'Organization':
+          organization = {
+            id: res.id,
+            name: res.name || 'Organization',
+            type: res.type?.[0]?.text,
+          };
+          break;
+        case 'Encounter':
+          encounters.push({
+            id: res.id,
+            status: res.status,
+            classCode: res.class?.code,
+            reason: res.reasonCode?.[0]?.text,
+            date: res.period?.start,
+          });
+          break;
+        case 'DiagnosticReport':
+          diagnosticReports.push({
+            id: res.id,
+            title: res.code?.text || 'Diagnostic Report',
+            conclusion: res.conclusion,
+            date: res.effectiveDateTime,
+          });
+          break;
+        case 'DocumentReference':
+          documentReferences.push({
+            id: res.id,
+            title: res.description || res.content?.[0]?.attachment?.title || 'Document',
+            contentType: res.content?.[0]?.attachment?.contentType,
+            url: res.content?.[0]?.attachment?.url,
+            date: res.date,
+          });
+          break;
+        case 'Appointment':
+          appointments.push({
+            id: res.id,
+            status: res.status,
+            description: res.description,
+            start: res.start,
+          });
+          break;
+        case 'AllergyIntolerance':
+          allergies.push({
+            substance: res.code?.text || 'Allergy',
+            criticality: res.criticality,
+            reaction: res.reaction?.[0]?.manifestation?.[0]?.text,
+          });
+          break;
       }
     }
 
@@ -206,6 +382,13 @@ export class FHIRSyncEngine {
       medications,
       observations,
       carePlans,
+      ...(practitioners.length ? { practitioners } : {}),
+      ...(organization ? { organization } : {}),
+      ...(encounters.length ? { encounters } : {}),
+      ...(diagnosticReports.length ? { diagnosticReports } : {}),
+      ...(documentReferences.length ? { documentReferences } : {}),
+      ...(appointments.length ? { appointments } : {}),
+      ...(allergies.length ? { allergies } : {}),
     };
   }
 
@@ -324,6 +507,56 @@ export class FHIRSyncEngine {
       status: 'success',
       bundle,
     };
+  }
+
+  /**
+   * Sends a validated FHIR Bundle to a live remote FHIR R4/R5 server over HTTPS.
+   */
+  public async pushBundleToRemoteFHIR(params: {
+    baseUrl: string;
+    bearerToken: string;
+    bundle: FHIRBundle;
+    fhirVersion?: FHIRVersion;
+    timeoutMs?: number;
+  }): Promise<{ ok: boolean; status: number; responseBody?: unknown; error?: string }> {
+    const validation = this.validateStrict(params.bundle, params.fhirVersion || 'R4');
+    if (!validation.valid) {
+      return { ok: false, status: 422, error: validation.errors.join('; ') };
+    }
+    const timeoutMs = params.timeoutMs ?? 30_000;
+    const url = `${params.baseUrl.replace(/\/$/, '')}/Bundle`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/fhir+json',
+          Accept: 'application/fhir+json',
+          Authorization: `Bearer ${params.bearerToken}`,
+        },
+        body: JSON.stringify(params.bundle),
+        signal: controller.signal,
+      });
+      const text = await resp.text();
+      let parsed: unknown = text;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        // leave as raw text
+      }
+      return resp.ok
+        ? { ok: true, status: resp.status, responseBody: parsed }
+        : { ok: false, status: resp.status, error: `Remote FHIR server returned ${resp.status}`, responseBody: parsed };
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        return { ok: false, status: 504, error: `Remote FHIR request timed out after ${timeoutMs}ms` };
+      }
+      return { ok: false, status: 502, error: err?.message || 'Remote FHIR network error' };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
 

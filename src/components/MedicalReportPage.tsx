@@ -1506,7 +1506,7 @@ export function MedicalReportPage({ pageLabel = 'Medical Reports' }: { pageLabel
                     const isNormal = b.status === 'normal';
                     const isHigh = b.status === 'high';
                     const isLow = b.status === 'low';
-                    const isCritical = b.status === 'critical';
+                    const isUnknown = b.status === 'unknown';
 
                     return (
                       <div
@@ -1536,10 +1536,12 @@ export function MedicalReportPage({ pageLabel = 'Medical Reports' }: { pageLabel
                                   ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
                                   : isLow
                                   ? 'bg-blue-100 text-blue-800 dark:bg-blue-950/50 dark:text-blue-300'
+                                  : isUnknown
+                                  ? 'bg-[var(--color-surface-subtle)] text-[var(--color-muted)] border border-[var(--color-line)]'
                                   : 'bg-rose-100 text-rose-800 dark:bg-rose-950/50 dark:text-rose-300'
                               }`}
                             >
-                              {b.status}
+                              {isUnknown ? 'unit mismatch' : b.status}
                             </span>
                           </div>
 
@@ -1557,6 +1559,7 @@ export function MedicalReportPage({ pageLabel = 'Medical Reports' }: { pageLabel
                           </div>
 
                           {/* Visual Reference Range Indicator */}
+                          {!isUnknown && (
                           <div className="space-y-1 mb-3">
                             <div className="h-2 w-full bg-[var(--color-line)] rounded-full relative overflow-hidden">
                               <div
@@ -1582,6 +1585,7 @@ export function MedicalReportPage({ pageLabel = 'Medical Reports' }: { pageLabel
                               <span>Max: {b.referenceRange.max}</span>
                             </div>
                           </div>
+                          )}
 
                           {/* Layman Explanation */}
                           <p className="text-xs text-[var(--color-muted)] leading-relaxed border-t border-[var(--color-line)]/60 pt-2">

@@ -11,7 +11,14 @@
  */
 
 import { SmartLLMRouter } from './routing';
-import { extractBiomarkers, ExtractedReportSummary } from './reportExtractor';
+import {
+  extractBiomarkers,
+  ExtractedReportSummary,
+  LabBiomarker,
+  normalizeBiomarkerUnit,
+  convertBiomarkerUnit,
+} from './reportExtractor';
+export { normalizeBiomarkerUnit, convertBiomarkerUnit };
 import { medicalRagService, MedicalRagResponse, HallucinationCheckResult } from './rag/medicalRagService';
 import { a2aFramework } from './a2a/a2aFramework';
 import { mcpBridge, MCPHealthcareContext } from './mcp/mcpIntegration';
@@ -29,6 +36,75 @@ export interface LiveBiomarkerAnalysisInput {
   fileUrl?: string;
   mimeType?: string;
   language?: 'en' | 'te' | 'hi';
+  previousReports?: Array<{ title: string; date: string; rawText: string }>;
+}
+
+export interface BiomarkerComparisonDelta {
+  testName: string;
+  currentValue: number;
+  previousValue: number;
+  delta: number;
+  unit: string;
+  previousDate: string;
+  trend: 'improved' | 'worsened' | 'unchanged';
+}
+
+/**
+ * Compares current biomarkers against previous biomarkers with strict unit validation.
+ * Converts common clinical unit pairs (e.g. mmol/L <-> mg/dL) when safe; skips incompatible units.
+ */
+export function computeBiomarkerComparisons(
+  currentBiomarkers: LabBiomarker[],
+  previousBiomarkers: LabBiomarker[],
+  previousDate: string
+): BiomarkerComparisonDelta[] {
+  const comparisons: BiomarkerComparisonDelta[] = [];
+
+  for (const curr of currentBiomarkers) {
+    const currUnitNorm = normalizeBiomarkerUnit(curr.unit);
+    const matches = previousBiomarkers.filter(
+      (p) => p.testName.toLowerCase() === curr.testName.toLowerCase()
+    );
+    if (matches.length === 0) continue;
+
+    // Prefer exact normalized unit match; otherwise attempt a validated clinical unit conversion
+    const exactUnitMatch = matches.find((p) => normalizeBiomarkerUnit(p.unit) === currUnitNorm);
+    const candidate = exactUnitMatch ?? matches[0];
+    const comparablePrevValue = exactUnitMatch
+      ? exactUnitMatch.value
+      : convertBiomarkerUnit(curr.testName, candidate.value, candidate.unit, curr.unit);
+
+    if (comparablePrevValue === null) {
+      // Skip comparison when units are incompatible and no standard conversion is defined
+      continue;
+    }
+
+    const delta = Number((curr.value - comparablePrevValue).toFixed(2));
+    const currDist =
+      curr.value > curr.referenceRange.max
+        ? curr.value - curr.referenceRange.max
+        : curr.value < curr.referenceRange.min
+          ? curr.referenceRange.min - curr.value
+          : 0;
+    const prevDist =
+      comparablePrevValue > curr.referenceRange.max
+        ? comparablePrevValue - curr.referenceRange.max
+        : comparablePrevValue < curr.referenceRange.min
+          ? curr.referenceRange.min - comparablePrevValue
+          : 0;
+
+    comparisons.push({
+      testName: curr.testName,
+      currentValue: curr.value,
+      previousValue: comparablePrevValue,
+      delta,
+      unit: curr.unit,
+      previousDate,
+      trend: delta === 0 ? 'unchanged' : currDist < prevDist ? 'improved' : 'worsened',
+    });
+  }
+
+  return comparisons;
 }
 
 export interface PipelineStageTelemetry {
@@ -60,6 +136,7 @@ export interface LiveBiomarkerAnalysisResult {
   narrative: string;
   citations: MedicalRagResponse['citations'];
   factCheck: HallucinationCheckResult;
+  comparisons: BiomarkerComparisonDelta[];
   pipelineTrace: PipelineStageTelemetry[];
   totalLatencyMs: number;
 }
@@ -115,16 +192,23 @@ function buildStructuredClinicalNarrative(
     ].join('\n\n');
   }
 
-  const abnormal = summary.biomarkers.filter((b) => b.status !== 'normal');
+  const abnormal = summary.biomarkers.filter((b) => b.status === 'high' || b.status === 'low' || b.status === 'critical');
+  const unknown = summary.biomarkers.filter((b) => b.status === 'unknown');
   const normal = summary.biomarkers.filter((b) => b.status === 'normal');
 
-  const keyFindingsLine = `Key Findings (${reportTitle} — ${reportType}): Identified ${summary.biomarkers.length} biomarker(s) from the uploaded report (${normal.length} within reference range, ${abnormal.length} out-of-range).`;
+  const keyFindingsLine = `Key Findings (${reportTitle} — ${reportType}): Identified ${summary.biomarkers.length} biomarker(s) from the uploaded report (${normal.length} within reference range, ${abnormal.length} out-of-range${unknown.length > 0 ? `, ${unknown.length} unverified due to unit mismatch` : ''}).`;
   const abnormalSection =
     abnormal.length > 0
       ? `Abnormal Results: ${abnormal
           .map((b) => `${b.testName} is ${b.value} ${b.unit} [${b.status.toUpperCase()}, ref ${b.referenceRange.display}] — ${b.clinicalRecommendation}`)
           .join('; ')}.`
-      : 'Abnormal Results: None — all extracted parameters fall within standard reference ranges.';
+      : 'Abnormal Results: None — all range-verified parameters fall within standard reference ranges.';
+  const unverifiedSection =
+    unknown.length > 0
+      ? `Unit-Mismatch Warnings (Manual Review Required): ${unknown
+          .map((b) => `${b.testName} (${b.value} ${b.unit})`)
+          .join(', ')}.`
+      : '';
   const normalSection =
     normal.length > 0
       ? `Within-Range Parameters: ${normal.map((b) => `${b.testName} (${b.value} ${b.unit})`).join(', ')}.`
@@ -132,7 +216,7 @@ function buildStructuredClinicalNarrative(
   const evidenceSection = `Evidence-Based Context: ${ragResponse.answer}`;
   const consensusSection = `A2A Clinical Consensus: ${a2aConsensus}`;
 
-  return [keyFindingsLine, abnormalSection, normalSection, evidenceSection, consensusSection]
+  return [keyFindingsLine, abnormalSection, unverifiedSection, normalSection, evidenceSection, consensusSection]
     .filter(Boolean)
     .join('\n\n');
 }
@@ -183,6 +267,23 @@ export async function runLiveBiomarkerAnalysis(
     decodedContent ? `${input.reportTitle}\n${medGemmaExtraction.normalizedText}` : input.reportTitle,
     input.reportTitle
   );
+
+  // Compute longitudinal deltas against previous uploaded reports when supplied (with unit validation/conversion)
+  let comparisons: BiomarkerComparisonDelta[] = [];
+  if (input.previousReports && input.previousReports.length > 0) {
+    const sortedReports = [...input.previousReports].sort((a, b) => {
+      const tb = new Date(b.date).getTime();
+      const ta = new Date(a.date).getTime();
+      return (Number.isNaN(tb) ? 0 : tb) - (Number.isNaN(ta) ? 0 : ta);
+    });
+    const latestPrev = sortedReports[0];
+    const prevSummary = extractBiomarkers(latestPrev.rawText, latestPrev.title);
+    comparisons = computeBiomarkerComparisons(
+      extractedSummary.biomarkers,
+      prevSummary.biomarkers,
+      latestPrev.date
+    );
+  }
   pipelineTrace.push({
     stage: 'ocr_medgemma',
     label: 'OCR + MedGemma Extraction',
@@ -411,6 +512,7 @@ Structure the summary with: Key Findings, Abnormal Results, Clinical Context, an
     narrative,
     citations: ragResponse.citations,
     factCheck,
+    comparisons,
     pipelineTrace,
     totalLatencyMs: Date.now() - overallStart,
   };

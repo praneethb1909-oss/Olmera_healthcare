@@ -20,13 +20,26 @@ if (typeof globalThis.localStorage === 'undefined') {
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { medicalRagService, redactPhiForRag } from '../ai/rag/medicalRagService';
+import {
+  MedicalRAGService,
+  medicalRagService,
+  redactPhiForRag,
+  type IndexedMedicalChunk,
+  type PatientRagChunkStore,
+} from '../ai/rag/medicalRagService';
 import { a2aFramework } from '../ai/a2a/a2aFramework';
 import { mcpBridge, MCP_PROTOCOL_VERSION } from '../ai/mcp/mcpIntegration';
 import { medicalDocumentPipeline } from '../ai/medgemma/medicalDocumentPipeline';
 import { fhirSyncEngine, OlmeraClinicalRecord, SmartFhirAuthContext } from '../clinical/fhirSyncEngine';
-import { runLiveBiomarkerAnalysis, FIXED_LLM_TEMPERATURE } from '../ai/liveBiomarkerAnalysis';
+import {
+  runLiveBiomarkerAnalysis,
+  FIXED_LLM_TEMPERATURE,
+  computeBiomarkerComparisons,
+  convertBiomarkerUnit,
+} from '../ai/liveBiomarkerAnalysis';
 import { extractBiomarkers } from '../ai/reportExtractor';
+import { callKumoUpstream, KUMO_REQUEST_TIMEOUT_MS } from '../../../api/kumo-predict';
+import { fetchOcrProviderJson, OCR_PROVIDER_TIMEOUT_MS } from '../../../api/ocr';
 
 let passed = 0;
 let failed = 0;
@@ -120,6 +133,49 @@ async function runOlmeraAITestSuite() {
     assert(workflow.auditTrailCount >= 5, 'All inter-agent communications recorded in audit log');
     const logs = a2aFramework.getAuditLogs(workflow.workflowId);
     assert(logs.every((l) => l.deliveryStatus === 'acknowledged'), '100% of A2A messages acknowledged');
+
+    // Verify human approval status persists onto SharedCareContext
+    assert(
+      workflow.context.approvalStatus === 'pending_physician_review' && workflow.context.humanApprovalRequired === true,
+      'Vetoed A2A workflow persists pending_physician_review on SharedCareContext'
+    );
+    const approvalRes = a2aFramework.recordHumanApproval({
+      workflowId: workflow.workflowId,
+      reviewerId: 'doc-sr-02',
+      reviewerName: 'Dr. D. Abhilash Naidu',
+      decision: 'approved',
+      notes: 'Substituted Ibuprofen with Acetaminophen 500mg PRN.',
+    });
+    const updatedCtx = a2aFramework.getSharedContext(workflow.workflowId);
+    assert(
+      approvalRes.recorded &&
+        updatedCtx?.approvalStatus === 'approved' &&
+        updatedCtx?.humanApprovalRequired === false,
+      'recordHumanApproval persists approved status and clears humanApprovalRequired on SharedCareContext'
+    );
+
+    const modWorkflow = await a2aFramework.orchestratePatientCareWorkflow({
+      patientId: 'pt_a2a_mod',
+      chiefComplaint: 'Severe knee pain',
+      symptoms: ['joint swelling'],
+      activeMedications: ['Warfarin 5mg'],
+      allergies: [],
+      proposedMedication: 'Ibuprofen 400mg',
+    });
+    const modRes = a2aFramework.recordHumanApproval({
+      workflowId: modWorkflow.workflowId,
+      reviewerId: 'doc-sr-02',
+      reviewerName: 'Dr. D. Abhilash Naidu',
+      decision: 'modified',
+      notes: 'Replaced NSAID with topical diclofenac alternative after review.',
+    });
+    const modCtx = a2aFramework.getSharedContext(modWorkflow.workflowId);
+    assert(
+      modRes.recorded &&
+        modCtx?.approvalStatus === 'modified' &&
+        modCtx?.humanApprovalRequired === false,
+      'recordHumanApproval persists modified decision and clears humanApprovalRequired so workflow is not stuck'
+    );
 
     // Durable, tamper-evident audit ledger (survives restarts, detects alteration)
     assert(
@@ -370,6 +426,291 @@ Hemoglobin: 13.8 g/dL`,
     assert(liveRes.a2aWorkflow.agentsExecuted === 5, 'A2A workflow coordinated all 5 agents');
     assert(liveRes.citations.length > 0, 'Live analysis includes RAG guideline citations');
     assert(liveRes.factCheck.passed && !liveRes.factCheck.hallucinationDetected, 'Live analysis passes RAG fact-check with zero hallucinations');
+
+    // Longitudinal comparison against a previous report
+    const withPrev = await runLiveBiomarkerAnalysis({
+      reportId: 'rep-e2e-002',
+      reportTitle: 'Glycemic Follow-up Panel',
+      reportType: 'Lab Result',
+      patientId: 'P-002',
+      rawText: 'HbA1c: 6.8 %\nFasting Blood Glucose: 118 mg/dL',
+      previousReports: [
+        { title: 'Older Lab', date: '2026-06-01', rawText: 'HbA1c: 8.5 %\nFasting Blood Glucose: 160 mg/dL' },
+        { title: 'Baseline Lab', date: '2026-09-01', rawText: 'HbA1c: 7.4 %\nFasting Blood Glucose: 134 mg/dL' },
+      ],
+    });
+    assert(
+      withPrev.comparisons.length === 2 &&
+        withPrev.comparisons.every((c) => c.trend === 'improved') &&
+        withPrev.comparisons.every((c) => c.previousDate === '2026-09-01'),
+      'Longitudinal report comparison sorts previousReports newest-first and uses 2026-09-01 baseline'
+    );
+
+    // Biomarker unit validation & conversion regression tests
+    const glucoseConverted = convertBiomarkerUnit('Fasting Blood Glucose', 7.4, 'mmol/L', 'mg/dL');
+    assert(glucoseConverted !== null && Math.abs(glucoseConverted - 133.33) < 0.05, 'Converts glucose mmol/L to mg/dL accurately');
+
+    const siPrev = extractBiomarkers('Fasting Blood Glucose: 7.4 mmol/L', 'SI Lab');
+    assert(
+      siPrev.biomarkers[0].value === 7.4 &&
+        siPrev.biomarkers[0].unit.toLowerCase() === 'mmol/l' &&
+        siPrev.biomarkers[0].status === 'high' &&
+        siPrev.criticalAlerts.length === 1,
+      'Convertible unit mismatch (glucose mmol/L) validates converted value against benchmark and flags high'
+    );
+
+    const incompatibleExtracted = extractBiomarkers('TSH: 3.1 mg/dL', 'Unit Mismatch Lab');
+    assert(
+      incompatibleExtracted.biomarkers[0].status === 'unknown' &&
+        incompatibleExtracted.criticalAlerts.some((a) => a.toLowerCase().includes('unit mismatch')),
+      'Incompatible unit mismatch (TSH mg/dL vs uIU/mL) sets status to unknown with warning alert'
+    );
+
+    const convCurr = extractBiomarkers('Fasting Blood Glucose: 118 mg/dL', 'Conventional Lab');
+    const convertedComps = computeBiomarkerComparisons(convCurr.biomarkers, siPrev.biomarkers, '2026-09-01');
+    assert(
+      convertedComps.length === 1 &&
+        convertedComps[0].delta < 0 &&
+        convertedComps[0].trend === 'improved' &&
+        convertedComps[0].unit === 'mg/dL',
+      'Unit-aware biomarker comparison converts previous mmol/L glucose to mg/dL instead of subtracting raw numbers'
+    );
+
+    const incompatiblePrev = [
+      { ...convCurr.biomarkers[0], testName: 'TSH', unit: 'mg/dL', value: 2.0 },
+    ];
+    const incompatibleCurr = [
+      { ...convCurr.biomarkers[0], testName: 'TSH', unit: 'uIU/mL', value: 3.1 },
+    ];
+    const skippedComps = computeBiomarkerComparisons(incompatibleCurr, incompatiblePrev, '2026-09-01');
+    assert(
+      skippedComps.length === 0,
+      'Unit-aware biomarker comparison skips incompatible units with no standard conversion rule'
+    );
+
+    // Patient-isolated RAG history indexing & retrieval
+    const indexedCount = medicalRagService.indexPatientRecords('P-RAG-TEST', [
+      {
+        recordId: 'rx-1',
+        type: 'prescription',
+        title: 'Metformin Initiation',
+        date: '2026-10-01',
+        content: 'Metformin 500mg twice daily for Type 2 Diabetes mellitus.',
+      },
+    ]);
+    assert(indexedCount === 1, 'Patient record indexed into isolated RAG namespace');
+    const ptRag = await medicalRagService.queryWithPatientContext('P-RAG-TEST', 'diabetes metformin', 2);
+    assert(ptRag.patientHistorySources.length === 1, 'Patient RAG retrieves authorized patient prescription history');
+
+    // Full HL7 FHIR resource coverage roundtrip
+    const fullRecord: OlmeraClinicalRecord = {
+      patientId: 'pt-fhir-full',
+      fullName: 'Kiran Rao',
+      gender: 'male',
+      birthDate: '1988-02-11',
+      conditions: [{ code: 'I10', display: 'Hypertension', status: 'active' }],
+      medications: [{ code: '17767', name: 'Amlodipine', dosage: '5mg once daily' }],
+      observations: [{ code: '4548-4', display: 'HbA1c', value: 6.2, unit: '%' }],
+      carePlans: [{ title: 'BP Plan', description: 'DASH diet', status: 'active' }],
+      practitioners: [{ id: 'doc-1', name: 'Dr. D. Abhilash Naidu', licenseNumber: 'APMC-2014-31204', specialty: 'Internal Medicine' }],
+      organization: { id: 'org-1', name: 'Olmera Center for Health', type: 'Hospital' },
+      encounters: [{ id: 'enc-1', status: 'finished', classCode: 'AMB', reason: 'Follow-up', date: '2026-12-10' }],
+      diagnosticReports: [{ id: 'dr-1', title: 'Glycemic Panel', conclusion: 'Mild elevation' }],
+      documentReferences: [{ id: 'doc-ref-1', title: 'Lab PDF', contentType: 'application/pdf', url: 'https://olmera.health/reports/1.pdf' }],
+      appointments: [{ id: 'apt-1', status: 'booked', description: 'Cardiology Review', start: '2026-12-22T09:00:00Z' }],
+      allergies: [{ substance: 'Penicillin', criticality: 'high', reaction: 'Anaphylaxis' }],
+    };
+    const fullBundle = fhirSyncEngine.exportToFHIR(fullRecord, 'R4');
+    const fullImported = fhirSyncEngine.importFromFHIR(fullBundle);
+    assert(
+      fullImported.practitioners?.length === 1 &&
+        fullImported.organization?.name === 'Olmera Center for Health' &&
+        fullImported.encounters?.length === 1 &&
+        fullImported.diagnosticReports?.length === 1 &&
+        fullImported.documentReferences?.length === 1 &&
+        fullImported.appointments?.length === 1 &&
+        fullImported.allergies?.length === 1,
+      'FHIR R4 roundtrip supports all 12 core clinical resources'
+    );
+
+    // Issue 2 Regression: Incremental patient RAG indexing (no overwrites, updates same recordId, cold-start safe)
+    const backingMap = new Map<string, IndexedMedicalChunk[]>();
+    const testStore: PatientRagChunkStore = {
+      async save(pid, chunks) {
+        backingMap.set(pid, chunks);
+      },
+      async load(pid) {
+        return backingMap.get(pid) || null;
+      },
+    };
+    const incRag = new MedicalRAGService();
+    incRag.setPatientChunkStore(testStore);
+    const added1 = await incRag.indexPatientRecordsAsync('P-RAG-INC', [
+      {
+        recordId: 'rx-1',
+        type: 'prescription',
+        title: 'Metformin Initiation',
+        date: '2026-10-01',
+        content: 'Metformin 500mg twice daily for diabetes.',
+      },
+    ]);
+    const added2 = incRag.indexPatientRecords('P-RAG-INC', [
+      {
+        recordId: 'lab-1',
+        type: 'lab_report',
+        title: 'HbA1c Lab',
+        date: '2026-11-01',
+        content: 'HbA1c 7.4% elevated glycemic marker.',
+      },
+    ]);
+    // Flush async fire-and-forget persist
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const afterTwo = await incRag.queryWithPatientContext('P-RAG-INC', 'diabetes metformin hba1c', 5);
+    assert(
+      added1 === 1 &&
+        added2 === 1 &&
+        afterTwo.patientHistorySources.length === 2 &&
+        (backingMap.get('P-RAG-INC')?.length || 0) === 2,
+      'indexPatientRecords appends new records incrementally without overwriting existing chunks'
+    );
+
+    // Re-indexing existing recordId updates it in place without duplicating
+    incRag.indexPatientRecords('P-RAG-INC', [
+      {
+        recordId: 'rx-1',
+        type: 'prescription',
+        title: 'Metformin Titration',
+        date: '2026-12-01',
+        content: 'Metformin 1000mg daily for diabetes.',
+      },
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const afterUpdate = backingMap.get('P-RAG-INC') || [];
+    assert(
+      afterUpdate.length === 2 && afterUpdate.some((c) => c.text.includes('1000mg')),
+      'Re-indexing same recordId updates entry in place without losing unrelated records or duplicating'
+    );
+
+    // Cold-start instance hydrates persisted chunks before appending batch 3
+    const coldRag = new MedicalRAGService();
+    coldRag.setPatientChunkStore(testStore);
+    await coldRag.indexPatientRecordsAsync('P-RAG-INC', [
+      {
+        recordId: 'dx-1',
+        type: 'diagnosis',
+        title: 'Hypertension Diagnosis',
+        date: '2026-12-15',
+        content: 'Essential hypertension managed with amlodipine.',
+      },
+    ]);
+    assert(
+      (backingMap.get('P-RAG-INC')?.length || 0) === 3,
+      'indexPatientRecordsAsync hydrates persisted chunks on cold instance before appending new records'
+    );
+
+    // Issue 3 Regression: Kumo upstream fetch enforces 30s AbortSignal timeout
+    assert(KUMO_REQUEST_TIMEOUT_MS === 30_000, 'Kumo Relational upstream timeout constant is 30 seconds (30000ms)');
+    {
+      const origFetch = globalThis.fetch;
+      const origSetTimeout = globalThis.setTimeout;
+      let capturedTimeoutMs = -1;
+      let receivedSignal: AbortSignal | undefined;
+      try {
+        globalThis.setTimeout = ((fn: (...args: any[]) => void, ms?: number, ...args: any[]) => {
+          if (ms === KUMO_REQUEST_TIMEOUT_MS) {
+            capturedTimeoutMs = ms;
+            return origSetTimeout(() => fn(...args), 5);
+          }
+          return origSetTimeout(fn, ms, ...args);
+        }) as typeof setTimeout;
+
+        globalThis.fetch = ((_url: any, init?: RequestInit) => {
+          receivedSignal = init?.signal as AbortSignal | undefined;
+          return new Promise<Response>((_resolve, reject) => {
+            if (init?.signal) {
+              init.signal.addEventListener('abort', () => {
+                const err = new Error('The operation was aborted.');
+                err.name = 'AbortError';
+                reject(err);
+              });
+            }
+          });
+        }) as typeof fetch;
+
+        const kumoRes = await callKumoUpstream({
+          endpoint: 'https://example.invalid/kumo',
+          apiKey: 'test-key',
+          payload: { model: 'kumo-relational' },
+        });
+        assert(
+          capturedTimeoutMs === 30_000 &&
+            Boolean(receivedSignal) &&
+            receivedSignal!.aborted &&
+            kumoRes.ok === false &&
+            kumoRes.status === 504 &&
+            kumoRes.timedOut === true &&
+            (kumoRes.error || '').includes('30000ms'),
+          'Kumo upstream fetch aborts unresponsive requests with 30s timeout and returns HTTP 504'
+        );
+      } finally {
+        globalThis.fetch = origFetch;
+        globalThis.setTimeout = origSetTimeout;
+      }
+    }
+
+    // Issue 4 Regression: OCR provider fetches (Google Vision, Gemini Vision, MedGemma) enforce 15s timeout
+    assert(OCR_PROVIDER_TIMEOUT_MS === 15_000, 'OCR provider timeout constant is 15 seconds (15000ms)');
+    {
+      const ocrSrc = fs.readFileSync(path.resolve(process.cwd(), 'api/ocr.ts'), 'utf8');
+      const handlerSrc = ocrSrc.slice(ocrSrc.indexOf('export default async function handler'));
+      const fetchHelperMatches = handlerSrc.match(/fetchOcrProviderJson\(/g) || [];
+      assert(
+        fetchHelperMatches.length === 3 && !/\bawait\s+fetch\(/.test(handlerSrc),
+        'All 3 external OCR provider calls (Google Vision, Gemini Vision, MedGemma) use fetchOcrProviderJson timeout wrapper'
+      );
+
+      const origFetch = globalThis.fetch;
+      const origSetTimeout = globalThis.setTimeout;
+      try {
+        globalThis.setTimeout = ((fn: (...args: any[]) => void, ms?: number, ...args: any[]) => {
+          if (ms === OCR_PROVIDER_TIMEOUT_MS) {
+            return origSetTimeout(() => fn(...args), 5);
+          }
+          return origSetTimeout(fn, ms, ...args);
+        }) as typeof setTimeout;
+
+        globalThis.fetch = ((_url: any, init?: RequestInit) => {
+          return new Promise<Response>((_resolve, reject) => {
+            if (init?.signal) {
+              init.signal.addEventListener('abort', () => {
+                const err = new Error('The operation was aborted.');
+                err.name = 'AbortError';
+                reject(err);
+              });
+            }
+          });
+        }) as typeof fetch;
+
+        for (const providerLabel of ['Google Cloud Vision', 'Gemini Vision', 'MedGemma']) {
+          const ocrRes = await fetchOcrProviderJson({
+            url: 'https://example.invalid/ocr',
+            providerLabel,
+            init: { method: 'POST' },
+          });
+          assert(
+            ocrRes.ok === false &&
+              ocrRes.status === 504 &&
+              ocrRes.timedOut === true &&
+              (ocrRes.error || '').includes(providerLabel) &&
+              (ocrRes.error || '').includes('15000ms'),
+            `${providerLabel} fetch aborts on 15s timeout with standardized 504 error`
+          );
+        }
+      } finally {
+        globalThis.fetch = origFetch;
+        globalThis.setTimeout = origSetTimeout;
+      }
+    }
   }
 
   console.log('\n--------------------------------------------------------------');

@@ -64,6 +64,13 @@ export interface A2AAgentResponse<TResult = Record<string, unknown>> {
   safetyFlags: string[];
 }
 
+export type WorkflowApprovalStatus =
+  | 'pending_physician_review'
+  | 'auto_cleared'
+  | 'approved'
+  | 'rejected'
+  | 'modified';
+
 export interface SharedCareContext {
   workflowId: string;
   patientId: string;
@@ -81,6 +88,8 @@ export interface SharedCareContext {
     temperatureF?: number;
   };
   agentOutputs: Partial<Record<AgentDomainRole, Record<string, unknown>>>;
+  humanApprovalRequired?: boolean;
+  approvalStatus?: WorkflowApprovalStatus;
   consensusDecisions: Array<{
     topic: string;
     resolution: string;
@@ -570,6 +579,8 @@ export class A2ACommunicationFramework {
     context: SharedCareContext;
     agentResponses: Record<AgentDomainRole, A2AAgentResponse>;
     consensus: ConsensusOutcome;
+    humanApprovalRequired: boolean;
+    approvalStatus: WorkflowApprovalStatus;
     totalLatencyMs: number;
     auditTrailCount: number;
   }> {
@@ -684,6 +695,14 @@ export class A2ACommunicationFramework {
       },
     });
 
+    const humanApprovalRequired = triageRes.status === 'escalated' || consensus.vetoTriggered;
+    const approvalStatus: WorkflowApprovalStatus = humanApprovalRequired
+      ? 'pending_physician_review'
+      : 'auto_cleared';
+    ctx.humanApprovalRequired = humanApprovalRequired;
+    ctx.approvalStatus = approvalStatus;
+    ctx.updatedAt = new Date().toISOString();
+
     return {
       workflowId,
       context: ctx,
@@ -695,8 +714,52 @@ export class A2ACommunicationFramework {
         administrative_coordination: adminRes,
       },
       consensus,
+      humanApprovalRequired,
+      approvalStatus,
       totalLatencyMs: Date.now() - start,
       auditTrailCount: this.getAuditLogs(workflowId).length,
+    };
+  }
+
+  /**
+   * Records a licensed clinician's final review decision (approved, rejected, or modified)
+   * for a sensitive A2A workflow and clears `humanApprovalRequired`.
+   */
+  public recordHumanApproval(params: {
+    workflowId: string;
+    reviewerId: string;
+    reviewerName: string;
+    decision: 'approved' | 'rejected' | 'modified';
+    notes: string;
+  }): {
+    recorded: boolean;
+    workflowId: string;
+    decision: string;
+    approvalStatus?: WorkflowApprovalStatus;
+    humanApprovalRequired?: boolean;
+    timestamp: string;
+  } {
+    const timestamp = new Date().toISOString();
+    const ctx = this.sharedContexts.get(params.workflowId);
+    if (ctx) {
+      ctx.approvalStatus = params.decision;
+      // All three physician review outcomes resolve the pending review gate so workflows do not stall.
+      ctx.humanApprovalRequired = false;
+      ctx.consensusDecisions.push({
+        topic: `Physician Review (${params.decision.toUpperCase()})`,
+        resolution: `${params.reviewerName} [${params.reviewerId}]: ${params.notes}`,
+        participatingAgents: ['administrative_coordination'],
+        resolvedAt: timestamp,
+      });
+      ctx.updatedAt = timestamp;
+    }
+    return {
+      recorded: Boolean(ctx),
+      workflowId: params.workflowId,
+      decision: params.decision,
+      approvalStatus: ctx?.approvalStatus,
+      humanApprovalRequired: ctx?.humanApprovalRequired,
+      timestamp,
     };
   }
 

@@ -17,13 +17,55 @@ export interface LabBiomarker {
     max: number;
     display: string;
   };
-  status: 'normal' | 'high' | 'low' | 'critical';
+  status: 'normal' | 'high' | 'low' | 'critical' | 'unknown';
   laymanExplanation: {
     en: string;
     te: string;
     hi: string;
   };
   clinicalRecommendation: string;
+}
+
+export function normalizeBiomarkerUnit(unit: string): string {
+  return unit.trim().toLowerCase().replace(/\s+/g, '').replace(/[µμ]/g, 'u');
+}
+
+// Multiplicative factors converting common SI/conventional clinical lab units to conventional units
+const UNIT_CONVERSION_TO_CONVENTIONAL: Array<{
+  match: RegExp;
+  siUnit: string;
+  conventionalUnit: string;
+  factor: number;
+}> = [
+  { match: /glucose/, siUnit: 'mmol/l', conventionalUnit: 'mg/dl', factor: 18.0182 },
+  { match: /cholesterol|ldl|hdl/, siUnit: 'mmol/l', conventionalUnit: 'mg/dl', factor: 38.67 },
+  { match: /triglyceride/, siUnit: 'mmol/l', conventionalUnit: 'mg/dl', factor: 88.57 },
+  { match: /creatinine/, siUnit: 'umol/l', conventionalUnit: 'mg/dl', factor: 1 / 88.4 },
+  { match: /hemoglobin/, siUnit: 'g/l', conventionalUnit: 'g/dl', factor: 0.1 },
+  { match: /vitamin d/, siUnit: 'nmol/l', conventionalUnit: 'ng/ml', factor: 1 / 2.496 },
+];
+
+export function convertBiomarkerUnit(
+  testName: string,
+  value: number,
+  fromUnit: string,
+  toUnit: string
+): number | null {
+  const fromNorm = normalizeBiomarkerUnit(fromUnit);
+  const toNorm = normalizeBiomarkerUnit(toUnit);
+  if (fromNorm === toNorm) return value;
+
+  const lowerName = testName.toLowerCase();
+  const rule = UNIT_CONVERSION_TO_CONVENTIONAL.find((r) => r.match.test(lowerName));
+  if (!rule) return null;
+
+  if (fromNorm === rule.siUnit && toNorm === rule.conventionalUnit) {
+    return Number((value * rule.factor).toFixed(2));
+  }
+  if (fromNorm === rule.conventionalUnit && toNorm === rule.siUnit) {
+    return Number((value / rule.factor).toFixed(2));
+  }
+  return null;
 }
 
 export interface ExtractedReportSummary {
@@ -232,50 +274,85 @@ export function extractReportBiomarkers(reportText: string, reportTitle: string 
   const alerts: string[] = [];
 
   // Parse known biomarkers
+  const knownUnitPattern =
+    '(?:mL\\/min\\/1\\.73m2|cells\\/uL|uIU\\/mL|mmol\\/L|umol\\/L|µmol\\/L|μmol\\/L|nmol\\/L|mg\\/dL|ng\\/mL|g\\/dL|g\\/L|U\\/L|%)';
   for (const [key, benchmark] of Object.entries(CLINICAL_BENCHMARKS)) {
-    // Regex looking for whole-word biomarker name followed by numeric value on the same line
-    const regex = new RegExp(`\\b${key}\\b[^\\n0-9]*?([0-9]+(?:\\.[0-9]+)?)`, 'i');
+    // Regex looking for whole-word biomarker name followed by numeric value and optional clinical unit on the same line
+    const regex = new RegExp(
+      `\\b${key}\\b[^\\n0-9]*?([0-9]+(?:\\.[0-9]+)?)\\s*(${knownUnitPattern})?`,
+      'i'
+    );
     const match = normalized.match(regex);
 
     if (match) {
       const val = parseFloat(match[1]);
-      let status: LabBiomarker['status'] = 'normal';
+      const matchedUnit = match[2] ? match[2].trim() : undefined;
+      // Only treat the unit as matching the benchmark when no conflicting unit was written in the report
+      const unitMatchesBenchmark =
+        !matchedUnit ||
+        normalizeBiomarkerUnit(matchedUnit) === normalizeBiomarkerUnit(benchmark.unit);
+      const resolvedUnit = matchedUnit
+        ? unitMatchesBenchmark
+          ? benchmark.unit
+          : matchedUnit
+        : benchmark.unit;
 
-      if (val > benchmark.max) {
-        status = val > benchmark.max * 1.4 ? 'critical' : 'high';
-      } else if (val < benchmark.min) {
-        status = val < benchmark.min * 0.7 ? 'critical' : 'low';
-      }
+      let status: LabBiomarker['status'] = 'unknown';
+      let convertedForValidation: number | null = unitMatchesBenchmark
+        ? val
+        : convertBiomarkerUnit(key, val, resolvedUnit, benchmark.unit);
 
-      if (status !== 'normal') {
-        alerts.push(`${key.toUpperCase()}: ${val} ${benchmark.unit} is outside reference range (${benchmark.display})`);
+      if (convertedForValidation !== null) {
+        status = 'normal';
+        if (convertedForValidation > benchmark.max) {
+          status = convertedForValidation > benchmark.max * 1.4 ? 'critical' : 'high';
+        } else if (convertedForValidation < benchmark.min) {
+          status = convertedForValidation < benchmark.min * 0.7 ? 'critical' : 'low';
+        }
+        if (status !== 'normal') {
+          const conversionNote = unitMatchesBenchmark
+            ? ''
+            : ` (~${convertedForValidation} ${benchmark.unit})`;
+          alerts.push(
+            `${key.toUpperCase()}: ${val} ${resolvedUnit}${conversionNote} is outside reference range (${benchmark.display})`
+          );
+        }
+      } else {
+        alerts.push(
+          `${key.toUpperCase()}: Unit mismatch — reported in ${resolvedUnit}, expected ${benchmark.unit}; range validation skipped pending manual review.`
+        );
       }
 
       biomarkers.push({
         testName: key.replace(/\b\w/g, l => l.toUpperCase()),
         category: benchmark.category,
         value: val,
-        unit: benchmark.unit,
+        unit: resolvedUnit,
         referenceRange: {
           min: benchmark.min,
           max: benchmark.max,
-          display: benchmark.display
+          display: unitMatchesBenchmark ? benchmark.display : `${benchmark.display} (source reported in ${resolvedUnit})`
         },
         status: status,
         laymanExplanation: benchmark.layman,
-        clinicalRecommendation: status === 'normal' 
-          ? 'Maintain healthy lifestyle and balanced diet.' 
-          : 'Consult your attending physician to evaluate dosage adjustment or dietary modifications.'
+        clinicalRecommendation:
+          status === 'unknown'
+            ? `Unit mismatch (${resolvedUnit} vs benchmark ${benchmark.unit}). Verify this result directly against the laboratory's reference range.`
+            : status === 'normal'
+              ? 'Maintain healthy lifestyle and balanced diet.'
+              : 'Consult your attending physician to evaluate dosage adjustment or dietary modifications.'
       });
     }
   }
 
   // Dynamically build summary exclusively from the biomarkers extracted from reportText
-  const abnormalCount = biomarkers.filter(b => b.status !== 'normal').length;
-  const normalCount = biomarkers.length - abnormalCount;
+  const abnormalCount = biomarkers.filter(b => b.status === 'high' || b.status === 'low' || b.status === 'critical').length;
+  const unknownCount = biomarkers.filter(b => b.status === 'unknown').length;
+  const normalCount = biomarkers.length - abnormalCount - unknownCount;
   const highlightedList = biomarkers
     .map(b => `${b.testName}: ${b.value} ${b.unit} (${b.status})`)
     .join('; ');
+  const unknownSuffix = unknownCount > 0 ? `, ${unknownCount} unit-mismatch/unverified` : '';
 
   const overallSummary =
     biomarkers.length === 0
@@ -285,9 +362,9 @@ export function extractReportBiomarkers(reportText: string, reportTitle: string 
           hi: `"${reportTitle}" रिपोर्ट में कोई संख्यात्मक बायोमार्कर नहीं मिला। कृपया मूल दस्तावेज़ की समीक्षा करें।`,
         }
       : {
-          en: `Extracted ${biomarkers.length} biomarker(s) from "${reportTitle}" (${normalCount} within reference range, ${abnormalCount} out-of-range): ${highlightedList}.`,
-          te: `"${reportTitle}" నుండి ${biomarkers.length} బయోమార్కర్లు గుర్తించబడ్డాయి (${normalCount} సాధారణం, ${abnormalCount} పరిధి వెలుపల): ${highlightedList}.`,
-          hi: `"${reportTitle}" से ${biomarkers.length} बायोमार्कर निकाले गए (${normalCount} सामान्य, ${abnormalCount} सीमा से बाहर): ${highlightedList}.`,
+          en: `Extracted ${biomarkers.length} biomarker(s) from "${reportTitle}" (${normalCount} within reference range, ${abnormalCount} out-of-range${unknownSuffix}): ${highlightedList}.`,
+          te: `"${reportTitle}" నుండి ${biomarkers.length} బయోమార్కర్లు గుర్తించబడ్డాయి (${normalCount} సాధారణం, ${abnormalCount} పరిధి వెలుపల${unknownCount > 0 ? `, ${unknownCount} యూనిట్ అసమతుల్యత` : ''}): ${highlightedList}.`,
+          hi: `"${reportTitle}" से ${biomarkers.length} बायोमार्कर निकाले गए (${normalCount} सामान्य, ${abnormalCount} सीमा से बाहर${unknownCount > 0 ? `, ${unknownCount} यूनिट असंगत` : ''}): ${highlightedList}.`,
         };
 
   return {
