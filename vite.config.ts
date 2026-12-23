@@ -1,5 +1,6 @@
 import { defineConfig, loadEnv, Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import { sentryVitePlugin } from '@sentry/vite-plugin';
 
 function localApiMiddlewarePlugin(): Plugin {
   const mountApi = (middlewares: any, loadMod: (p: string) => Promise<any>) => {
@@ -13,6 +14,7 @@ function localApiMiddlewarePlugin(): Plugin {
         '/api/ocr': '/api/ocr.ts',
         '/api/fhir': '/api/fhir.ts',
         '/api/mcp': '/api/mcp.ts',
+        '/api/rag': '/api/rag.ts',
         '/api/ai/summarize': '/api/ai/summarize.ts',
         '/api/telecalling/doctor-phone': '/api/telecalling/doctor-phone.ts',
         '/api/telecalling/calls': '/api/telecalling/calls.ts',
@@ -69,6 +71,25 @@ function localApiMiddlewarePlugin(): Plugin {
 }
 
 // https://vitejs.dev/config/
-export default defineConfig({
-  plugins: [react(), localApiMiddlewarePlugin()],
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, process.cwd(), '');
+  const sentryAuthToken = process.env.SENTRY_AUTH_TOKEN || env.SENTRY_AUTH_TOKEN;
+
+  return {
+    plugins: [
+      react(),
+      localApiMiddlewarePlugin(),
+      // Place Sentry Vite plugin last so source maps are generated and uploaded
+      // only when SENTRY_AUTH_TOKEN is configured (hidden maps deleted after upload).
+      ...(sentryAuthToken
+        ? [
+            sentryVitePlugin({
+              org: 'olmera-healthcare',
+              project: 'olmera_healthcare',
+              authToken: sentryAuthToken,
+            }),
+          ]
+        : []),
+    ],
+  };
 });

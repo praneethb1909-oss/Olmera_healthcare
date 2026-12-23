@@ -37,18 +37,16 @@ async function prerender() {
   try {
     // Load components through Vite SSR pipeline
     const landingMod = await vite.ssrLoadModule('/src/components/LandingPage.tsx');
-    const servicesMod = await vite.ssrLoadModule('/src/components/ServicesPage.tsx');
+    const servicesContactMod = await vite.ssrLoadModule('/src/components/ServicesAndContactPage.tsx');
     const doctorsMod = await vite.ssrLoadModule('/src/components/FindDoctorPage.tsx');
     const hospitalsMod = await vite.ssrLoadModule('/src/components/HospitalList.tsx');
     const aboutMod = await vite.ssrLoadModule('/src/components/AboutUs.tsx');
-    const contactMod = await vite.ssrLoadModule('/src/components/ContactUs.tsx');
 
     const LandingPage = landingMod.LandingPage;
-    const ServicesPage = servicesMod.ServicesPage;
+    const ServicesAndContactPage = servicesContactMod.ServicesAndContactPage;
     const FindDoctorPage = doctorsMod.FindDoctorPage;
     const HospitalList = hospitalsMod.HospitalList;
     const AboutUs = aboutMod.AboutUs;
-    const ContactUs = contactMod.ContactUs;
 
     const routes: RouteConfig[] = [
       {
@@ -67,7 +65,7 @@ async function prerender() {
         renderComponent: () => React.createElement('div', { className: 'min-h-screen bg-slate-50 dark:bg-slate-950 p-4 sm:p-8' },
           React.createElement('div', { className: 'max-w-7xl mx-auto' },
             React.createElement('main', { id: 'main-content' },
-              React.createElement(ServicesPage)
+              React.createElement(ServicesAndContactPage)
             )
           )
         )
@@ -129,7 +127,7 @@ async function prerender() {
         renderComponent: () => React.createElement('div', { className: 'min-h-screen bg-slate-50 dark:bg-slate-950 p-4 sm:p-8' },
           React.createElement('div', { className: 'max-w-7xl mx-auto' },
             React.createElement('main', { id: 'main-content' },
-              React.createElement(ContactUs)
+              React.createElement(ServicesAndContactPage)
             )
           )
         )
@@ -141,7 +139,7 @@ async function prerender() {
         renderComponent: () => React.createElement('div', { className: 'min-h-screen bg-slate-50 dark:bg-slate-950 p-4 sm:p-8' },
           React.createElement('div', { className: 'max-w-7xl mx-auto' },
             React.createElement('main', { id: 'main-content' },
-              React.createElement(ContactUs)
+              React.createElement(ServicesAndContactPage)
             )
           )
         )
@@ -162,7 +160,7 @@ async function prerender() {
 
     for (const route of routes) {
       console.log(`  → Prerendering ${route.path}...`);
-      const element = route.renderComponent({ LandingPage, ServicesPage, FindDoctorPage, HospitalList, AboutUs, ContactUs });
+      const element = route.renderComponent({ LandingPage, ServicesAndContactPage, FindDoctorPage, HospitalList, AboutUs });
       const bodyHtml = renderToString(element);
 
       const canonicalUrl = `https://olmera.health${route.path === '/' ? '/' : route.path}`;

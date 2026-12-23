@@ -21,3 +21,9 @@ dist-ssr
 *.sln
 *.sw?
 .env
+.env.sentry-build-plugin
+hs_err_pid*.log
+replay_pid*.log
+.venv/
+.freebuff/
+mobile_flutter/.widget_preview/

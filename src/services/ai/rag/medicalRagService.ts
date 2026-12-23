@@ -98,7 +98,7 @@ export interface MedicalRagResponse {
   };
 }
 
-const EMBEDDING_DIM = 128;
+export const EMBEDDING_DIM = 128;
 
 const CLINICAL_SYNONYMS: Record<string, string[]> = {
   htn: ['hypertension', 'high blood pressure', 'bp', 'systolic', 'diastolic'],
@@ -117,7 +117,7 @@ const CLINICAL_SYNONYMS: Record<string, string[]> = {
   metformin: ['biguanide', 'diabetes', 'egfr', 'lactic acidosis'],
 };
 
-const EVIDENCE_WEIGHTS: Record<EvidenceLevel, number> = {
+export const EVIDENCE_WEIGHTS: Record<EvidenceLevel, number> = {
   '1A': 1.0,
   '1B': 0.94,
   '2A': 0.88,
@@ -125,7 +125,7 @@ const EVIDENCE_WEIGHTS: Record<EvidenceLevel, number> = {
   institutional: 0.9,
 };
 
-const CURATED_MEDICAL_KB: MedicalKnowledgeDocument[] = [
+export const CURATED_MEDICAL_KB: MedicalKnowledgeDocument[] = [
   {
     id: 'aha-acc-htn-2024',
     title: 'ACC/AHA Guideline for the Prevention, Detection, Evaluation, and Management of High Blood Pressure in Adults',
@@ -299,7 +299,7 @@ export function redactPhiForRag(input: string): {
   };
 }
 
-function tokenizeClinicalText(text: string): string[] {
+export function tokenizeClinicalText(text: string): string[] {
   const rawTokens = text
     .toLowerCase()
     .replace(/[^a-z0-9./%-]+/g, ' ')
