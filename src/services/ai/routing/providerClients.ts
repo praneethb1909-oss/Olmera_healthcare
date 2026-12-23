@@ -5,9 +5,9 @@
  * token count extraction, and high-fidelity fallback simulations for offline testing.
  */
 
-import { LLMKeyConfig } from './types';
-import { auth } from '../../../lib/firebase';
-import { getOrCreateCsrfToken } from '../../security/securityControls';
+import { LLMKeyConfig } from './types.js';
+import { auth } from '../../../lib/firebase.js';
+import { getOrCreateCsrfToken } from '../../security/securityControls.js';
 
 export interface ProviderCallResult {
   text: string;

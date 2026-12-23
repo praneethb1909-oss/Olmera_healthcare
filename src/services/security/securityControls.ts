@@ -257,7 +257,8 @@ function isLocalDevelopmentEnvironment(): boolean {
   const isLocalHost = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
   if (!isLocalHost) return false;
   try {
-    return Boolean(import.meta.env?.DEV);
+    const metaEnv = (import.meta as unknown as { env?: { DEV?: boolean } })?.env;
+    return Boolean(metaEnv?.DEV);
   } catch {
     // Non-Vite runtime (no import.meta.env) — never treat as local dev.
     return false;

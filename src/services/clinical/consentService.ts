@@ -3,7 +3,7 @@
  * Manages patient-governed data access authorizations between accredited hospital facilities.
  */
 
-import { auditLogger } from '../auth/auditLogger';
+import { auditLogger } from '../auth/auditLogger.js';
 
 export type ConsentScope = 
   | 'medical_history' 

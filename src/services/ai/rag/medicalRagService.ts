@@ -9,8 +9,8 @@
  * - HIPAA / GDPR PHI redaction before query/embedding & metadata-only audit trail
  */
 
-import { SmartLLMRouter } from '../routing';
-import { maskEmail, maskPhone } from '../../../utils/masking';
+import { SmartLLMRouter } from '../routing/index.js';
+import { maskEmail, maskPhone } from '../../../utils/masking.js';
 
 export type EvidenceLevel = '1A' | '1B' | '2A' | '2B' | 'institutional';
 export type GuidelineStatus = 'current' | 'under_review' | 'superseded';

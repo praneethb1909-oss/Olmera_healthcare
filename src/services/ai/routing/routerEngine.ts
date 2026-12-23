@@ -9,10 +9,10 @@ import {
   LLMKeyConfig, KeyRealtimeMetrics, RouterExecutionRequest,
   RouterExecutionResponse, RouterAuditLogEntry, RouterSystemHealth,
   RoutingStrategy, LLMProvider
-} from './types';
-import { KeySlidingWindow } from './slidingWindow';
-import { KNOWN_MODEL_BENCHMARKS, calculateTokenCost } from './pricing';
-import { executeProviderCall, ProviderAPIError } from './providerClients';
+} from './types.js';
+import { KeySlidingWindow } from './slidingWindow.js';
+import { KNOWN_MODEL_BENCHMARKS, calculateTokenCost } from './pricing.js';
+import { executeProviderCall, ProviderAPIError } from './providerClients.js';
 
 const STORAGE_KEYS_CONFIG = 'olmera_llm_router_keys_v2';
 const STORAGE_ROUTER_METRICS = 'olmera_llm_router_metrics_v2';

@@ -4,7 +4,7 @@
  * and security events in accordance with HIPAA § 164.312(b) Audit Controls.
  */
 
-import { db, isFirebaseConfigured } from '../../lib/firebase';
+import { db, isFirebaseConfigured } from '../../lib/firebase.js';
 import { collection, addDoc, getDocs, query, orderBy, limit } from 'firebase/firestore';
 
 export type SecurityAuditEventType =

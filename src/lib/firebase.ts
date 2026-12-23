@@ -3,7 +3,10 @@ import { getAuth } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 
-const env = (typeof import.meta !== 'undefined' && import.meta.env) ? import.meta.env : (typeof process !== 'undefined' ? (process.env || {}) : {});
+const importMetaEnv = (import.meta as unknown as { env?: Record<string, string | undefined> })?.env;
+const env: Record<string, string | undefined> = importMetaEnv
+  ? importMetaEnv
+  : (typeof process !== 'undefined' ? (process.env as Record<string, string | undefined>) : {});
 
 const rawApiKey = env.VITE_FIREBASE_API_KEY;
 export const isFirebaseConfigured = Boolean(

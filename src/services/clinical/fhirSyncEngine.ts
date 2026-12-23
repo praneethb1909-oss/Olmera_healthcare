@@ -10,7 +10,7 @@
  * - Interoperability adapters for EHR, HIS/HIE, LIS (Lab), and Pharmacy systems
  */
 
-import { fhirService, FHIRBundle, FHIRResource } from './fhirService';
+import { fhirService, FHIRBundle, FHIRResource } from './fhirService.js';
 
 export type FHIRVersion = 'R4' | 'R5';
 

@@ -9,10 +9,10 @@
  * - 16 standardized healthcare tool integrations
  */
 
-import { evaluateEmergency } from '../emergencyTriage';
-import { medicalRagService } from '../rag/medicalRagService';
-import { fhirService } from '../../clinical/fhirService';
-import { consentService } from '../../clinical/consentService';
+import { evaluateEmergency } from '../emergencyTriage.js';
+import { medicalRagService } from '../rag/medicalRagService.js';
+import { fhirService } from '../../clinical/fhirService.js';
+import { consentService } from '../../clinical/consentService.js';
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26';
 
