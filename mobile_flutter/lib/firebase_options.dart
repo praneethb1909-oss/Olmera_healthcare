@@ -4,13 +4,12 @@ import 'package:flutter/foundation.dart'
 
 /// Firebase options for Olmera Healthcare (`medicare-933b4`).
 ///
-/// Reads `--dart-define` overrides when provided, falling back to the
-/// project's public Firebase client configuration so `flutter run` works
-/// out of the box without extra flags.
+/// Reads `--dart-define` overrides when provided (e.g.
+/// `--dart-define=FIREBASE_API_KEY=...`), without hardcoding secret keys in source.
 class DefaultFirebaseOptions {
   static const String _apiKey = String.fromEnvironment(
     'FIREBASE_API_KEY',
-    defaultValue: 'AIzaSyDJIC93DpwubLv_ynhF7eMU2AEesb06NEY',
+    defaultValue: '',
   );
   static const String _authDomain = String.fromEnvironment(
     'FIREBASE_AUTH_DOMAIN',

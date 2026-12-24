@@ -15,8 +15,8 @@ import {
   encryptPhoneNumber,
   maskPhoneNumber,
   recordKmsKeyMetadata,
-} from './cryptoKms.js';
-import { sendVerificationSms } from './telephonyProvider.js';
+} from '../../lib/telecalling/cryptoKms.js';
+import { sendVerificationSms } from '../../lib/telecalling/telephonyProvider.js';
 import {
   applyTelecallingCors,
   ensureFirebaseAdmin,
@@ -25,7 +25,7 @@ import {
   validateMobileNumber,
   verifyBearerUser,
   writeTelephonyAuditLog,
-} from './serverAuth.js';
+} from '../../lib/telecalling/serverAuth.js';
 
 const devContactsStore = new Map<string, any>();
 const devChallengesStore = new Map<string, any>();

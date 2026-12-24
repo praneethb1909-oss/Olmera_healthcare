@@ -19,7 +19,7 @@ export const isFirebaseConfigured = Boolean(
 );
 
 const firebaseConfig = {
-  apiKey: rawApiKey || 'AIzaSyDemoLocalTestingKey1234567890',
+  apiKey: rawApiKey || 'demo_local_testing_firebase_key',
   authDomain: env.VITE_FIREBASE_AUTH_DOMAIN || 'olmera-app.firebaseapp.com',
   projectId: env.VITE_FIREBASE_PROJECT_ID || 'olmera-app',
   storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET || 'olmera-app.appspot.com',

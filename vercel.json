@@ -8,6 +8,10 @@
     }
   },
   "rewrites": [
+    { "source": "/api/mcp", "destination": "/api/integrations?target=mcp" },
+    { "source": "/api/fhir", "destination": "/api/integrations?target=fhir" },
+    { "source": "/api/ocr", "destination": "/api/ai/tools?tool=ocr" },
+    { "source": "/api/kumo-predict", "destination": "/api/ai/tools?tool=kumo-predict" },
     { "source": "/.env", "destination": "/404" },
     { "source": "/.env.(.*)", "destination": "/404" },
     { "source": "/.git/(.*)", "destination": "/404" },

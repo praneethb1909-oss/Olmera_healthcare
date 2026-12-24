@@ -15,13 +15,13 @@ import {
   encryptPhoneNumber,
   maskPhoneNumber,
   recordKmsKeyMetadata,
-} from './cryptoKms.js';
+} from '../../lib/telecalling/cryptoKms.js';
 import {
   CanonicalCallStatus,
   getConfiguredVirtualNumberPool,
   initiateMaskedBridgeCall,
   updateActiveProviderCall,
-} from './telephonyProvider.js';
+} from '../../lib/telecalling/telephonyProvider.js';
 import {
   applyTelecallingCors,
   ensureFirebaseAdmin,
@@ -29,7 +29,7 @@ import {
   validateMobileNumber,
   verifyBearerUser,
   writeTelephonyAuditLog,
-} from './serverAuth.js';
+} from '../../lib/telecalling/serverAuth.js';
 
 const PRE_GRACE_MINUTES = Math.max(
   0,

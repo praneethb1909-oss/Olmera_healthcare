@@ -10,13 +10,13 @@ import { getFirestore } from 'firebase-admin/firestore';
 import {
   mapProviderStatusToCanonical,
   verifyTwilioSignature,
-} from './telephonyProvider.js';
+} from '../../lib/telecalling/telephonyProvider.js';
 import { recycleVirtualNumber } from './calls.js';
 import {
   ensureFirebaseAdmin,
   sendRedactedJson,
   writeTelephonyAuditLog,
-} from './serverAuth.js';
+} from '../../lib/telecalling/serverAuth.js';
 
 const TERMINAL_STATUSES = new Set(['Completed', 'Busy', 'Declined', 'Failed']);
 

@@ -5,7 +5,7 @@
 import { getApps, getApp, initializeApp, cert } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
-import { buildAllowedOrigins, isOriginAllowed } from '../llm.js';
+import { buildAllowedOrigins, isOriginAllowed } from '../../api/llm.js';
 import { hashIdentifier, redactPhoneFields } from './cryptoKms.js';
 
 export function hasFirebaseAdminServiceAccount(): boolean {
