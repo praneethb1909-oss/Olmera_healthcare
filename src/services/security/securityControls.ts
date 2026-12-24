@@ -356,7 +356,9 @@ function persistCsrfToken(token: string): void {
       window.sessionStorage.setItem(CSRF_STORAGE_KEY, token);
       // HttpOnly=false intentionally — JS must read it to place it in the header.
       // SameSite=Strict prevents cross-site requests from carrying this cookie.
-      document.cookie = `${CSRF_COOKIE_NAME}=${token}; SameSite=Strict; Path=/; Max-Age=86400`;
+      const isSecure = typeof window.location !== 'undefined' && window.location.protocol === 'https:';
+      const secureAttr = isSecure ? '; Secure' : '';
+      document.cookie = `${CSRF_COOKIE_NAME}=${token}; SameSite=Strict; Path=/; Max-Age=86400${secureAttr}`;
     }
   } catch {
     // ignore storage errors
@@ -668,47 +670,48 @@ async function deriveAesKey(secretScope: string, saltHex: string): Promise<Crypt
 export async function encryptSensitivePayload(plaintext: string, secretScope: string): Promise<string> {
   // Unique 16-byte PBKDF2 salt per encryption, stored in the payload so decryption
   // can re-derive the key. Identical plaintexts therefore yield different ciphertexts.
-  let saltHex = '';
-  try {
-    saltHex = generateRandomHex(16);
-  } catch {
-    saltHex = '';
+  // Fails closed: never falls back to unencrypted base64 storage.
+  if (typeof globalThis === 'undefined' || !globalThis.crypto?.subtle) {
+    throw new WebCryptoUnavailableError();
   }
-  const key = saltHex ? await deriveAesKey(secretScope, saltHex) : null;
+  const saltHex = generateRandomHex(16);
+  const key = await deriveAesKey(secretScope, saltHex);
+  if (!key) {
+    throw new WebCryptoUnavailableError();
+  }
   const enc = new TextEncoder();
-  if (key && globalThis.crypto?.subtle) {
-    const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
-    const ciphertext = await globalThis.crypto.subtle.encrypt(
-      { name: 'AES-GCM', iv },
-      key,
-      enc.encode(plaintext)
-    );
-    const ivHex = Array.from(iv).map((b) => b.toString(16).padStart(2, '0')).join('');
-    const cipherBytes = new Uint8Array(ciphertext);
-    let binary = '';
-    for (let i = 0; i < cipherBytes.length; i += 1) {
-      binary += String.fromCharCode(cipherBytes[i]);
-    }
-    const b64 = typeof btoa === 'function' ? btoa(binary) : Buffer.from(cipherBytes).toString('base64');
-    return `aes256gcm:${saltHex}:${ivHex}:${b64}`;
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const ciphertext = await globalThis.crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    key,
+    enc.encode(plaintext)
+  );
+  const ivHex = Array.from(iv).map((b) => b.toString(16).padStart(2, '0')).join('');
+  const cipherBytes = new Uint8Array(ciphertext);
+  let binary = '';
+  for (let i = 0; i < cipherBytes.length; i += 1) {
+    binary += String.fromCharCode(cipherBytes[i]);
   }
-  const b64 = typeof btoa === 'function' ? btoa(unescape(encodeURIComponent(plaintext))) : Buffer.from(plaintext, 'utf8').toString('base64');
-  return `plain_b64:${b64}`;
+  const b64 = typeof btoa === 'function' ? btoa(binary) : Buffer.from(cipherBytes).toString('base64');
+  return `aes256gcm:${saltHex}:${ivHex}:${b64}`;
 }
 
 export async function decryptSensitivePayload(cipherPayload: string, secretScope: string): Promise<string> {
   if (!cipherPayload) return '';
   if (cipherPayload.startsWith('plain_b64:')) {
-    const b64 = cipherPayload.slice('plain_b64:'.length);
-    return typeof atob === 'function' ? decodeURIComponent(escape(atob(b64))) : Buffer.from(b64, 'base64').toString('utf8');
+    throw new Error('Refusing to decrypt unencrypted legacy plain_b64 payload.');
   }
-  if (!cipherPayload.startsWith('aes256gcm:')) return cipherPayload;
+  if (!cipherPayload.startsWith('aes256gcm:')) {
+    throw new Error('Invalid encrypted payload format: expected aes256gcm envelope.');
+  }
 
   const parts = cipherPayload.split(':');
   if (parts.length !== 4) return '';
   const [, saltHex, ivHex, b64] = parts;
   const key = await deriveAesKey(secretScope, saltHex);
-  if (!key || !globalThis.crypto?.subtle) return '';
+  if (!key || !globalThis.crypto?.subtle) {
+    throw new WebCryptoUnavailableError();
+  }
 
   const iv = new Uint8Array((ivHex.match(/.{1,2}/g) || []).map((h) => parseInt(h, 16)));
   const rawBytes =

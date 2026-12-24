@@ -97,7 +97,7 @@ export async function sendVerificationSms(
 ): Promise<SmsDispatchResult> {
   const creds = getTwilioCreds();
   if (!creds) {
-    if (process.env.NODE_ENV === 'production' && process.env.TELEPHONY_ALLOW_SANDBOX !== 'true') {
+    if ((process.env.NODE_ENV === 'production' || process.env.VERCEL === '1') && process.env.TELEPHONY_ALLOW_SANDBOX !== 'true') {
       throw new Error('SMS telephony provider credentials are not configured.');
     }
     return {
@@ -157,7 +157,7 @@ export async function initiateMaskedBridgeCall(
 ): Promise<BridgeCallResult> {
   const creds = getTwilioCreds();
   if (!creds) {
-    if (process.env.NODE_ENV === 'production' && process.env.TELEPHONY_ALLOW_SANDBOX !== 'true') {
+    if ((process.env.NODE_ENV === 'production' || process.env.VERCEL === '1') && process.env.TELEPHONY_ALLOW_SANDBOX !== 'true') {
       throw new Error('Voice telephony provider credentials are not configured.');
     }
     return {
@@ -279,7 +279,7 @@ export function verifyTwilioSignature(
 ): boolean {
   const creds = getTwilioCreds();
   if (!creds) {
-    return process.env.NODE_ENV !== 'production';
+    return process.env.NODE_ENV !== 'production' && process.env.VERCEL !== '1';
   }
   if (!signatureHeader) return false;
 

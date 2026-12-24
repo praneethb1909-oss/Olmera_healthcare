@@ -117,7 +117,15 @@ service cloud.firestore {
 
     match /users/{userId} {
       allow read: if isOwner(userId) || isAdmin();
-      allow create, update: if isOwner(userId) || isAdmin();
+      allow create: if isAdmin() || (
+        isOwner(userId) &&
+        (!('role' in request.resource.data) || request.resource.data.role in ['patient', 'doctor']) &&
+        (!('isAdmin' in request.resource.data) || request.resource.data.isAdmin == false)
+      );
+      allow update: if isAdmin() || (
+        isOwner(userId) &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'status', 'isAdmin'])
+      );
       allow delete: if isAdmin();
     }
 
@@ -131,7 +139,10 @@ service cloud.firestore {
     match /doctors/{doctorId} {
       allow read: if isSignedIn();
       allow create: if isAdmin() || isSeniorDoctor();
-      allow update: if isAdmin() || isOwner(doctorId) || isSeniorDoctor();
+      allow update: if isAdmin() || isSeniorDoctor() || (
+        isOwner(doctorId) &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'hierarchyRole', 'status', 'hospital_id'])
+      );
       allow delete: if isAdmin();
     }
 
@@ -305,7 +316,7 @@ service cloud.firestore {
         isDoctor() ||
         isAdmin()
       );
-      allow create: if isSignedIn();
+      allow create: if isSignedIn() && request.resource.data.sender_id == request.auth.uid;
       allow update, delete: if isAdmin();
     }
 
