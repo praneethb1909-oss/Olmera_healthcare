@@ -281,7 +281,7 @@ export function redactPhiForRag(input: string): {
   });
 
   // SSN / Aadhaar / MRN patterns
-  sanitized = sanitized.replace(/\b\d{3}-\d{2}-\d{4}\b|\b\d{4}\s\d{4}\s\d{4}\b|\bMRN[-:\s]?\d{5,10}\b/gi, () => {
+  sanitized = sanitized.replace(/\b\d{3}-\d{2}-\d{4}\b|\b\d{4}\s\d{4}\s\d{4}\b|\bMRN(?:-|:|\s)?\d{5,10}\b/gi, () => {
     redactionCount++;
     return '[REDACTED_ID]';
   });

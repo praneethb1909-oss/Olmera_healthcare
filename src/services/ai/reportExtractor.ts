@@ -298,7 +298,7 @@ export function extractReportBiomarkers(reportText: string, reportTitle: string 
         : benchmark.unit;
 
       let status: LabBiomarker['status'] = 'unknown';
-      let convertedForValidation: number | null = unitMatchesBenchmark
+      const convertedForValidation: number | null = unitMatchesBenchmark
         ? val
         : convertBiomarkerUnit(key, val, resolvedUnit, benchmark.unit);
 

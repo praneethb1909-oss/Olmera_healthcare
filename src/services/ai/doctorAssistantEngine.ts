@@ -163,7 +163,7 @@ export function extractClinicalSignals(text: string): AbnormalClinicalSignal[] {
   }> = [
     {
       marker: 'HbA1c',
-      regex: /hba1c\s*[:=\-]?\s*(\d{1,2}(?:\.\d+)?)\s*%?/i,
+      regex: /hba1c\s*[:=-]?\s*(\d{1,2}(?:\.\d+)?)\s*%?/i,
       format: (m) => `${m[1]}%`,
       evaluate: (v) =>
         v >= 6.5
@@ -174,7 +174,7 @@ export function extractClinicalSignals(text: string): AbnormalClinicalSignal[] {
     },
     {
       marker: 'Fasting Blood Glucose',
-      regex: /(?:fasting\s*(?:blood\s*)?(?:glucose|sugar)|fbs)\s*[:=\-]?\s*(\d{2,3}(?:\.\d+)?)\s*(?:mg\/dl)?/i,
+      regex: /(?:fasting\s*(?:blood\s*)?(?:glucose|sugar)|fbs)\s*[:=-]?\s*(\d{2,3}(?:\.\d+)?)\s*(?:mg\/dl)?/i,
       format: (m) => `${m[1]} mg/dL`,
       evaluate: (v) =>
         v >= 126
@@ -185,7 +185,7 @@ export function extractClinicalSignals(text: string): AbnormalClinicalSignal[] {
     },
     {
       marker: 'Blood Pressure',
-      regex: /(?:bp|blood\s*pressure)\s*[:=\-]?\s*(\d{2,3})\s*\/\s*(\d{2,3})/i,
+      regex: /(?:bp|blood\s*pressure)\s*[:=-]?\s*(\d{2,3})\s*\/\s*(\d{2,3})/i,
       format: (m) => `${m[1]}/${m[2]} mmHg`,
       evaluate: (sys, dia = 0) =>
         sys >= 180 || dia >= 120
@@ -198,7 +198,7 @@ export function extractClinicalSignals(text: string): AbnormalClinicalSignal[] {
     },
     {
       marker: 'SpO2',
-      regex: /spo2\s*[:=\-]?\s*(\d{2,3})\s*%?/i,
+      regex: /spo2\s*[:=-]?\s*(\d{2,3})\s*%?/i,
       format: (m) => `${m[1]}%`,
       evaluate: (v) =>
         v < 92
@@ -209,7 +209,7 @@ export function extractClinicalSignals(text: string): AbnormalClinicalSignal[] {
     },
     {
       marker: 'Hemoglobin',
-      regex: /(?:hemoglobin|hb)\s*[:=\-]?\s*(\d{1,2}(?:\.\d+)?)\s*(?:g\/dl)?/i,
+      regex: /(?:hemoglobin|hb)\s*[:=-]?\s*(\d{1,2}(?:\.\d+)?)\s*(?:g\/dl)?/i,
       format: (m) => `${m[1]} g/dL`,
       evaluate: (v) =>
         v < 8
@@ -220,7 +220,7 @@ export function extractClinicalSignals(text: string): AbnormalClinicalSignal[] {
     },
     {
       marker: 'LDL Cholesterol',
-      regex: /ldl(?:\s*cholesterol)?\s*[:=\-]?\s*(\d{2,3}(?:\.\d+)?)\s*(?:mg\/dl)?/i,
+      regex: /ldl(?:\s*cholesterol)?\s*[:=-]?\s*(\d{2,3}(?:\.\d+)?)\s*(?:mg\/dl)?/i,
       format: (m) => `${m[1]} mg/dL`,
       evaluate: (v) =>
         v >= 160
@@ -231,7 +231,7 @@ export function extractClinicalSignals(text: string): AbnormalClinicalSignal[] {
     },
     {
       marker: 'Serum Creatinine',
-      regex: /creatinine\s*[:=\-]?\s*(\d+(?:\.\d+)?)\s*(?:mg\/dl)?/i,
+      regex: /creatinine\s*[:=-]?\s*(\d+(?:\.\d+)?)\s*(?:mg\/dl)?/i,
       format: (m) => `${m[1]} mg/dL`,
       evaluate: (v) =>
         v > 1.3

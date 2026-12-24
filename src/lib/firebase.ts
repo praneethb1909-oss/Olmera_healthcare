@@ -3,12 +3,20 @@ import { getAuth } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 
-const importMetaEnv = (import.meta as unknown as { env?: Record<string, string | undefined> })?.env;
-const env: Record<string, string | undefined> = importMetaEnv
-  ? importMetaEnv
-  : (typeof process !== 'undefined' ? (process.env as Record<string, string | undefined>) : {});
+interface ViteFirebaseEnv {
+  VITE_FIREBASE_API_KEY?: string;
+  VITE_FIREBASE_AUTH_DOMAIN?: string;
+  VITE_FIREBASE_PROJECT_ID?: string;
+  VITE_FIREBASE_STORAGE_BUCKET?: string;
+  VITE_FIREBASE_MESSAGING_SENDER_ID?: string;
+  VITE_FIREBASE_APP_ID?: string;
+  VITE_FIREBASE_MEASUREMENT_ID?: string;
+}
 
-const rawApiKey = env.VITE_FIREBASE_API_KEY;
+const viteEnv = (import.meta as unknown as { env?: ViteFirebaseEnv }).env;
+const procEnv = typeof process !== 'undefined' ? process.env : undefined;
+
+const rawApiKey = viteEnv?.VITE_FIREBASE_API_KEY ?? procEnv?.VITE_FIREBASE_API_KEY;
 export const isFirebaseConfigured = Boolean(
   rawApiKey && 
   rawApiKey !== 'your_firebase_api_key_here' &&
@@ -20,12 +28,12 @@ export const isFirebaseConfigured = Boolean(
 
 const firebaseConfig = {
   apiKey: rawApiKey || 'demo_local_testing_firebase_key',
-  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN || 'olmera-app.firebaseapp.com',
-  projectId: env.VITE_FIREBASE_PROJECT_ID || 'olmera-app',
-  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET || 'olmera-app.appspot.com',
-  messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID || '123456789012',
-  appId: env.VITE_FIREBASE_APP_ID || '1:123456789012:web:abcdef1234567890abcdef',
-  measurementId: env.VITE_FIREBASE_MEASUREMENT_ID || 'G-XXXXXXXXXX'
+  authDomain: (viteEnv?.VITE_FIREBASE_AUTH_DOMAIN ?? procEnv?.VITE_FIREBASE_AUTH_DOMAIN) || 'olmera-app.firebaseapp.com',
+  projectId: (viteEnv?.VITE_FIREBASE_PROJECT_ID ?? procEnv?.VITE_FIREBASE_PROJECT_ID) || 'olmera-app',
+  storageBucket: (viteEnv?.VITE_FIREBASE_STORAGE_BUCKET ?? procEnv?.VITE_FIREBASE_STORAGE_BUCKET) || 'olmera-app.appspot.com',
+  messagingSenderId: (viteEnv?.VITE_FIREBASE_MESSAGING_SENDER_ID ?? procEnv?.VITE_FIREBASE_MESSAGING_SENDER_ID) || '123456789012',
+  appId: (viteEnv?.VITE_FIREBASE_APP_ID ?? procEnv?.VITE_FIREBASE_APP_ID) || '1:123456789012:web:abcdef1234567890abcdef',
+  measurementId: (viteEnv?.VITE_FIREBASE_MEASUREMENT_ID ?? procEnv?.VITE_FIREBASE_MEASUREMENT_ID) || 'G-XXXXXXXXXX'
 };
 
 if (!isFirebaseConfigured) {
