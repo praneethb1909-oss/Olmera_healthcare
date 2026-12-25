@@ -76,6 +76,13 @@ export default defineConfig(({ mode }) => {
   const sentryAuthToken = process.env.SENTRY_AUTH_TOKEN || env.SENTRY_AUTH_TOKEN;
 
   return {
+    resolve: {
+      // Prevent duplicate React instances across lazy-loaded chunks in Vite dev/build
+      dedupe: ['react', 'react-dom'],
+    },
+    optimizeDeps: {
+      include: ['react', 'react-dom', 'react/jsx-runtime', 'react/jsx-dev-runtime'],
+    },
     plugins: [
       react(),
       localApiMiddlewarePlugin(),

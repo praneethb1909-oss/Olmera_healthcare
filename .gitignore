@@ -27,3 +27,5 @@ replay_pid*.log
 .venv/
 .freebuff/
 mobile_flutter/.widget_preview/
+.vercel
+.env*
