@@ -97,6 +97,29 @@ service firebase.storage {
       allow write: if (isPharmacist() || isDoctor() || isAdmin()) && isValidClinicalFile();
     }
 
+    match /profile_pictures/{userId}/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() &&
+        request.auth.uid == userId &&
+        request.resource.size <= 5 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/(jpeg|png|webp)');
+      allow delete: if isSignedIn() && request.auth.uid == userId;
+    }
+
+    // End-to-End Encrypted Care Team Chat attachments (opaque AES-256-GCM ciphertext only).
+    // Budget allows a full 10 MB plaintext plus the 16-byte GCM auth tag.
+    match /care_team_attachments/{teamId}/{fileName} {
+      allow read: if isSignedIn() &&
+        firestore.exists(/databases/(default)/documents/care_team_chats/$(teamId)) &&
+        request.auth.uid in firestore.get(/databases/(default)/documents/care_team_chats/$(teamId)).data.memberIds;
+      allow write: if isSignedIn() &&
+        firestore.exists(/databases/(default)/documents/care_team_chats/$(teamId)) &&
+        request.auth.uid in firestore.get(/databases/(default)/documents/care_team_chats/$(teamId)).data.memberIds &&
+        request.resource.size <= 12 * 1024 * 1024 &&
+        request.resource.contentType == 'application/octet-stream';
+      allow delete: if false;
+    }
+
     match /{allPaths=**} {
       allow read, write: if false;
     }

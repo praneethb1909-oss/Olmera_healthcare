@@ -7,7 +7,7 @@
  */
 
 import { evaluateEmergency, EmergencyEvaluation } from './emergencyTriage';
-import { SmartLLMRouter } from './routing';
+import { answerClinicalQuery, ClinicalConversationTurn } from './medgemma/medgemmaClinicalAssistant';
 
 export type AssistantLanguage = 'en' | 'te' | 'hi';
 
@@ -91,7 +91,8 @@ const FAQ_KNOWLEDGE_BASE: Array<{
 export async function processAssistantQuery(
   userInput: string,
   language: AssistantLanguage = 'en',
-  patientContext?: PatientHealthContext
+  patientContext?: PatientHealthContext,
+  conversationHistory: ClinicalConversationTurn[] = []
 ): Promise<AssistantMessage> {
   const timestamp = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
   const normalized = userInput.toLowerCase();
@@ -141,53 +142,52 @@ export async function processAssistantQuery(
     }
   }
 
-  // 4. Dynamic Intelligent LLM Router Generation with Automatic Multi-Key Failover
-  try {
-    const router = SmartLLMRouter.getInstance();
-    const routerPrompt = `${contextualPrefix}User Inquiry in ${language === 'te' ? 'Telugu' : language === 'hi' ? 'Hindi' : 'English'}: "${userInput}"\n\nProvide an empathetic, scientifically sound clinical response in ${language === 'te' ? 'Telugu (తెలుగు)' : language === 'hi' ? 'Hindi (हिंदी)' : 'English'}. Include lifestyle self-care and advise when to visit an outpatient specialist. Add the clinical disclaimer.`;
+  // 4. MedGemma clinical reasoning via NVIDIA NIM (safety-gated + audited).
+  //    The assistant never throws: it degrades to safe, non-fabricated guidance.
+  const recentBiomarkers: string[] = [];
+  if (patientContext?.restingBloodPressure) recentBiomarkers.push(`BP ${patientContext.restingBloodPressure}`);
+  if (patientContext?.bloodGlucose) recentBiomarkers.push(`Glucose ${patientContext.bloodGlucose}`);
+  if (patientContext?.recentBiomarkers?.length) recentBiomarkers.push(...patientContext.recentBiomarkers);
 
-    const routerResult = await router.completePrompt({
-      prompt: routerPrompt,
-      systemInstruction: 'You are Olmera Health Companion, a clinical triage and patient support assistant. You prioritize patient safety, explain conditions calmly, and never fabricate diagnoses.',
-      temperature: 0.1,
-      maxTokens: 1024,
-      taskType: 'chat'
-    });
+  const clinical = await answerClinicalQuery({
+    query: `${contextualPrefix}${userInput}`.trim(),
+    actorRole: 'patient',
+    language,
+    conversationHistory,
+    patientContext: patientContext
+      ? {
+          patientName: patientContext.patientName,
+          activeConditions: patientContext.activeConditions,
+          currentMedications: patientContext.currentMedications,
+          recentBiomarkers: recentBiomarkers.length ? recentBiomarkers : undefined,
+        }
+      : undefined,
+  });
 
+  if (clinical.isEmergency) {
     return {
       id: `msg-${Date.now()}`,
       sender: 'assistant',
-      text: routerResult.content,
+      text: clinical.answer,
       timestamp,
       language,
-      suggestedActions: [
-        `Routed via ${routerResult.keyUsed.name}`,
-        'Book Consultation with Specialist',
-        'Check Emergency SOS'
-      ],
-      sourceCitations: [`Model: ${routerResult.keyUsed.model}`, `Latency: ${routerResult.metrics.latencyMs}ms`]
-    };
-  } catch (_routerErr) {
-    // Graceful fallback to static verified responses if all keys are exhausted
-    const defaultResponses = {
-      en: `${contextualPrefix}Thank you for sharing your concern. In Olmera Healthcare, your symptoms are evaluated contextually with your health profile. Please maintain adequate hydration, observe if symptoms change over the next 24 hours, and consult a qualified specialist for definitive diagnosis.
-
-Notice: AI-generated guidance, not medical advice. For emergencies, always dial 108.`,
-      te: `${contextualPrefix}మీ సందేహాన్ని తెలిపినందుకు ధన్యవాదాలు. తగినంత నీరు త్రాగండి, విశ్రాంతి తీసుకోండి మరియు సరైన నిర్ధారణ కోసం మా ప్రత్యేక వైద్యులను సంప్రదించండి.
-
-గమనిక: ఇది AI సలహా మాత్రమే, వైద్యుల పరిశీలనకు ప్రత్యామ్నాయం కాదు. అత్యవసర పరిస్థితుల్లో 108 కి కాల్ చేయండి.`,
-      hi: `${contextualPrefix}अपनी स्वास्थ्य समस्या साझा करने के लिए धन्यवाद। पर्याप्त पानी पिएं, आराम करें और सही जांच के लिए संबंधित विशेषज्ञ चिकित्सक से संपर्क करें।
-
-सूचना: यह AI मार्गदर्शन है, डॉक्टर की सलाह का विकल्प नहीं। आपातकाल में तुरंत 108 पर कॉल करें।`
-    };
-
-    return {
-      id: `msg-${Date.now()}`,
-      sender: 'assistant',
-      text: defaultResponses[language] || defaultResponses.en,
-      timestamp,
-      language,
-      suggestedActions: ['Book Consultation with Specialist', 'Check Emergency SOS', 'View Medical Vault']
+      isEmergencyAlert: true,
+      emergencyData: clinical.emergency,
+      suggestedActions: clinical.suggestedActions,
     };
   }
+
+  return {
+    id: `msg-${Date.now()}`,
+    sender: 'assistant',
+    text: clinical.answer,
+    timestamp,
+    language,
+    suggestedActions: clinical.suggestedActions,
+    sourceCitations: [
+      `Model: ${clinical.modelUsed}`,
+      `Use case: ${clinical.useCase}`,
+      `Latency: ${clinical.latencyMs}ms`,
+    ],
+  };
 }

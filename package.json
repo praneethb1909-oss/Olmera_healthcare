@@ -7,6 +7,8 @@
     "seed": "tsx src/scripts/seed_firebase.ts",
     "seed:auth": "tsx src/scripts/seed_auth.ts",
     "seed:qdrant": "tsx src/scripts/seed_qdrant.ts",
+    "deploy:rules": "firebase deploy --only firestore:rules,storage",
+    "test:ai": "tsx src/scripts/runAIDoctorAssistantTests.ts",
     "dev": "vite",
     "build": "vite build && tsx scripts/prerender.ts",
     "build:client": "vite build",

@@ -13,6 +13,8 @@ import { MedicareWaveLoader } from './common/MedicareWaveLoader';
 import { DoctorHierarchyConsole } from './clinical/DoctorHierarchyConsole';
 import { DoctorPhoneVerificationModal } from './telecalling/DoctorPhoneVerificationModal';
 import { SecureTelecallPanel } from './telecalling/SecureTelecallPanel';
+import { Pagination } from './common/Pagination';
+import { usePagination } from '../hooks/usePagination';
 import {
   fetchDoctorPhoneStatus,
   startDoctorPhoneReverification,
@@ -305,6 +307,15 @@ export function DoctorPortal() {
     (window as any).setView('doctor-patients');
   };
 
+  const upcomingAppointments = appointments.filter(apt => {
+    const aptDate = new Date(apt.appointment_date + 'T' + apt.appointment_time);
+    const today = new Date();
+    today.setHours(0,0,0,0);
+    return aptDate >= today && apt.status !== 'cancelled';
+  });
+
+  const queuePagination = usePagination(upcomingAppointments, 5);
+
   if (loading) {
     return (
       <MedicareWaveLoader 
@@ -328,13 +339,6 @@ export function DoctorPortal() {
       </div>
     );
   }
-
-  const upcomingAppointments = appointments.filter(apt => {
-    const aptDate = new Date(apt.appointment_date + 'T' + apt.appointment_time);
-    const today = new Date();
-    today.setHours(0,0,0,0);
-    return aptDate >= today && apt.status !== 'cancelled';
-  }).slice(0, 5); // Show only top 5 in dashboard
 
   const totalRevenue = stats.completed * 1200;
 
@@ -529,8 +533,8 @@ export function DoctorPortal() {
              </div>
              
              <div className="space-y-6 relative before:absolute before:left-6 before:top-2 before:bottom-2 before:w-px before:bg-slate-100 dark:before:bg-slate-800">
-                {upcomingAppointments.length > 0 ? (
-                  upcomingAppointments.map((apt, i) => (
+                {queuePagination.items.length > 0 ? (
+                  queuePagination.items.map((apt, i) => (
                     <div key={apt.id} className="relative pl-12 group">
                        <div className={`absolute left-4 top-1 w-4 h-4 rounded-full border-4 border-white dark:border-slate-900 shadow-sm transition-all duration-300 group-hover:scale-125 ${i === 0 ? 'bg-blue-600 ring-4 ring-blue-100' : 'bg-slate-200'}`}></div>
                        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-5 bg-white dark:bg-slate-800/50 rounded-3xl border border-slate-100 dark:border-slate-800 group-hover:border-blue-200 transition-all shadow-sm hover:shadow-md">
@@ -623,6 +627,18 @@ export function DoctorPortal() {
                   </div>
                 )}
              </div>
+             {upcomingAppointments.length > 0 && (
+               <Pagination
+                 currentPage={queuePagination.currentPage}
+                 totalItems={queuePagination.totalItems}
+                 pageSize={queuePagination.pageSize}
+                 pageSizeOptions={[5, 10, 15, 25]}
+                 itemLabel="appointments"
+                 idPrefix="doctor-portal-queue"
+                 onPageChange={queuePagination.setPage}
+                 onPageSizeChange={queuePagination.setPageSize}
+               />
+             )}
           </div>
 
           {/* Junior-Senior-Specialist Clinical Workflow Console */}

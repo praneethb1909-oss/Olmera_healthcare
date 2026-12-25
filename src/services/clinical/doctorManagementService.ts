@@ -47,6 +47,7 @@ export interface DoctorAccount {
   hospitalName: string;
   phone: string;
   bio: string;
+  photoUrl?: string;
   status: 'active' | 'deactivated' | 'pending_approval' | 'rejected';
   assignedSeniorDoctorId?: string;
   assignedSeniorDoctorName?: string;
@@ -484,6 +485,7 @@ export class DoctorManagementService {
         | 'hospitalName'
         | 'phone'
         | 'bio'
+        | 'photoUrl'
       >
     >
   ): DoctorAccount | null {
@@ -606,7 +608,7 @@ export class DoctorManagementService {
 
   updateOwnProfile(
     doctorId: string,
-    updates: Partial<Pick<DoctorAccount, 'fullName' | 'qualification' | 'specialization' | 'experienceYears' | 'phone' | 'bio' | 'hospitalName'>>
+    updates: Partial<Pick<DoctorAccount, 'fullName' | 'qualification' | 'specialization' | 'experienceYears' | 'phone' | 'bio' | 'hospitalName' | 'photoUrl'>>
   ): DoctorAccount | null {
     const doctors = this.getDoctorsStore();
     const idx = doctors.findIndex(d => d.id === doctorId);

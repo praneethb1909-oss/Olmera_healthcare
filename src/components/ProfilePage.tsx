@@ -1,17 +1,24 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { db } from '../lib/firebase';
-import { doc, getDoc, updateDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
-import { User, Mail, Phone, MapPin, Building2, Save, UserCircle, Edit3, Camera } from 'lucide-react';
+import { User, Mail, Phone, MapPin, Building2, Save, UserCircle, Edit3, Camera, AlertCircle, CheckCircle2, Trash2 } from 'lucide-react';
 import { MedicareWaveLoader } from './common/MedicareWaveLoader';
+import { ALLOWED_AVATAR_TYPES, uploadAndPersistAvatar, validateAvatarFile } from '../services/storage/avatarUpload';
+import { PatientIdBadge } from './common/PatientIdBadge';
+import { getOrAssignPersistentPatientId } from '../services/clinical/patientIdService';
 
 export function ProfilePage() {
   const { user, role } = useAuth();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [saveStageText, setSaveStageText] = useState('Saving...');
   const [profileData, setProfileData] = useState<any>(null);
   const [isEditing, setIsEditing] = useState(false);
+  const [pendingAvatarFile, setPendingAvatarFile] = useState<File | null>(null);
+  const [pendingAvatarPreview, setPendingAvatarPreview] = useState<string | null>(null);
+  const [patientCode, setPatientCode] = useState<string>('');
+  const [feedback, setFeedback] = useState<{ type: 'info' | 'success' | 'error'; text: string } | null>(null);
   const [formData, setFormData] = useState({
     full_name: '',
     email: '',
@@ -50,6 +57,19 @@ export function ProfilePage() {
           address: data.address || '',
           specialization: data.specialization || '',
         });
+        if (role !== 'doctor' && user.email) {
+          if (data.patient_code) {
+            setPatientCode(String(data.patient_code));
+          } else {
+            getOrAssignPersistentPatientId({
+              uid: user.uid,
+              email: user.email,
+              fullName: data.full_name || data.name || user.displayName || user.email.split('@')[0],
+            })
+              .then((rec) => setPatientCode(rec.patientId))
+              .catch(() => {});
+          }
+        }
       } else if (cachedAvatar) {
         setProfileData({ photo_url: cachedAvatar });
       }
@@ -65,105 +85,129 @@ export function ProfilePage() {
   }, [loadProfile]);
 
 
-  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !user) return;
+  useEffect(() => {
+    return () => {
+      if (pendingAvatarPreview) {
+        URL.revokeObjectURL(pendingAvatarPreview);
+      }
+    };
+  }, [pendingAvatarPreview]);
 
-    if (!file.type.startsWith('image/')) {
-      alert('Please select an image file (PNG, JPG, or WebP).');
+  const clearPendingAvatar = () => {
+    if (pendingAvatarPreview) {
+      URL.revokeObjectURL(pendingAvatarPreview);
+    }
+    setPendingAvatarFile(null);
+    setPendingAvatarPreview(null);
+  };
+
+  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+
+    // Strict guard: never stage or upload unless edit mode is active
+    if (!isEditing) {
+      setFeedback({ type: 'error', text: 'Click "Edit Profile" before changing your profile picture.' });
       return;
     }
 
-    setUploadingPhoto(true);
-    try {
-      const reader = new FileReader();
-      reader.onload = async () => {
-        const rawDataUrl = reader.result as string;
+    const validation = validateAvatarFile(file, {
+      isEditing,
+      userId: user?.uid,
+    });
+    if (!validation.valid) {
+      setFeedback({ type: 'error', text: validation.error });
+      return;
+    }
 
-        // Resize photo to 256x256 to guarantee fast loading and avoid localStorage/Firestore quota limits
-        const img = new Image();
-        img.onload = async () => {
-          const canvas = document.createElement('canvas');
-          const size = 256;
-          canvas.width = size;
-          canvas.height = size;
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            const minDim = Math.min(img.width, img.height);
-            const sx = (img.width - minDim) / 2;
-            const sy = (img.height - minDim) / 2;
-            ctx.drawImage(img, sx, sy, minDim, minDim, 0, 0, size, size);
-          }
-          const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.85);
+    if (pendingAvatarPreview) {
+      URL.revokeObjectURL(pendingAvatarPreview);
+    }
+    const previewUrl = URL.createObjectURL(file!);
+    setPendingAvatarFile(file!);
+    setPendingAvatarPreview(previewUrl);
+    setFeedback({ type: 'info', text: 'Preview ready. Click "Save Changes" to upload and save your photo.' });
+  };
 
-          // Immediately update state and localStorage
-          setProfileData((prev: any) => ({ ...prev, photo_url: compressedDataUrl }));
-          try {
-            localStorage.setItem(`olmera_avatar_${user.uid}`, compressedDataUrl);
-          } catch (e) {
-            console.warn('Local avatar storage warning:', e);
-          }
-
-          // Persist to Firestore
-          try {
-            const collectionName = role === 'doctor' ? 'doctors' : 'patients';
-            await updateDoc(doc(db, collectionName, user.uid), {
-              photo_url: compressedDataUrl,
-              updated_at: new Date().toISOString()
-            });
-          } catch (dbErr) {
-            console.warn('Firestore avatar update warning:', dbErr);
-          }
-
-          setUploadingPhoto(false);
-        };
-        img.onerror = () => {
-          setProfileData((prev: any) => ({ ...prev, photo_url: rawDataUrl }));
-          setUploadingPhoto(false);
-        };
-        img.src = rawDataUrl;
-      };
-
-      reader.onerror = () => {
-        alert('Failed to read image file.');
-        setUploadingPhoto(false);
-      };
-
-      reader.readAsDataURL(file);
-    } catch (err) {
-      console.error('Error uploading photo:', err);
-      setUploadingPhoto(false);
+  const handleCancelEdit = () => {
+    clearPendingAvatar();
+    setFeedback(null);
+    setIsEditing(false);
+    if (profileData) {
+      setFormData({
+        full_name: profileData.full_name || profileData.name || '',
+        email: profileData.email || user?.email || '',
+        phone: profileData.phone || '',
+        address: profileData.address || '',
+        specialization: profileData.specialization || '',
+      });
     }
   };
 
   const handleUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) return;
-    
+    if (!user) {
+      setFeedback({ type: 'error', text: 'You must be signed in to update your profile.' });
+      return;
+    }
+    if (!isEditing) {
+      setFeedback({ type: 'error', text: 'Activate Edit Profile before saving changes.' });
+      return;
+    }
+
     setSaving(true);
+    setFeedback(null);
+    setSaveStageText(pendingAvatarFile ? 'Uploading photo...' : 'Saving...');
+
     try {
       const collectionName = role === 'doctor' ? 'doctors' : 'patients';
-      const updatePayload: any = {
+      const updatePayload: Record<string, unknown> = {
         phone: formData.phone,
         address: formData.address,
         email: formData.email,
         specialization: formData.specialization,
+        updated_at: new Date().toISOString(),
       };
 
       if (role === 'doctor') {
         updatePayload.name = formData.full_name;
-        updatePayload.specialization = formData.specialization;
       } else {
         updatePayload.full_name = formData.full_name;
       }
 
-      const docRef = doc(db, collectionName, user.uid);
-      await updateDoc(docRef, updatePayload);
-      
+      const hadPendingAvatar = Boolean(pendingAvatarFile);
+      let warning: string | undefined;
+      if (pendingAvatarFile) {
+        const res = await uploadAndPersistAvatar({
+          file: pendingAvatarFile,
+          userId: user.uid,
+          collectionName,
+          firestoreDocId: user.uid,
+          isEditing,
+          profileFields: updatePayload,
+          onStageChange: setSaveStageText,
+        });
+        warning = res.warning;
+        setProfileData((prev: any) => ({ ...(prev || {}), ...updatePayload, photo_url: res.photoUrl }));
+      } else {
+        await setDoc(doc(db, collectionName, user.uid), updatePayload, { merge: true });
+      }
+
+      clearPendingAvatar();
       setIsEditing(false);
       await loadProfile();
+      setFeedback({
+        type: 'success',
+        text: warning
+          ? `Profile saved. ${warning}`
+          : hadPendingAvatar
+          ? 'Profile and photo uploaded and saved successfully.'
+          : 'Profile updated successfully.',
+      });
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to update profile. Please try again.';
       console.error('Error updating profile:', err);
+      setFeedback({ type: 'error', text: msg });
     } finally {
       setSaving(false);
     }
@@ -182,40 +226,85 @@ export function ProfilePage() {
 
   return (
     <div className="max-w-4xl mx-auto animate-fadeIn">
+      {feedback && (
+        <div
+          role={feedback.type === 'error' ? 'alert' : 'status'}
+          aria-live="polite"
+          className={`mb-5 px-4 py-3 rounded-2xl border text-xs sm:text-sm font-medium flex items-center gap-2.5 ${
+            feedback.type === 'error'
+              ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+              : feedback.type === 'success'
+              ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+              : 'bg-[var(--color-primary-subtle)] border-[var(--color-line)] text-[var(--color-primary)]'
+          }`}
+        >
+          {feedback.type === 'error' ? <AlertCircle size={16} /> : <CheckCircle2 size={16} />}
+          <span>{feedback.text}</span>
+        </div>
+      )}
+
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 mb-8">
         <div className="flex items-center gap-6">
           <div className="relative group">
-            <div className="w-24 h-24 bg-blue-100 dark:bg-blue-900/30 rounded-[2rem] flex items-center justify-center text-blue-600 dark:text-blue-400 shadow-xl shadow-blue-200 dark:shadow-none overflow-hidden relative border-2 border-white dark:border-slate-800">
-              {uploadingPhoto ? (
+            <div className={`w-24 h-24 bg-[var(--color-primary-subtle)] rounded-[2rem] flex items-center justify-center text-[var(--color-primary)] overflow-hidden relative border-2 ${pendingAvatarPreview ? 'border-[var(--color-primary)]' : 'border-[var(--color-line)]'}`}>
+              {saving && pendingAvatarFile ? (
                 <div className="flex flex-col items-center justify-center p-2">
                   <MedicareWaveLoader variant="inline" text="" />
                 </div>
-              ) : (profileData?.photo_url || user?.photoURL) ? (
-                <img 
-                  src={profileData?.photo_url || user?.photoURL} 
-                  alt={formData.full_name || 'Profile'} 
-                  className="w-full h-full object-cover rounded-[2rem]" 
+              ) : (pendingAvatarPreview || profileData?.photo_url || user?.photoURL) ? (
+                <img
+                  src={pendingAvatarPreview || profileData?.photo_url || user?.photoURL}
+                  alt={formData.full_name || 'Profile'}
+                  className="w-full h-full object-cover rounded-[2rem]"
                 />
               ) : (
                 <UserCircle size={64} />
               )}
             </div>
-            <label className="absolute bottom-0 right-0 p-2 bg-white dark:bg-slate-800 rounded-xl shadow-lg border border-slate-100 dark:border-slate-700 cursor-pointer hover:bg-blue-50 transition-all">
-              <Camera size={16} className="text-[#1E88E5]" />
-              <input type="file" className="hidden" accept="image/*" onChange={handlePhotoUpload} disabled={uploadingPhoto} />
-            </label>
+            {isEditing && (
+              <label
+                className={`absolute bottom-0 right-0 p-2 bg-[var(--color-surface)] rounded-xl shadow-lg border border-[var(--color-line)] hover:border-[var(--color-primary)] transition-all ${saving ? 'opacity-60 pointer-events-none' : 'cursor-pointer'}`}
+                title="Choose profile picture (uploads when you click Save Changes)"
+              >
+                <Camera size={16} className="text-[var(--color-primary)]" />
+                <input
+                  type="file"
+                  className="hidden"
+                  accept={ALLOWED_AVATAR_TYPES.join(',')}
+                  onChange={handlePhotoUpload}
+                  disabled={!isEditing || saving}
+                  aria-label="Choose profile picture"
+                />
+              </label>
+            )}
           </div>
           <div>
-            <h1 className="text-3xl font-black text-slate-900 dark:text-white mb-1 tracking-tight">{formData.full_name || 'My Profile'}</h1>
-            <p className="text-slate-500 dark:text-slate-400 font-bold uppercase tracking-[0.2em] text-[10px] flex items-center gap-2">
-              <span className="w-2 h-2 bg-emerald-500 rounded-full animate-pulse"></span>
+            <h1 className="text-3xl font-display font-semibold text-[var(--color-ink)] mb-1 tracking-tight">{formData.full_name || 'My Profile'}</h1>
+            <p className="text-[var(--color-muted)] font-semibold uppercase tracking-[0.2em] text-[10px] flex items-center gap-2">
+              <span className="w-2 h-2 bg-emerald-500 rounded-full"></span>
               {role} Account
             </p>
+            {role !== 'doctor' && patientCode && (
+              <div className="mt-3">
+                <PatientIdBadge patientId={patientCode} label="Patient ID" />
+              </div>
+            )}
+            {isEditing && pendingAvatarFile && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={clearPendingAvatar}
+                className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-rose-600 dark:text-rose-400 hover:underline"
+              >
+                <Trash2 size={12} /> Discard selected photo
+              </button>
+            )}
           </div>
         </div>
-        <button 
-          onClick={() => setIsEditing(!isEditing)}
-          className="btn-outline flex items-center gap-2 self-start md:self-center"
+        <button
+          type="button"
+          onClick={() => (isEditing ? handleCancelEdit() : setIsEditing(true))}
+          className="btn-outline flex items-center gap-2 self-start md:self-center min-h-[44px]"
         >
           {isEditing ? 'Cancel Editing' : <><Edit3 size={18} /> Edit Profile</>}
         </button>
@@ -305,12 +394,12 @@ export function ProfilePage() {
                 <button
                   type="submit"
                   disabled={saving}
-                  className="w-full btn-primary py-4 flex items-center justify-center gap-2"
+                  className="w-full btn-primary py-4 flex items-center justify-center gap-2 min-h-[44px]"
                 >
                   {saving ? (
-                    <MedicareWaveLoader variant="button" text="Saving..." />
+                    <MedicareWaveLoader variant="button" text={saveStageText} />
                   ) : (
-                    <><Save size={20} /> Save Changes</>
+                    <><Save size={20} /> {pendingAvatarFile ? 'Save Changes & Upload Photo' : 'Save Changes'}</>
                   )}
                 </button>
               )}

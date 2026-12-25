@@ -140,7 +140,7 @@ service cloud.firestore {
       allow read: if isSignedIn();
       allow create: if isAdmin() || isSeniorDoctor();
       allow update: if isAdmin() || isSeniorDoctor() || (
-        isOwner(doctorId) &&
+        (isOwner(doctorId) || (isSignedIn() && 'user_id' in resource.data && resource.data.user_id == request.auth.uid)) &&
         !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'hierarchyRole', 'status', 'hospital_id'])
       );
       allow delete: if isAdmin();
@@ -313,11 +313,83 @@ service cloud.firestore {
       allow read: if isSignedIn() && (
         resource.data.sender_id == request.auth.uid ||
         resource.data.recipient_id == request.auth.uid ||
-        isDoctor() ||
-        isAdmin()
+        (
+          'appointment_id' in resource.data &&
+          exists(/databases/$(database)/documents/appointments/$(resource.data.appointment_id)) &&
+          (
+            get(/databases/$(database)/documents/appointments/$(resource.data.appointment_id)).data.patient_id == request.auth.uid ||
+            get(/databases/$(database)/documents/appointments/$(resource.data.appointment_id)).data.doctor_id == request.auth.uid
+          )
+        )
       );
       allow create: if isSignedIn() && request.resource.data.sender_id == request.auth.uid;
-      allow update, delete: if isAdmin();
+      allow update, delete: if false;
+    }
+
+    // End-to-End Encrypted Care Team Chat: strict member-only isolation (no admin/global-doctor wildcard)
+    match /care_team_keys/{userId} {
+      allow read: if isSignedIn();
+      allow create, update: if isOwner(userId) &&
+        request.resource.data.uid == request.auth.uid &&
+        request.resource.data.alg == 'ECDH-P256';
+      allow delete: if false;
+    }
+
+    match /care_team_chats/{teamId} {
+      allow read: if isSignedIn() && request.auth.uid in resource.data.memberIds;
+      allow create: if isSignedIn() &&
+        request.auth.uid in request.resource.data.memberIds &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.memberIds.size() >= 2 &&
+        request.resource.data.memberIds.size() <= 3 &&
+        request.resource.data.schemaVersion == 2;
+      allow update: if isSignedIn() &&
+        request.auth.uid in resource.data.memberIds &&
+        request.resource.data.patientId == resource.data.patientId &&
+        request.resource.data.seniorDoctorId == resource.data.seniorDoctorId &&
+        request.resource.data.createdBy == resource.data.createdBy &&
+        request.resource.data.schemaVersion == resource.data.schemaVersion &&
+        (
+          // Metadata/room-key refresh that preserves the existing membership set
+          (
+            request.resource.data.memberIds == resource.data.memberIds &&
+            request.resource.data.juniorDoctorId == resource.data.juniorDoctorId
+          ) ||
+          // A doctor member adds exactly one junior doctor to a room that had none
+          (
+            resource.data.juniorDoctorId == null &&
+            request.auth.uid != resource.data.patientId &&
+            request.resource.data.juniorDoctorId is string &&
+            request.resource.data.juniorDoctorId in request.resource.data.memberIds &&
+            request.resource.data.memberIds.size() == resource.data.memberIds.size() + 1 &&
+            request.resource.data.memberIds.hasAll(resource.data.memberIds)
+          )
+        );
+      allow delete: if false;
+
+      match /messages/{msgId} {
+        allow read: if isSignedIn() &&
+          request.auth.uid in get(/databases/$(database)/documents/care_team_chats/$(teamId)).data.memberIds;
+        allow create: if isSignedIn() &&
+          request.auth.uid in get(/databases/$(database)/documents/care_team_chats/$(teamId)).data.memberIds &&
+          request.resource.data.senderId == request.auth.uid &&
+          request.resource.data.teamId == teamId &&
+          request.resource.data.content == '[E2EE]';
+        allow update, delete: if false;
+      }
+
+      // Encrypted ciphertext chunks fallback (strictly same member-only isolation, immutable)
+      match /attachment_chunks/{chunkId} {
+        allow read: if isSignedIn() &&
+          request.auth.uid in get(/databases/$(database)/documents/care_team_chats/$(teamId)).data.memberIds;
+        allow create: if isSignedIn() &&
+          request.auth.uid in get(/databases/$(database)/documents/care_team_chats/$(teamId)).data.memberIds &&
+          request.resource.data.senderId == request.auth.uid &&
+          request.resource.data.teamId == teamId &&
+          request.resource.data.data is string &&
+          request.resource.data.data.size() <= 750000;
+        allow update, delete: if false;
+      }
     }
 
     match /emergency_requests/{reqId} {
@@ -472,6 +544,67 @@ service cloud.firestore {
     match /telephony_audit_logs/{logId} {
       allow read: if isAdmin();
       allow write: if false;
+    }
+
+    // Persistent Patient ID Registry & Global Uniqueness Index (never deleted so IDs survive account deletion)
+    match /patient_id_registry/{identityKeyHash} {
+      allow read: if isSignedIn();
+      allow create: if isAdmin() || (
+        isSignedIn() &&
+        request.resource.data.identityKeyHash == identityKeyHash &&
+        request.resource.data.emailNormalized is string &&
+        request.resource.data.emailNormalized.lower() == request.auth.token.email.lower() &&
+        request.resource.data.currentUid == request.auth.uid &&
+        request.resource.data.status == 'active'
+      );
+      allow update: if isAdmin() || (
+        isSignedIn() &&
+        resource.data.emailNormalized.lower() == request.auth.token.email.lower() &&
+        request.resource.data.emailNormalized.lower() == resource.data.emailNormalized.lower() &&
+        request.resource.data.identityKeyHash == resource.data.identityKeyHash &&
+        request.resource.data.patientId == resource.data.patientId &&
+        (
+          request.resource.data.currentUid == request.auth.uid ||
+          (request.resource.data.currentUid == null && request.resource.data.status == 'deleted')
+        )
+      );
+      allow delete: if false;
+    }
+
+    match /patient_id_allocations/{patientId} {
+      allow read: if isSignedIn();
+      allow create: if isAdmin() || (
+        isSignedIn() &&
+        request.resource.data.patientId == patientId &&
+        request.resource.data.uid == request.auth.uid &&
+        request.resource.data.identityKeyHash is string &&
+        request.resource.data.status == 'active' &&
+        exists(/databases/$(database)/documents/patient_id_registry/$(request.resource.data.identityKeyHash)) &&
+        get(/databases/$(database)/documents/patient_id_registry/$(request.resource.data.identityKeyHash)).data.emailNormalized.lower() == request.auth.token.email.lower()
+      );
+      allow update: if isAdmin() || (
+        isSignedIn() &&
+        request.resource.data.patientId == resource.data.patientId &&
+        request.resource.data.identityKeyHash == resource.data.identityKeyHash &&
+        (
+          resource.data.uid == request.auth.uid ||
+          (
+            resource.data.status == 'deleted' &&
+            exists(/databases/$(database)/documents/patient_id_registry/$(resource.data.identityKeyHash)) &&
+            get(/databases/$(database)/documents/patient_id_registry/$(resource.data.identityKeyHash)).data.emailNormalized.lower() == request.auth.token.email.lower()
+          )
+        ) &&
+        (
+          request.resource.data.uid == request.auth.uid ||
+          (request.resource.data.uid == null && request.resource.data.status == 'deleted')
+        )
+      );
+      allow delete: if false;
+    }
+
+    match /system_settings/{settingId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
     }
 
     // Deny all unmatched collections by default

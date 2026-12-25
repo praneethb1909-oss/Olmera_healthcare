@@ -33,6 +33,8 @@ import { PharmacyPartnerPortal } from './clinical/PharmacyPartnerPortal';
 import { MasterAdminCommandCenter, PartnerRbacManager } from './admin/MasterAdminCommandCenter';
 import { HospitalManagementConsole } from './admin/HospitalManagementConsole';
 import { masterAdminService } from '../services/admin/masterAdminService';
+import { Pagination } from './common/Pagination';
+import { usePagination } from '../hooks/usePagination';
 
 type AdminTab = 'master-command' | 'dashboard' | 'doctors' | 'patients' | 'appointments' | 'hospitals' | 'reports' | 'files' | 'payments' | 'notifications' | 'audit' | 'follow-ups' | 'fhir' | 'lab' | 'pharmacy' | 'partners';
 
@@ -93,6 +95,38 @@ export function AdminPortal() {
   const [unlockTargetId, setUnlockTargetId] = useState('');
   const [unlockStatus, setUnlockStatus] = useState<{ success: boolean; message: string } | null>(null);
   const [copiedHash, setCopiedHash] = useState<string | null>(null);
+
+  // Consistent pagination across all Admin Portal list/table views
+  const filteredDoctorsList = doctors.filter((d) => {
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return true;
+    const docName = (d.fullName || d.name || '').toLowerCase();
+    const docSpec = (d.specialization || d.specialty || '').toLowerCase();
+    const docEmail = (d.email || '').toLowerCase();
+    const docHosp = (d.hospitalName || d.hospital_name || '').toLowerCase();
+    return docName.includes(q) || docSpec.includes(q) || docEmail.includes(q) || docHosp.includes(q);
+  });
+  const filteredAuditLogsTop = auditLogs.filter((log) => {
+    if (auditFilterStatus !== 'ALL' && log.status !== auditFilterStatus) return false;
+    if (auditFilterEvent !== 'ALL' && log.eventType !== auditFilterEvent) return false;
+    if (auditSearchTerm.trim()) {
+      const q = auditSearchTerm.trim().toLowerCase();
+      return (
+        (log.staffId || '').toLowerCase().includes(q) ||
+        (log.email || '').toLowerCase().includes(q) ||
+        (log.hospitalName || '').toLowerCase().includes(q) ||
+        (log.eventType || '').toLowerCase().includes(q) ||
+        (log.details || '').toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
+  const adminDoctorsPage = usePagination(filteredDoctorsList, 6, searchTerm);
+  const adminPatientsPage = usePagination(patients, 9, searchTerm);
+  const adminAppointmentsPage = usePagination(appointments, 10, searchTerm);
+  const adminHospitalsPage = usePagination(hospitals, 6, searchTerm);
+  const adminFilesPage = usePagination(files, 8, searchTerm);
+  const adminAuditPage = usePagination(filteredAuditLogsTop, 10, `${auditFilterStatus}|${auditFilterEvent}|${auditSearchTerm}`);
 
   const loadDashboardData = useCallback(async () => {
     try {
@@ -387,8 +421,8 @@ export function AdminPortal() {
             <button onClick={() => setActiveTab('audit')} className="text-blue-600 font-bold text-xs hover:underline uppercase tracking-widest">System Audit Log</button>
           </div>
           <div className="space-y-4">
-            {appointments.slice(0, 5).map((apt, i) => (
-              <div key={i} className="flex items-center justify-between p-4 bg-white dark:bg-slate-800 rounded-2xl border border-slate-50 dark:border-slate-700">
+            {appointments.slice(0, 5).map((apt) => (
+              <div key={apt.id} className="flex items-center justify-between p-4 bg-white dark:bg-slate-800 rounded-2xl border border-slate-50 dark:border-slate-700">
                 <div className="flex items-center gap-4">
                   <div className="w-10 h-10 bg-slate-50 dark:bg-slate-900 rounded-xl flex items-center justify-center text-slate-400">
                     <Calendar size={20} />
@@ -468,17 +502,7 @@ export function AdminPortal() {
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {doctors
-          .filter(d => {
-            const q = searchTerm.trim().toLowerCase();
-            if (!q) return true;
-            const docName = (d.fullName || d.name || '').toLowerCase();
-            const docSpec = (d.specialization || d.specialty || '').toLowerCase();
-            const docEmail = (d.email || '').toLowerCase();
-            const docHosp = (d.hospitalName || d.hospital_name || '').toLowerCase();
-            return docName.includes(q) || docSpec.includes(q) || docEmail.includes(q) || docHosp.includes(q);
-          })
-          .map((dr) => (
+        {adminDoctorsPage.items.map((dr) => (
           <div key={dr.id} className="card p-0 overflow-hidden group hover:border-blue-200 transition-all">
             <div className="p-6 border-b border-slate-50 dark:border-slate-800">
               <div className="flex items-start justify-between mb-4">
@@ -518,6 +542,16 @@ export function AdminPortal() {
           </div>
         ))}
       </div>
+      <Pagination
+        currentPage={adminDoctorsPage.currentPage}
+        totalItems={adminDoctorsPage.totalItems}
+        pageSize={adminDoctorsPage.pageSize}
+        pageSizeOptions={[6, 12, 18, 24]}
+        itemLabel="specialists"
+        idPrefix="admin-doctors"
+        onPageChange={adminDoctorsPage.setPage}
+        onPageSizeChange={adminDoctorsPage.setPageSize}
+      />
     </div>
   );
 
@@ -528,7 +562,7 @@ export function AdminPortal() {
         <p className="text-slate-500 font-medium">Global database of all registered patients and their clinical status.</p>
       </div>
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {patients.map((p) => (
+        {adminPatientsPage.items.map((p) => (
           <div key={p.id} className="card p-6 hover:border-[var(--color-primary)] transition-all">
             <div className="flex items-center gap-4 mb-4">
               <div className="w-12 h-12 bg-slate-100 rounded-xl flex items-center justify-center text-slate-400">
@@ -546,6 +580,16 @@ export function AdminPortal() {
           </div>
         ))}
       </div>
+      <Pagination
+        currentPage={adminPatientsPage.currentPage}
+        totalItems={adminPatientsPage.totalItems}
+        pageSize={adminPatientsPage.pageSize}
+        pageSizeOptions={[6, 9, 18, 27]}
+        itemLabel="patients"
+        idPrefix="admin-patients"
+        onPageChange={adminPatientsPage.setPage}
+        onPageSizeChange={adminPatientsPage.setPageSize}
+      />
     </div>
   );
 
@@ -568,8 +612,8 @@ export function AdminPortal() {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-50 dark:divide-slate-800">
-            {appointments.map((apt, i) => (
-              <tr key={i} className="hover:bg-blue-50/30 transition-colors">
+            {adminAppointmentsPage.items.map((apt) => (
+              <tr key={apt.id} className="hover:bg-blue-50/30 transition-colors">
                 <td className="px-8 py-5 font-bold text-slate-900 dark:text-white">{apt.patient_name || 'Patient'}</td>
                 <td className="px-8 py-5 font-bold text-slate-700 dark:text-slate-200">Dr. {apt.doctor_name || 'Practitioner'}</td>
                 <td className="px-8 py-5">
@@ -604,6 +648,18 @@ export function AdminPortal() {
             ))}
           </tbody>
         </table>
+        <div className="px-6 pb-5">
+          <Pagination
+            currentPage={adminAppointmentsPage.currentPage}
+            totalItems={adminAppointmentsPage.totalItems}
+            pageSize={adminAppointmentsPage.pageSize}
+            pageSizeOptions={[5, 10, 15, 25]}
+            itemLabel="appointments"
+            idPrefix="admin-appointments"
+            onPageChange={adminAppointmentsPage.setPage}
+            onPageSizeChange={adminAppointmentsPage.setPageSize}
+          />
+        </div>
       </div>
     </div>
   );
@@ -620,7 +676,7 @@ export function AdminPortal() {
         </button>
       </div>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {hospitals.map((h) => (
+        {adminHospitalsPage.items.map((h) => (
           <div key={h.id} className="card p-8 group hover:border-[var(--color-primary)] transition-all">
             <div className="flex items-start justify-between mb-6">
               <div className="w-16 h-16 bg-blue-50 rounded-2xl flex items-center justify-center text-blue-600 shadow-inner">
@@ -649,6 +705,16 @@ export function AdminPortal() {
           </div>
         ))}
       </div>
+      <Pagination
+        currentPage={adminHospitalsPage.currentPage}
+        totalItems={adminHospitalsPage.totalItems}
+        pageSize={adminHospitalsPage.pageSize}
+        pageSizeOptions={[6, 12, 18, 24]}
+        itemLabel="hospitals"
+        idPrefix="admin-hospitals"
+        onPageChange={adminHospitalsPage.setPage}
+        onPageSizeChange={adminHospitalsPage.setPageSize}
+      />
     </div>
   );
 
@@ -744,7 +810,7 @@ export function AdminPortal() {
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
-        {files.map((file, i) => (
+        {adminFilesPage.items.map((file, i) => (
           <div key={i} className="card p-6 group hover:border-[var(--color-primary)] transition-all">
             <div className="w-12 h-12 bg-blue-50 rounded-xl flex items-center justify-center text-blue-600 mb-4 shadow-inner">
               <FileText size={24} />
@@ -789,6 +855,16 @@ export function AdminPortal() {
           </div>
         ))}
       </div>
+      <Pagination
+        currentPage={adminFilesPage.currentPage}
+        totalItems={adminFilesPage.totalItems}
+        pageSize={adminFilesPage.pageSize}
+        pageSizeOptions={[8, 16, 24, 32]}
+        itemLabel="documents"
+        idPrefix="admin-files"
+        onPageChange={adminFilesPage.setPage}
+        onPageSizeChange={adminFilesPage.setPageSize}
+      />
 
       {previewFile && (
         <div className="fixed inset-0 bg-black/75 backdrop-blur-md z-[100] flex items-center justify-center p-4 sm:p-6 animate-fadeIn">
@@ -1123,7 +1199,7 @@ export function AdminPortal() {
                     </td>
                   </tr>
                 ) : (
-                  filteredLogs.map((log) => {
+                  adminAuditPage.items.map((log) => {
                     const isSuccess = log.status === 'success';
                     const isLocked = log.status === 'blocked';
                     const isDenied = log.status === 'failure';
@@ -1193,6 +1269,18 @@ export function AdminPortal() {
                 )}
               </tbody>
             </table>
+          </div>
+          <div className="px-6 pb-5">
+            <Pagination
+              currentPage={adminAuditPage.currentPage}
+              totalItems={adminAuditPage.totalItems}
+              pageSize={adminAuditPage.pageSize}
+              pageSizeOptions={[5, 10, 20, 50]}
+              itemLabel="events"
+              idPrefix="admin-audit"
+              onPageChange={adminAuditPage.setPage}
+              onPageSizeChange={adminAuditPage.setPageSize}
+            />
           </div>
         </div>
 

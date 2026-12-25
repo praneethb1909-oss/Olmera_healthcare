@@ -75,8 +75,23 @@ export interface RouterExecutionRequest {
   systemInstruction?: string;
   temperature?: number;
   maxTokens?: number;
-  taskType?: 'chat' | 'clinical_summary' | 'prescription_ocr' | 'emergency_triage';
+  taskType?:
+    | 'chat'
+    | 'clinical_summary'
+    | 'prescription_ocr'
+    | 'emergency_triage'
+    | 'symptom_assessment'
+    | 'medication_info'
+    | 'general_health_advice'
+    | 'triage_support'
+    | 'clinical_research';
   preferredProvider?: LLMProvider;
+  /**
+   * Preferred NVIDIA NIM model id (e.g. the MedGemma clinical model).
+   * When set, the router first restricts candidates to this model and only
+   * relaxes the constraint (falling back to other eligible keys) if none match.
+   */
+  preferredModel?: string;
   requiredTier?: number;
 }
 

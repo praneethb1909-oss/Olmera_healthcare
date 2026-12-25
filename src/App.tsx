@@ -1,9 +1,10 @@
-import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from 'react';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { LandingPage } from './components/LandingPage';
 import { MedicareWaveLoader } from './components/common/MedicareWaveLoader';
 import { sessionManager } from './services/auth/sessionManager';
 import { masterAdminService } from './services/admin/masterAdminService';
+import { doctorManagementService } from './services/clinical/doctorManagementService';
 import { Activity } from 'lucide-react';
 
 // Lazy-loaded routes and role portals to keep initial public bundle fast
@@ -40,6 +41,7 @@ const DiagnosticLabPortal = lazy(() => import('./components/clinical/DiagnosticL
 const PharmacyPartnerPortal = lazy(() => import('./components/clinical/PharmacyPartnerPortal').then(m => ({ default: m.PharmacyPartnerPortal })));
 const NearbyHealthcareDiscovery = lazy(() => import('./components/location/NearbyHealthcareDiscovery').then(m => ({ default: m.NearbyHealthcareDiscovery })));
 const DoctorCommunityPage = lazy(() => import('./components/doctor/DoctorCommunityPage').then(m => ({ default: m.DoctorCommunityPage })));
+const CareTeamChatPanel = lazy(() => import('./components/chat/CareTeamChatPanel').then(m => ({ default: m.CareTeamChatPanel })));
 const DoctorAIAssistantPage = lazy(() => import('./components/doctor/DoctorAIAssistantPage').then(m => ({ default: m.DoctorAIAssistantPage })));
 
 type View = 
@@ -52,7 +54,7 @@ type View =
   | 'admin-medical-reports' | 'admin-files' | 'admin-payments' | 'admin-notifications'
   // Doctor Views
   | 'doctor-portal' | 'doctor-appointments' | 'doctor-patients' | 'doctor-records' 
-  | 'doctor-lab' | 'doctor-prescriptions' | 'doctor-notes' | 'doctor-community' | 'doctor-ai-assistant'
+  | 'doctor-lab' | 'doctor-prescriptions' | 'doctor-notes' | 'doctor-community' | 'doctor-team-chat' | 'doctor-ai-assistant'
   | 'doctor-notifications' | 'doctor-profile'
   | 'doctor-medical-reports' | 'doctor-settings'
   // Lab & Pharmacy Partner Views
@@ -61,7 +63,7 @@ type View =
   // Patient Views
   | 'dashboard' | 'hospitals' | 'departments' | 'doctors' | 'booking' | 'payment'
   | 'patient-appointments' | 'patient-records' | 'patient-lab' | 'patient-prescriptions' 
-  | 'patient-billing' | 'patient-find-doctor' | 'patient-find-hospital' | 'patient-support' | 'patient-profile'
+  | 'patient-billing' | 'patient-find-doctor' | 'patient-find-hospital' | 'patient-support' | 'patient-team-chat' | 'patient-profile'
   | 'patient-medical-reports' | 'patient-notifications' | 'patient-location-map'
   | 'telemedicine' | 'bed-availability' | 'pharmacy' | 'ambulance'
   | 'settings';
@@ -219,6 +221,18 @@ function AppContent() {
   const navigateToDoctors = (departmentId: string) => {
     setViewState({ current: 'doctors', selectedDepartment: departmentId, selectedHospital: viewState.selectedHospital });
   };
+
+  const doctorTeamChatRole = useMemo<'junior_resident' | 'senior_consultant'>(() => {
+    if (role !== 'doctor' || !user) return 'senior_consultant';
+    const resolved = doctorManagementService.resolveActiveDoctor(
+      user.email,
+      user.uid,
+      { displayName: user.displayName }
+    );
+    return resolved?.hierarchyRole === 'junior_resident'
+      ? 'junior_resident'
+      : 'senior_consultant';
+  }, [role, user]);
 
   const navigateToBooking = (doctorId: string) => {
     setViewState({ ...viewState, current: 'booking', selectedDoctor: doctorId });
@@ -417,6 +431,8 @@ function AppContent() {
         case 'doctor-patients': return <DoctorPatients />;
         case 'doctor-notes': return <CaseNotes />;
         case 'doctor-community': return <DoctorCommunityPage />;
+        case 'doctor-team-chat':
+          return <CareTeamChatPanel portalRole={doctorTeamChatRole} />;
         case 'doctor-ai-assistant': return <DoctorAIAssistantPage />;
         case 'doctor-prescriptions': return <PrescriptionsPage />;
         case 'doctor-notifications': return <NotificationsPage />;
@@ -557,6 +573,7 @@ function AppContent() {
       case 'patient-find-doctor': return <FindDoctorPage />;
       case 'patient-find-hospital': return <HospitalList onSelectHospital={selectHospital} />;
       case 'patient-support': return <SupportChatPage />;
+      case 'patient-team-chat': return <CareTeamChatPanel portalRole="patient" />;
       case 'patient-profile': return <ProfilePage />;
       case 'patient-notifications': return <NotificationsPage />;
       case 'patient-location-map': 

@@ -8,6 +8,8 @@ import {
 } from 'lucide-react';
 import { MedicalBackground } from './MedicalBackground';
 import { MedicareWaveLoader } from './common/MedicareWaveLoader';
+import { Pagination } from './common/Pagination';
+import { usePagination } from '../hooks/usePagination';
 
 interface CaseNote {
   id: string;
@@ -149,6 +151,8 @@ export function CaseNotes() {
     n.patient_name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
     n.diagnosis.toLowerCase().includes(searchTerm.toLowerCase())
   );
+
+  const notesPagination = usePagination(filteredNotes, 5, searchTerm);
 
   if (loading) {
     return (
@@ -292,7 +296,7 @@ export function CaseNotes() {
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-6 relative z-10">
-              {filteredNotes.map((note) => (
+              {notesPagination.items.map((note) => (
                 <div key={note.id} className="card p-8 group hover:border-[var(--color-primary)] transition-all duration-300">
                   <div className="flex flex-col md:flex-row md:items-start justify-between gap-6">
                     <div className="space-y-6 flex-1">
@@ -354,6 +358,16 @@ export function CaseNotes() {
                   </div>
                 </div>
               ))}
+              <Pagination
+                currentPage={notesPagination.currentPage}
+                totalItems={notesPagination.totalItems}
+                pageSize={notesPagination.pageSize}
+                pageSizeOptions={[5, 10, 15, 25]}
+                itemLabel="notes"
+                idPrefix="case-notes"
+                onPageChange={notesPagination.setPage}
+                onPageSizeChange={notesPagination.setPageSize}
+              />
             </div>
           )}
         </>

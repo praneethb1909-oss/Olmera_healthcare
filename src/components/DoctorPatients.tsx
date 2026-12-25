@@ -26,6 +26,8 @@ import {
   discardClinicalSummary,
 } from '../services/ai/clinicalSummaryClient';
 import { ClinicalSummaryPanel } from './clinical/ClinicalSummaryPanel';
+import { Pagination } from './common/Pagination';
+import { usePagination } from '../hooks/usePagination';
 
 interface Patient {
   id: string;
@@ -156,6 +158,8 @@ export function DoctorPatients() {
     p.phone?.includes(searchTerm)
   );
 
+  const patientPagination = usePagination(filteredPatients, 6, searchTerm);
+
   if (loading) {
     return (
       <MedicareWaveLoader 
@@ -218,7 +222,7 @@ export function DoctorPatients() {
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 relative z-10">
-          {filteredPatients.map((patient) => (
+          {patientPagination.items.map((patient) => (
             <div key={patient.id} className="card-olmera p-0 overflow-hidden group hover:border-[var(--color-primary)] transition-all duration-300">
               <div className="p-6 border-b border-[var(--color-line)]">
                 <div className="flex items-start justify-between mb-4">
@@ -345,6 +349,18 @@ export function DoctorPatients() {
               </div>
             </div>
           ))}
+          <div className="md:col-span-2 lg:col-span-3">
+            <Pagination
+              currentPage={patientPagination.currentPage}
+              totalItems={patientPagination.totalItems}
+              pageSize={patientPagination.pageSize}
+              pageSizeOptions={[6, 12, 18, 24]}
+              itemLabel="patients"
+              idPrefix="doctor-patients"
+              onPageChange={patientPagination.setPage}
+              onPageSizeChange={patientPagination.setPageSize}
+            />
+          </div>
         </div>
       )}
 

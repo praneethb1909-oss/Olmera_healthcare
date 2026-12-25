@@ -13,6 +13,8 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { masterAdminService, MasterDoctorRecord, SpecialityCount } from '../services/admin/masterAdminService';
+import { Pagination } from './common/Pagination';
+import { usePagination } from '../hooks/usePagination';
 
 interface FindDoctorPageProps {
   initialSpecialty?: string;
@@ -72,6 +74,12 @@ export function FindDoctorPage({ initialSpecialty, onBack, onSelectDoctor }: Fin
       (d.hospitalName || '').toLowerCase() === selectedHospital.toLowerCase();
     return matchesSearch && matchesSpecialty && matchesHospital;
   });
+
+  const doctorPagination = usePagination(
+    filteredDoctors,
+    6,
+    `${searchTerm}|${selectedSpecialty}|${selectedHospital}`
+  );
 
   return (
     <section
@@ -231,7 +239,7 @@ export function FindDoctorPage({ initialSpecialty, onBack, onSelectDoctor }: Fin
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          {filteredDoctors.map((doctor) => {
+          {doctorPagination.items.map((doctor) => {
             const daysText =
               doctor.available_days && doctor.available_days.length > 0
                 ? doctor.available_days.length >= 6
@@ -328,6 +336,18 @@ export function FindDoctorPage({ initialSpecialty, onBack, onSelectDoctor }: Fin
               </article>
             );
           })}
+          <div className="md:col-span-2">
+            <Pagination
+              currentPage={doctorPagination.currentPage}
+              totalItems={doctorPagination.totalItems}
+              pageSize={doctorPagination.pageSize}
+              pageSizeOptions={[6, 12, 18, 24]}
+              itemLabel="specialists"
+              idPrefix="find-doctor"
+              onPageChange={doctorPagination.setPage}
+              onPageSizeChange={doctorPagination.setPageSize}
+            />
+          </div>
         </div>
       )}
     </section>

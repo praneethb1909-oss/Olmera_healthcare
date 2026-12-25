@@ -17,6 +17,8 @@ import {
   sanitizePlainText,
   validateUploadedFile,
 } from '../security/securityControls';
+import { MEDGEMMA_NIM_MODEL } from './medgemma/medgemmaClinicalAssistant';
+import { logAIRecommendation, sha256Digest, deidentifySummary } from './aiAuditTrail';
 
 export type ClinicalFileCategory = 'image' | 'video' | 'document' | 'pdf';
 
@@ -79,6 +81,8 @@ export interface DeepResearchAnalysis {
   followUpQuestions: FollowUpQuestion[];
   disclaimer: string;
   generatedBy: 'llm_proxy' | 'clinical_research_engine';
+  modelUsed?: string;
+  auditId?: string;
   latencyMs: number;
 }
 
@@ -718,9 +722,11 @@ export async function runDeepResearchAnalysis(params: {
         ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
       },
       body: JSON.stringify({
+        provider: 'nvidia',
+        model: MEDGEMMA_NIM_MODEL,
         prompt: structuredPrompt,
         systemInstruction:
-          'You are the Olmera AI Clinical Research Assistant supporting licensed physicians. Synthesize uploaded medical documents, images, and video transcripts accurately, highlight ambiguities, and include no fabricated values.',
+          'You are MedGemma, the Olmera AI Clinical Research Assistant supporting licensed physicians. Synthesize uploaded medical documents, images, and video transcripts accurately, highlight ambiguities, and include no fabricated values.',
         temperature: 0.1,
         maxTokens: 1500,
         attachments,
@@ -731,11 +737,21 @@ export async function runDeepResearchAnalysis(params: {
       const data = await res.json();
       const llmText = String(data?.text || data?.content || data?.reply || '').trim();
       if (llmText) {
+        const latencyMs = Date.now() - startedAt;
+        const auditId = await recordDeepResearchAudit({
+          params,
+          model: MEDGEMMA_NIM_MODEL,
+          content: llmText,
+          latencyMs,
+          flags: [],
+        });
         return {
           ...baseline,
           executiveSummary: llmText,
           generatedBy: 'llm_proxy',
-          latencyMs: Date.now() - startedAt,
+          modelUsed: MEDGEMMA_NIM_MODEL,
+          auditId,
+          latencyMs,
         };
       }
     }
@@ -743,9 +759,56 @@ export async function runDeepResearchAnalysis(params: {
     // Graceful fallback to local deep research clinical engine
   }
 
+  const fallbackLatency = Date.now() - startedAt;
+  const fallbackAuditId = await recordDeepResearchAudit({
+    params,
+    model: 'olmera-clinical-research-engine',
+    content: baseline.executiveSummary,
+    latencyMs: fallbackLatency,
+    flags: ['medgemma_unavailable'],
+  });
+
   return {
     ...baseline,
     generatedBy: 'clinical_research_engine',
-    latencyMs: Date.now() - startedAt,
+    modelUsed: 'olmera-clinical-research-engine',
+    auditId: fallbackAuditId,
+    latencyMs: fallbackLatency,
   };
+}
+
+/**
+ * Writes an AI-generated clinical recommendation to the HIPAA audit trail
+ * (de-identified) for the doctor deep-research workflow.
+ */
+async function recordDeepResearchAudit(params: {
+  params: { prompt: string; actorEmail: string; userRole: string };
+  model: string;
+  content: string;
+  latencyMs: number;
+  flags: string[];
+}): Promise<string | undefined> {
+  try {
+    const [queryHash, recommendationHash] = await Promise.all([
+      sha256Digest(params.params.prompt),
+      sha256Digest(params.content),
+    ]);
+    const entry = await logAIRecommendation({
+      querySummary: deidentifySummary(params.params.prompt),
+      queryHash,
+      recommendationHash,
+      useCase: 'clinical_research',
+      actorEmail: params.params.actorEmail,
+      actorRole: params.params.userRole,
+      provider: 'nvidia',
+      model: params.model,
+      latencyMs: params.latencyMs,
+      emergencyFlag: false,
+      disclaimerShown: true,
+      safetyFlags: params.flags,
+    });
+    return entry.id;
+  } catch {
+    return undefined;
+  }
 }

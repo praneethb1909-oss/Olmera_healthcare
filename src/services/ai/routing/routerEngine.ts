@@ -114,6 +114,30 @@ export class SmartLLMRouter {
         },
         enabled: isBrowser,
         tags: ['nvidia', 'mistral', 'clinical', 'chat', 'summary']
+      },
+      {
+        // MedGemma (Google's medical LLM) served through NVIDIA NIM — the core
+        // clinical reasoning model for the Olmera AI Doctor Assistant.
+        id: 'nvidia-medgemma-27b',
+        name: 'MedGemma 27B (NVIDIA NIM via /api/llm)',
+        provider: 'nvidia',
+        apiKey: 'server-managed-proxy',
+        model: 'google/medgemma-27b-text-it',
+        baseUrl: '/api/llm',
+        priority: 1,
+        weight: 6,
+        rateLimits: {
+          rpm: 40,
+          tpm: 100000,
+          rpd: 5000
+        },
+        quotas: {
+          monthlyBudgetUsd: 100,
+          costPer1kPromptTokens: 0.0015,
+          costPer1kCompletionTokens: 0.0045
+        },
+        enabled: isBrowser,
+        tags: ['nvidia', 'nim', 'medgemma', 'clinical', 'chat', 'summary', 'symptom', 'triage', 'medication']
       }
     ];
 
@@ -230,6 +254,24 @@ export class SmartLLMRouter {
           tags: ['nvidia', 'mistral', 'clinical', 'chat', 'summary']
         });
         this.initializeKeyMetrics('nvidia-mistral-large');
+      }
+
+      if (!this.keys.has('nvidia-medgemma-27b')) {
+        this.keys.set('nvidia-medgemma-27b', {
+          id: 'nvidia-medgemma-27b',
+          name: 'MedGemma 27B (NVIDIA NIM via /api/llm)',
+          provider: 'nvidia',
+          apiKey: 'server-managed-proxy',
+          model: 'google/medgemma-27b-text-it',
+          baseUrl: '/api/llm',
+          priority: 1,
+          weight: 6,
+          rateLimits: { rpm: 40, tpm: 100000, rpd: 5000 },
+          quotas: { monthlyBudgetUsd: 100, costPer1kPromptTokens: 0.0015, costPer1kCompletionTokens: 0.0045 },
+          enabled: isBrowser,
+          tags: ['nvidia', 'nim', 'medgemma', 'clinical', 'chat', 'summary', 'symptom', 'triage', 'medication']
+        });
+        this.initializeKeyMetrics('nvidia-medgemma-27b');
       }
 
       const fallbackEnabled = !isBrowser;
@@ -366,6 +408,7 @@ export class SmartLLMRouter {
     for (const [id, key] of this.keys.entries()) {
       if (excludedKeyIds.has(id)) continue;
       if (request.preferredProvider && key.provider !== request.preferredProvider) continue;
+      if (request.preferredModel && key.model !== request.preferredModel) continue;
       if (request.requiredTier && key.priority !== request.requiredTier) continue;
 
       const metric = this.metrics.get(id);
@@ -378,6 +421,11 @@ export class SmartLLMRouter {
     }
 
     if (candidates.length === 0) {
+      // Relax the preferred-model constraint first (e.g. MedGemma unavailable),
+      // then the preferred-provider constraint, before failing the request.
+      if (request.preferredModel) {
+        return this.selectKey({ ...request, preferredModel: undefined }, excludedKeyIds);
+      }
       // If no keys in primary tier or requested provider, search without preferred provider constraint
       if (request.preferredProvider) {
         return this.selectKey({ ...request, preferredProvider: undefined }, excludedKeyIds);

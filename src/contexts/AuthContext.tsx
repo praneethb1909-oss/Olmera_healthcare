@@ -14,6 +14,7 @@ import { HospitalStaffProfile } from '../services/auth/hospitalIdp';
 import { HOSPITAL_ROLES, HospitalPermission } from '../services/auth/rbac';
 import { staffAccessService } from '../services/auth/staffAccessService';
 import { hashPasswordPBKDF2, verifyPasswordPBKDF2 } from '../services/security/securityControls';
+import { getOrAssignPersistentPatientId } from '../services/clinical/patientIdService';
 
 export type AppUserRole = 'patient' | 'doctor' | 'admin' | 'lab_technician' | 'pharmacist';
 export type PartnerAccessStatus = 'active' | 'pending_approval' | 'revoked';
@@ -377,14 +378,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         created_at: new Date().toISOString()
       });
 
-      // If patient, create patient profile in Firestore
+      // If patient, create patient profile in Firestore with persistent globally unique Patient ID
       if (normalizedRole === 'patient') {
+        let persistentPatientId: string | undefined;
+        try {
+          const idRecord = await getOrAssignPersistentPatientId({
+            uid: firebaseUser.uid,
+            email: email.trim().toLowerCase(),
+            fullName,
+          });
+          persistentPatientId = idRecord.patientId;
+        } catch (idErr) {
+          console.warn('Persistent Patient ID assignment warning:', idErr);
+        }
         await setDoc(doc(db, 'patients', firebaseUser.uid), {
           id: firebaseUser.uid,
           full_name: fullName,
           email: email,
+          ...(persistentPatientId ? { patient_code: persistentPatientId } : {}),
+          status: 'active',
           created_at: new Date().toISOString()
-        });
+        }, { merge: true });
       }
 
       return { error: null };

@@ -16,7 +16,10 @@ export type SecurityAuditEventType =
   | 'ACCESS_DENIED'
   | 'PASSWORD_RESET_ATTEMPT'
   | 'PASSWORD_RESET'
-  | 'ELEVATED_ACTION';
+  | 'ELEVATED_ACTION'
+  | 'AI_RECOMMENDATION'
+  | 'AI_EMERGENCY_TRIAGE'
+  | 'AI_QUERY_BLOCKED';
 
 export type SecurityAuditStatus = 'success' | 'failure' | 'blocked' | 'warning';
 

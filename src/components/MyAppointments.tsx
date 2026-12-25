@@ -17,6 +17,8 @@ import {
   normalizeAppointmentStatus,
   transitionAppointmentStatus,
 } from '../services/clinical/appointmentService';
+import { Pagination } from './common/Pagination';
+import { usePagination } from '../hooks/usePagination';
 
 interface Appointment {
   id: string;
@@ -149,6 +151,8 @@ export function MyAppointments() {
     return matchesSearch && matchesStatus;
   });
 
+  const aptPagination = usePagination(filteredAppointments, 5, `${searchTerm}|${statusFilter}`);
+
   const isDoctorOrAdmin = role === 'doctor' || role === 'admin';
 
   if (loading) {
@@ -214,7 +218,7 @@ export function MyAppointments() {
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-6 relative z-10">
-          {filteredAppointments.map((apt) => (
+          {aptPagination.items.map((apt) => (
             <div key={apt.id} className="card p-0 overflow-hidden group hover:border-[var(--color-primary)] transition-all duration-300">
               <div className="flex flex-col lg:flex-row">
                 <div className="lg:w-64 p-6 bg-[var(--color-surface-subtle)] border-b lg:border-b-0 lg:border-r border-[var(--color-line)] flex flex-col justify-center items-center text-center">
@@ -410,6 +414,16 @@ export function MyAppointments() {
               </div>
             </div>
           ))}
+          <Pagination
+            currentPage={aptPagination.currentPage}
+            totalItems={aptPagination.totalItems}
+            pageSize={aptPagination.pageSize}
+            pageSizeOptions={[5, 10, 15, 25]}
+            itemLabel="appointments"
+            idPrefix="my-appointments"
+            onPageChange={aptPagination.setPage}
+            onPageSizeChange={aptPagination.setPageSize}
+          />
         </div>
       )}
 

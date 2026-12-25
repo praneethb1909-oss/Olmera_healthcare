@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { db } from '../lib/firebase';
 import { collection, query, where, getDocs, doc, getDoc, updateDoc, addDoc, limit } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
@@ -7,7 +7,7 @@ import {
   FileText, Receipt, ClipboardList, Pill, TestTube2, Video, Play, TrendingUp,
   Shield, Zap, Bed, Smartphone, Phone, AlertCircle, CheckCircle2,
   MoreVertical, X, Download, Share2, Bell, Sparkles, Droplets, ShieldCheck,
-  Navigation, Compass, MapPin
+  Navigation, Compass, MapPin, Search
 } from 'lucide-react';
 import { Chat } from './Chat';
 import { AIPreConsultationModal } from './AIPreConsultationModal';
@@ -22,6 +22,10 @@ import { PatientLocationPreferencesModal } from './location/PatientLocationPrefe
 import { vitalsDeviceService } from '../services/clinical/vitalsDeviceService';
 import { masterAdminService, SpecialityCount, MasterDoctorRecord } from '../services/admin/masterAdminService';
 import { normalizeAppointmentStatus, transitionAppointmentStatus } from '../services/clinical/appointmentService';
+import { Pagination } from './common/Pagination';
+import { paginateItems } from './common/paginationUtils';
+import { PatientIdBadge } from './common/PatientIdBadge';
+import { getOrAssignPersistentPatientId } from '../services/clinical/patientIdService';
 
 interface Appointment {
   id: string;
@@ -48,6 +52,7 @@ export function Dashboard({ onBookNew }: DashboardProps) {
   const [patientName, setPatientName] = useState(() => {
     return user?.displayName || (user?.email ? user.email.split('@')[0] : '');
   });
+  const [persistentPatientId, setPersistentPatientId] = useState<string>('');
   const [selectedAppointment, setSelectedAppointment] = useState<string | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [doctorName, setDoctorName] = useState('');
@@ -60,6 +65,10 @@ export function Dashboard({ onBookNew }: DashboardProps) {
   const [medicalReports, setMedicalReports] = useState<any[]>([]);
   const [patientVitals, setPatientVitals] = useState<any>(null);
   const [activeTab, setActiveTab] = useState<'all' | 'upcoming' | 'telemedicine'>('all');
+  const [appointmentSearch, setAppointmentSearch] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [itemsPerPage, setItemsPerPage] = useState(5);
+  const appointmentsSectionRef = useRef<HTMLDivElement>(null);
   const [showConsentModal, setShowConsentModal] = useState(false);
   const [showFamilyModal, setShowFamilyModal] = useState(false);
   const [showWearableModal, setShowWearableModal] = useState(false);
@@ -279,6 +288,23 @@ export function Dashboard({ onBookNew }: DashboardProps) {
   }, [user]);
 
   useEffect(() => {
+    if (!user?.email) return;
+    let cancelled = false;
+    getOrAssignPersistentPatientId({
+      uid: user.uid,
+      email: user.email,
+      fullName: patientName || user.displayName || user.email.split('@')[0],
+    })
+      .then((rec) => {
+        if (!cancelled) setPersistentPatientId(rec.patientId);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.uid, user?.email, user?.displayName, patientName]);
+
+  useEffect(() => {
     loadAppointments();
     loadPatientProfile();
     loadMedicalReports();
@@ -427,16 +453,81 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
     }
   };
 
-  const filteredAppointments = appointments.filter(apt => {
-    if (activeTab === 'upcoming') {
-      const aptDate = new Date(apt.appointment_date + 'T' + apt.appointment_time);
-      return aptDate >= new Date() && apt.status !== 'cancelled';
+  const appointmentCounts = useMemo(() => {
+    const now = new Date();
+    let upcoming = 0;
+    let video = 0;
+    for (const apt of appointments) {
+      const aptDate = new Date(`${apt.appointment_date}T${apt.appointment_time}`);
+      if (aptDate >= now && apt.status !== 'cancelled') upcoming++;
+      if (apt.type === 'Tele-consultation' || apt.type === 'telemedicine') video++;
     }
-    if (activeTab === 'telemedicine') {
-      return apt.type === 'Tele-consultation' || apt.type === 'telemedicine';
+    return { all: appointments.length, upcoming, video };
+  }, [appointments]);
+
+  const filteredAppointments = useMemo(() => {
+    const now = new Date();
+    const q = appointmentSearch.trim().toLowerCase();
+    return appointments.filter((apt) => {
+      if (activeTab === 'upcoming') {
+        const aptDate = new Date(`${apt.appointment_date}T${apt.appointment_time}`);
+        if (!(aptDate >= now && apt.status !== 'cancelled')) return false;
+      } else if (activeTab === 'telemedicine') {
+        if (!(apt.type === 'Tele-consultation' || apt.type === 'telemedicine')) return false;
+      }
+      if (!q) return true;
+      return (
+        (apt.doctor.name || '').toLowerCase().includes(q) ||
+        (apt.doctor.specialization || '').toLowerCase().includes(q) ||
+        (apt.status || '').toLowerCase().replace('_', ' ').includes(q) ||
+        (apt.type || '').toLowerCase().includes(q) ||
+        (apt.appointment_date || '').includes(q)
+      );
+    });
+  }, [appointments, activeTab, appointmentSearch]);
+
+  const paginatedAppointments = useMemo(
+    () => paginateItems(filteredAppointments, currentPage, itemsPerPage),
+    [filteredAppointments, currentPage, itemsPerPage]
+  );
+
+  // Clamp currentPage if records shrink (e.g., after cancellation)
+  useEffect(() => {
+    if (currentPage > paginatedAppointments.totalPages) {
+      setCurrentPage(paginatedAppointments.totalPages);
     }
-    return true;
-  });
+  }, [currentPage, paginatedAppointments.totalPages]);
+
+  const handleTabChange = (nextTab: 'all' | 'upcoming' | 'telemedicine') => {
+    setActiveTab(nextTab);
+    setCurrentPage(1);
+  };
+
+  const handleSearchChange = (value: string) => {
+    setAppointmentSearch(value);
+    setCurrentPage(1);
+  };
+
+  const handlePageSizeChange = (size: number) => {
+    setItemsPerPage(size);
+    setCurrentPage(1);
+  };
+
+  const handlePageChange = (page: number) => {
+    setCurrentPage(page);
+    if (appointmentsSectionRef.current) {
+      const rect = appointmentsSectionRef.current.getBoundingClientRect();
+      if (rect.top < 0) {
+        const prefersReduced =
+          typeof window !== 'undefined' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        appointmentsSectionRef.current.scrollIntoView({
+          behavior: prefersReduced ? 'auto' : 'smooth',
+          block: 'start',
+        });
+      }
+    }
+  };
 
   return (
     <div className="space-y-6 lg:space-y-8 animate-fadeIn pb-12 relative w-full font-ui">
@@ -450,9 +541,14 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
                 <ShieldCheck size={14} className="text-[var(--color-mist)]" />
                 Verified Patient Portal
               </span>
-              <span className="px-3 py-1 bg-black/20 backdrop-blur-md rounded-full text-xs font-mono text-[var(--color-mist)] border border-white/5">
-                UHID: OL-{((user?.uid && !user.uid.startsWith('demo-')) ? user.uid : (user?.displayName || user?.email?.split('@')[0] || '8841')).replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toUpperCase()}
-              </span>
+              <PatientIdBadge
+                compact
+                label="Patient ID"
+                patientId={
+                  persistentPatientId ||
+                  `OL-${((user?.uid && !user.uid.startsWith('demo-')) ? user.uid : (user?.displayName || user?.email?.split('@')[0] || '8841')).replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toUpperCase()}`
+                }
+              />
             </div>
 
             <div>
@@ -635,110 +731,167 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
         </button>
       </div>
 
-      {/* Location-Aware Healthcare Network & Navigation Banner */}
-      <div className="card p-5 bg-[var(--color-surface)] border-[var(--color-line)] rounded-2xl shadow-sm flex flex-col md:flex-row items-center justify-between gap-4">
-        <div className="flex items-center gap-3.5">
-          <div className="p-3 bg-[var(--color-primary)]/10 text-[var(--color-primary)] rounded-xl border border-[var(--color-primary)]/20 shrink-0">
-            <Compass size={24} />
+      {/* Nearby Care & GPS Check-In Banner */}
+      <section
+        aria-label="Nearby hospitals and GPS check-in"
+        className="card p-5 bg-[var(--color-surface)] border-[var(--color-line)] rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4"
+      >
+        <div className="flex items-start sm:items-center gap-3.5">
+          <div className="p-3 bg-[var(--color-primary-subtle)] text-[var(--color-primary)] rounded-xl border border-[var(--color-line)] shrink-0">
+            <Compass size={22} />
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--color-primary)]">
-                GPS Location & Network Navigation
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-primary)]">
+                Nearby Care &amp; Check-In
               </span>
-              <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 font-bold">
-                Live Spatial Discovery
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/60 font-semibold">
+                Live Map
               </span>
             </div>
             <h3 className="font-display font-semibold text-base text-[var(--color-ink)] mt-0.5">
-              Discover Healthcare Facilities & Check In via GPS
+              Find Hospitals &amp; Check In on Arrival
             </h3>
-            <p className="text-xs text-[var(--color-muted)] mt-0.5">
-              Interactive map routing across network hospital hubs with campus arrival geofencing.
+            <p className="text-xs text-[var(--color-muted)] mt-0.5 leading-relaxed">
+              Get turn-by-turn directions across our hospital network with automatic arrival check-in.
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
+        <div className="flex items-center gap-2.5 shrink-0 w-full sm:w-auto">
           <button
             onClick={() => (window as any).setView('patient-location-map')}
-            className="btn-primary py-2.5 px-4 text-xs rounded-xl flex items-center justify-center gap-1.5 flex-1 sm:flex-initial"
+            className="btn-primary px-4 text-xs rounded-xl flex items-center justify-center gap-1.5 flex-1 sm:flex-initial min-h-[44px]"
           >
-            <Compass size={14} />
-            <span>Open Interactive Map</span>
+            <Compass size={15} />
+            <span>Open Map</span>
           </button>
           <button
             onClick={() => setShowLocationPrefsModal(true)}
-            className="btn-outline py-2.5 px-3 text-xs rounded-xl flex items-center justify-center gap-1"
-            title="Saved Locations & Privacy"
+            className="btn-outline px-4 text-xs rounded-xl flex items-center justify-center gap-1.5 min-h-[44px]"
+            aria-label="Manage saved places and location privacy"
           >
-            <MapPin size={14} />
-            <span className="hidden sm:inline">Preferences</span>
+            <MapPin size={15} />
+            <span>Saved Places</span>
           </button>
         </div>
-      </div>
+      </section>
 
       {/* Main Responsive Grid: 8 Cols Main Content + 4 Cols Clinical Sidebar */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
         {/* Left Column: Appointments, Vitals & Wellness (8 Cols) */}
         <div className="lg:col-span-8 space-y-6 lg:space-y-8">
-          {/* Clinical Queue Section */}
-          <div className="card p-6 sm:p-8 bg-[var(--color-surface)] border-[var(--color-line)] rounded-3xl shadow-sm">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6 pb-6 border-b border-[var(--color-line)]">
-              <div>
-                <div className="flex items-center gap-3">
-                  <div className="p-2.5 bg-[var(--color-surface-subtle)] text-[var(--color-primary)] rounded-xl border border-[var(--color-line)]">
+          {/* My Appointments Section */}
+          <section
+            ref={appointmentsSectionRef}
+            aria-labelledby="my-appointments-heading"
+            className="card p-5 sm:p-7 bg-[var(--color-surface)] border-[var(--color-line)] rounded-3xl shadow-sm scroll-mt-24"
+          >
+            {/* Header Row */}
+            <div className="flex flex-col gap-4 mb-5 pb-5 border-b border-[var(--color-line)]">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-center gap-3.5">
+                  <div className="p-2.5 bg-[var(--color-primary-subtle)] text-[var(--color-primary)] rounded-xl border border-[var(--color-line)] shrink-0">
                     <Calendar size={22} />
                   </div>
                   <div>
-                    <h2 className="text-xl sm:text-2xl font-display font-semibold text-[var(--color-ink)]">
-                      Clinical Queue & Appointments
+                    <h2
+                      id="my-appointments-heading"
+                      className="text-xl sm:text-2xl font-display font-semibold text-[var(--color-ink)] leading-tight"
+                    >
+                      My Appointments
                     </h2>
-                    <p className="text-xs sm:text-sm text-[var(--color-muted)] font-ui">
-                      Manage scheduled specialist consultations and clinical follow-ups
+                    <p className="text-xs sm:text-sm text-[var(--color-muted)] font-ui mt-0.5">
+                      View, reschedule, or prepare for your upcoming visits
                     </p>
                   </div>
-                </div>
-              </div>
-
-              {/* Tab Selector & Book Button */}
-              <div className="flex flex-wrap items-center gap-3">
-                <div className="inline-flex p-1 bg-[var(--color-surface-subtle)] rounded-xl text-xs font-medium border border-[var(--color-line)]">
-                  <button
-                    onClick={() => setActiveTab('all')}
-                    className={`px-3 py-1.5 rounded-lg transition-all ${activeTab === 'all' ? 'bg-[var(--color-surface)] text-[var(--color-primary)] shadow-sm' : 'text-[var(--color-muted)] hover:text-[var(--color-ink)]'}`}
-                  >
-                    All ({appointments.length})
-                  </button>
-                  <button
-                    onClick={() => setActiveTab('upcoming')}
-                    className={`px-3 py-1.5 rounded-lg transition-all ${activeTab === 'upcoming' ? 'bg-[var(--color-surface)] text-[var(--color-primary)] shadow-sm' : 'text-[var(--color-muted)] hover:text-[var(--color-ink)]'}`}
-                  >
-                    Upcoming
-                  </button>
-                  <button
-                    onClick={() => setActiveTab('telemedicine')}
-                    className={`px-3 py-1.5 rounded-lg transition-all ${activeTab === 'telemedicine' ? 'bg-[var(--color-surface)] text-[var(--color-primary)] shadow-sm' : 'text-[var(--color-muted)] hover:text-[var(--color-ink)]'}`}
-                  >
-                    Telehealth
-                  </button>
                 </div>
 
                 <button
                   onClick={onBookNew}
-                  className="btn-primary px-4 py-2 rounded-xl text-xs font-medium transition-all flex items-center gap-2"
+                  className="btn-primary px-5 rounded-xl text-xs font-semibold transition-all inline-flex items-center justify-center gap-2 shrink-0 min-h-[44px]"
                 >
-                  <Plus size={16} /> Book Consultation
+                  <Plus size={16} /> Book Visit
                 </button>
+              </div>
+
+              {/* Filter Tabs + Search Row */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div
+                  role="tablist"
+                  aria-label="Filter appointments"
+                  className="inline-flex flex-nowrap overflow-x-auto max-w-full shrink-0 p-1 bg-[var(--color-surface-subtle)] rounded-xl text-xs font-medium border border-[var(--color-line)]"
+                >
+                  {[
+                    { id: 'all' as const, label: 'All', count: appointmentCounts.all },
+                    { id: 'upcoming' as const, label: 'Upcoming', count: appointmentCounts.upcoming },
+                    { id: 'telemedicine' as const, label: 'Video Visits', count: appointmentCounts.video },
+                  ].map((tab) => {
+                    const selected = activeTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        onClick={() => handleTabChange(tab.id)}
+                        className={`shrink-0 whitespace-nowrap min-h-[38px] px-3.5 py-1.5 rounded-lg inline-flex items-center justify-center gap-1.5 transition-all duration-150 ${
+                          selected
+                            ? 'bg-[var(--color-primary)] text-white font-semibold shadow-sm'
+                            : 'text-[var(--color-muted)] hover:text-[var(--color-ink)] hover:bg-[var(--color-surface)]/60'
+                        }`}
+                      >
+                        <span>{tab.label}</span>
+                        <span
+                          className={`text-[11px] tabular-nums px-1.5 py-0.5 rounded-md leading-none ${
+                            selected
+                              ? 'bg-white/20 text-white'
+                              : 'bg-[var(--color-surface)] text-[var(--color-muted)] border border-[var(--color-line)]'
+                          }`}
+                        >
+                          {tab.count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {appointments.length > 0 && (
+                  <div className="relative flex-1 min-w-[200px] sm:max-w-[260px]">
+                    <Search
+                      size={15}
+                      aria-hidden="true"
+                      className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--color-muted)] pointer-events-none"
+                    />
+                    <input
+                      type="search"
+                      value={appointmentSearch}
+                      onChange={(e) => handleSearchChange(e.target.value)}
+                      placeholder="Search doctor or specialty..."
+                      aria-label="Search appointments by doctor, specialty, status, or date"
+                      className="w-full min-h-[40px] pl-9 pr-8 rounded-xl border border-[var(--color-line)] bg-[var(--color-bg)] text-[var(--color-ink)] placeholder:text-[var(--color-muted)]/80 text-xs font-ui focus:outline-none focus:border-[var(--color-primary)] focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]/30 transition-colors"
+                    />
+                    {appointmentSearch && (
+                      <button
+                        type="button"
+                        onClick={() => handleSearchChange('')}
+                        aria-label="Clear appointment search"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-lg text-[var(--color-muted)] hover:text-[var(--color-ink)] hover:bg-[var(--color-surface-subtle)]"
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 
             {/* Appointment Content */}
             {loading ? (
-              <MedicareWaveLoader 
-                variant="card" 
-                text="Syncing Clinical Queue & Appointments..." 
-                subtitle="Retrieving verified consultations and specialist schedules"
+              <MedicareWaveLoader
+                variant="card"
+                text="Loading your appointments..."
+                subtitle="Retrieving your scheduled visits and care team details"
                 className="my-4"
               />
             ) : appointmentsError ? (
@@ -747,16 +900,16 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
                   <AlertCircle size={28} />
                 </div>
                 <h3 className="text-base font-display font-semibold text-[var(--color-ink)] mb-1">
-                  Unable to load your consultations
+                  Unable to load your appointments
                 </h3>
                 <p className="text-xs sm:text-sm text-[var(--color-muted)] mb-6 max-w-md mx-auto">
                   {appointmentsError}
                 </p>
                 <button
                   onClick={() => loadAppointments()}
-                  className="btn-primary px-4 py-2 rounded-xl text-xs font-medium transition-all inline-flex items-center gap-2"
+                  className="btn-primary px-5 min-h-[44px] rounded-xl text-xs font-semibold transition-all inline-flex items-center gap-2"
                 >
-                  <Activity size={14} /> Retry
+                  <Activity size={14} /> Try Again
                 </button>
               </div>
             ) : filteredAppointments.length === 0 ? (
@@ -765,186 +918,279 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
                   <Calendar size={28} />
                 </div>
                 <h3 className="text-base font-display font-semibold text-[var(--color-ink)] mb-1">
-                  No {activeTab !== 'all' ? activeTab : ''} consultations scheduled
+                  {appointmentSearch.trim()
+                    ? 'No matching appointments found'
+                    : `No ${activeTab === 'telemedicine' ? 'video ' : activeTab === 'upcoming' ? 'upcoming ' : ''}appointments yet`}
                 </h3>
                 <p className="text-xs sm:text-sm text-[var(--color-muted)] mb-6 max-w-md mx-auto">
-                  You have no active consultations in this view. Choose a specialty below or schedule a consultation:
+                  {appointmentSearch.trim()
+                    ? 'Try a different doctor name, specialty, or clear your search filter.'
+                    : 'Choose a specialty below or book your next visit with our care network.'}
                 </p>
 
-                {/* Quick Specialty Chips */}
-                {specialityCounts.length > 0 && (
-                  <div className="flex flex-wrap justify-center gap-2 max-w-lg mx-auto mb-6">
-                    {specialityCounts.map((spec) => (
-                      <button
-                        key={spec.name}
-                        onClick={onBookNew}
-                        className="px-3 py-1.5 bg-[var(--color-surface)] border border-[var(--color-line)] hover:border-[var(--color-primary)] rounded-xl text-xs font-medium text-[var(--color-ink)] transition-colors shadow-sm min-h-[36px]"
-                      >
-                        + {spec.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
+                {appointmentSearch.trim() ? (
+                  <button
+                    type="button"
+                    onClick={() => handleSearchChange('')}
+                    className="btn-outline px-5 min-h-[44px] text-xs font-semibold rounded-xl"
+                  >
+                    Clear Search
+                  </button>
+                ) : (
+                  <>
+                    {specialityCounts.length > 0 && (
+                      <div className="flex flex-wrap justify-center gap-2 max-w-lg mx-auto mb-6">
+                        {specialityCounts.map((spec) => (
+                          <button
+                            key={spec.name}
+                            onClick={onBookNew}
+                            className="px-3.5 py-2 bg-[var(--color-surface)] border border-[var(--color-line)] hover:border-[var(--color-primary)] rounded-xl text-xs font-medium text-[var(--color-ink)] transition-colors shadow-sm min-h-[40px]"
+                          >
+                            + {spec.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
 
-                <button
-                  onClick={onBookNew}
-                  className="inline-flex items-center gap-2 text-xs sm:text-sm font-medium text-[var(--color-primary)] hover:underline"
-                >
-                  Browse all specialists & network hospitals →
-                </button>
+                    <button
+                      onClick={onBookNew}
+                      className="inline-flex items-center gap-2 text-xs sm:text-sm font-medium text-[var(--color-primary)] hover:underline min-h-[40px]"
+                    >
+                      Browse all specialists &amp; hospitals →
+                    </button>
+                  </>
+                )}
               </div>
             ) : (
-              <div className="space-y-4">
-                {filteredAppointments.map((apt) => (
-                  <div
-                    key={apt.id}
-                    className="p-5 bg-[var(--color-surface-subtle)] rounded-2xl border border-[var(--color-line)] hover:border-[var(--color-primary)] transition-all shadow-sm"
-                  >
-                    <div className="flex flex-col md:flex-row md:flex-wrap md:items-center justify-between gap-4">
-                      <div className="flex items-start gap-4 min-w-0">
-                        <div className="w-12 h-12 bg-[var(--color-mist)] text-[var(--color-primary)] rounded-2xl flex items-center justify-center font-display font-semibold text-base flex-shrink-0 border border-[var(--color-line)]">
-                          {apt.doctor.name?.[0] || 'D'}
-                        </div>
-                        <div className="space-y-1">
-                          <div className="flex flex-wrap items-center gap-2.5">
-                            <h3 className="text-base font-display font-semibold text-[var(--color-ink)]">
-                              {apt.doctor.name}
-                            </h3>
-                            <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium capitalize inline-flex items-center gap-1 ${getStatusColor(apt.status)}`}>
-                              {apt.status === 'completed' && <CheckCircle2 size={12} />}
-                              {apt.status.replace('_', ' ')}
-                            </span>
-                            <span className="px-2 py-0.5 bg-[var(--color-surface)] border border-[var(--color-line)] text-[var(--color-muted)] rounded text-[11px] font-medium flex items-center gap-1">
-                              {apt.type === 'Tele-consultation' ? <Video size={12} className="text-[var(--color-primary)]" /> : <User size={12} className="text-[var(--color-primary)]" />}
-                              {apt.type || 'In-person'}
-                            </span>
-                          </div>
+              <>
+                <div
+                  key={`${activeTab}-${paginatedAppointments.currentPage}-${itemsPerPage}`}
+                  className="space-y-3.5 animate-fadeIn"
+                >
+                  {paginatedAppointments.items.map((apt) => {
+                    const isVideo =
+                      apt.type === 'Tele-consultation' || apt.type === 'telemedicine';
+                    const isClosed = apt.status === 'completed' || apt.status === 'cancelled';
+                    const norm = normalizeAppointmentStatus(apt.status);
+                    const stageIdx =
+                      norm === 'completed' ? 3 :
+                      norm === 'in_progress' ? 2 :
+                      norm === 'confirmed' || norm === 'checked_in' ? 1 : 0;
+                    const stageLabel =
+                      norm === 'completed' ? 'Completed' :
+                      norm === 'in_progress' ? 'In Progress' :
+                      norm === 'confirmed' || norm === 'checked_in' ? 'Confirmed' : 'Scheduled';
+                    const formattedDate = new Date(apt.appointment_date).toLocaleDateString('en-US', {
+                      weekday: 'short',
+                      month: 'short',
+                      day: 'numeric',
+                      year: 'numeric',
+                    });
 
-                          <p className="text-xs font-medium text-[var(--color-primary)]">
-                            {apt.doctor.specialization || 'Clinical Specialist'}
-                          </p>
-
-                          <div className="flex flex-wrap items-center gap-4 pt-1 text-xs text-[var(--color-muted)]">
-                            <div className="flex items-center gap-1.5 font-medium">
-                              <Calendar size={14} className="text-[var(--color-muted)]" />
-                              {new Date(apt.appointment_date).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}
-                            </div>
-                            <div className="flex items-center gap-1.5 font-medium">
-                              <Clock size={14} className="text-[var(--color-muted)]" />
-                              {apt.appointment_time.slice(0, 5)} hrs
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Action Buttons */}
-                      <div className="flex flex-wrap items-center justify-end gap-2 self-end md:self-center md:ml-auto">
-                        <button
-                          onClick={() => setNavigatingAppointment(apt)}
-                          className="px-3 py-2 bg-[var(--color-surface)] border border-[var(--color-line)] hover:border-[var(--color-primary)] text-[var(--color-primary)] rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 shadow-xs"
-                          title="GPS Directions & Campus Arrival Check-In"
-                        >
-                          <Navigation size={13} />
-                          <span>Directions</span>
-                        </button>
-                        <button
-                          onClick={() => {
-                            setIntakeAppointment(apt);
-                            setShowIntakeModal(true);
-                          }}
-                          className="px-3 py-2 bg-[var(--color-primary)] text-white hover:opacity-90 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 shadow-sm active:scale-95"
-                          title="Complete AI Pre-Visit Intake for Doctor"
-                        >
-                          <Sparkles size={14} className="text-[var(--color-mist)]" />
-                          <span>AI Intake</span>
-                        </button>
-                        <button
-                          onClick={() => {
-                            setSelectedAppointment(apt.id);
-                            setDoctorName(apt.doctor.name);
-                            setChatOpen(true);
-                          }}
-                          className="px-3 py-2 bg-[var(--color-surface)] border border-[var(--color-line)] hover:border-[var(--color-primary)] text-[var(--color-primary)] rounded-xl text-xs font-medium transition-all flex items-center gap-1.5"
-                          title="Open Specialist Chat"
-                        >
-                          <MessageCircle size={15} />
-                          <span>Chat</span>
-                        </button>
-                        {apt.status !== 'completed' && apt.status !== 'cancelled' && (
-                          <>
-                            <button
-                              onClick={() => {
-                                setReschedulingApt(apt.id);
-                                setShowRescheduleModal(true);
-                              }}
-                              className="px-3 py-2 bg-[var(--color-surface)] border border-[var(--color-line)] hover:border-[var(--color-primary)] text-[var(--color-ink)] rounded-xl text-xs font-medium transition-all"
-                              title="Reschedule Slot"
+                    return (
+                      <article
+                        key={apt.id}
+                        className="p-4 sm:p-5 bg-[var(--color-bg)] rounded-2xl border border-[var(--color-line)] hover:border-[var(--color-primary)]/70 transition-all duration-200"
+                      >
+                        <div className="flex flex-col gap-3.5">
+                          {/* Doctor & Visit Summary */}
+                          <div className="flex items-start gap-3.5 min-w-0">
+                            <div
+                              aria-hidden="true"
+                              className="w-11 h-11 bg-[var(--color-primary-subtle)] text-[var(--color-primary)] rounded-xl flex items-center justify-center font-display font-semibold text-base shrink-0 border border-[var(--color-line)]"
                             >
-                              Reschedule
-                            </button>
-                            <button
-                              onClick={() => cancelAppointment(apt.id)}
-                              className="p-2 bg-[var(--color-surface)] border border-[var(--color-line)] hover:bg-rose-50 text-rose-600 rounded-xl transition-all"
-                              title="Cancel"
-                            >
-                              <Trash2 size={16} />
-                            </button>
-                          </>
-                        )}
-                        <button
-                          onClick={() => setViewingAppointment(apt)}
-                          className="p-2 bg-[var(--color-surface)] border border-[var(--color-line)] hover:border-[var(--color-primary)] text-[var(--color-muted)] rounded-xl transition-all"
-                          title="View Details"
-                        >
-                          <MoreVertical size={16} />
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Status-Driven Consultation Lifecycle Tracker */}
-                    {apt.status !== 'cancelled' && (() => {
-                      const norm = normalizeAppointmentStatus(apt.status);
-                      const stageIdx =
-                        norm === 'completed' ? 3 :
-                        norm === 'in_progress' ? 2 :
-                        norm === 'confirmed' || norm === 'checked_in' ? 1 : 0;
-                      const stageLabel =
-                        norm === 'completed' ? 'Completed' :
-                        norm === 'in_progress' ? 'In Progress' :
-                        norm === 'confirmed' || norm === 'checked_in' ? 'Confirmed' : 'Scheduled';
-                      return (
-                        <div className="mt-4 pt-4 border-t border-[var(--color-line)]">
-                          <div className="flex items-center justify-between text-[11px] text-[var(--color-muted)] mb-2">
-                            <span className="font-medium text-[var(--color-ink)]">Consultation Lifecycle</span>
-                            <span className={`font-semibold inline-flex items-center gap-1 ${norm === 'completed' ? 'text-emerald-600 dark:text-emerald-400' : 'text-[var(--color-primary)]'}`}>
-                              {norm === 'completed' && <CheckCircle2 size={12} />}
-                              Step {stageIdx + 1}: {stageLabel}
-                            </span>
-                          </div>
-                          <div className="grid grid-cols-4 gap-2 text-center">
-                            {[
-                              { label: 'Scheduled', active: stageIdx >= 0 },
-                              { label: 'Confirmed', active: stageIdx >= 1 },
-                              { label: 'In Progress', active: stageIdx >= 2 },
-                              { label: 'Completed', active: stageIdx >= 3 },
-                            ].map((step, idx) => (
-                              <div key={idx} className="space-y-1">
-                                <div className={`h-1.5 rounded-full ${step.active ? (norm === 'completed' ? 'bg-emerald-600' : 'bg-[var(--color-primary)]') : 'bg-[var(--color-line)]'}`}></div>
-                                <span className={`text-[10px] font-medium inline-flex items-center justify-center gap-0.5 ${step.active ? (norm === 'completed' ? 'text-emerald-700 dark:text-emerald-300 font-semibold' : 'text-[var(--color-primary)] font-semibold') : 'text-[var(--color-muted)]'}`}>
-                                  {step.active && idx <= stageIdx && norm === 'completed' && idx === 3 && <CheckCircle2 size={10} />}
-                                  {step.label}
+                              {apt.doctor.name?.replace(/^Dr\.?\s*/i, '')?.[0] || apt.doctor.name?.[0] || 'D'}
+                            </div>
+                            <div className="flex-1 space-y-1 min-w-0">
+                              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                <h3 className="text-base font-display font-semibold text-[var(--color-ink)] leading-snug">
+                                  {apt.doctor.name}
+                                </h3>
+                                <span
+                                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold capitalize whitespace-nowrap inline-flex items-center gap-1 shrink-0 ${getStatusColor(apt.status)}`}
+                                >
+                                  {apt.status === 'completed' && <CheckCircle2 size={11} />}
+                                  {apt.status.replace('_', ' ')}
                                 </span>
                               </div>
-                            ))}
+
+                              <p className="text-xs font-medium text-[var(--color-primary)]">
+                                {apt.doctor.specialization || 'Specialist Physician'}
+                              </p>
+
+                              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 text-xs text-[var(--color-muted)]">
+                                <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                                  <Calendar size={13} aria-hidden="true" className="shrink-0" />
+                                  {formattedDate}
+                                </span>
+                                <span className="inline-flex items-center gap-1.5 tabular-nums whitespace-nowrap">
+                                  <Clock size={13} aria-hidden="true" className="shrink-0" />
+                                  {apt.appointment_time.slice(0, 5)}
+                                </span>
+                                <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                                  {isVideo ? (
+                                    <Video size={13} aria-hidden="true" className="text-[var(--color-primary)] shrink-0" />
+                                  ) : (
+                                    <User size={13} aria-hidden="true" className="text-[var(--color-primary)] shrink-0" />
+                                  )}
+                                  {isVideo ? 'Video Visit' : 'In-Person'}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Actions */}
+                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIntakeAppointment(apt);
+                                setShowIntakeModal(true);
+                              }}
+                              className="btn-primary px-3.5 min-h-[40px] rounded-xl text-xs font-semibold whitespace-nowrap inline-flex items-center gap-1.5 shadow-xs"
+                              title="Prepare for your visit with guided intake"
+                            >
+                              <Sparkles size={14} className="text-[var(--color-mist)] shrink-0" />
+                              <span>Pre-Visit Prep</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedAppointment(apt.id);
+                                setDoctorName(apt.doctor.name);
+                                setChatOpen(true);
+                              }}
+                              className="px-3 min-h-[40px] bg-[var(--color-surface)] border border-[var(--color-line)] hover:border-[var(--color-primary)] text-[var(--color-ink)] hover:text-[var(--color-primary)] rounded-xl text-xs font-medium whitespace-nowrap transition-colors inline-flex items-center gap-1.5"
+                              aria-label={`Message ${apt.doctor.name}`}
+                            >
+                              <MessageCircle size={14} className="shrink-0" />
+                              <span>Chat</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => setNavigatingAppointment(apt)}
+                              className="px-3 min-h-[40px] bg-[var(--color-surface)] border border-[var(--color-line)] hover:border-[var(--color-primary)] text-[var(--color-ink)] hover:text-[var(--color-primary)] rounded-xl text-xs font-medium whitespace-nowrap transition-colors inline-flex items-center gap-1.5"
+                              aria-label={`Get directions for appointment with ${apt.doctor.name}`}
+                            >
+                              <Navigation size={13} className="shrink-0" />
+                              <span>Directions</span>
+                            </button>
+
+                            {!isClosed && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReschedulingApt(apt.id);
+                                  setShowRescheduleModal(true);
+                                }}
+                                className="px-3 min-h-[40px] bg-[var(--color-surface)] border border-[var(--color-line)] hover:border-[var(--color-primary)] text-[var(--color-ink)] rounded-xl text-xs font-medium whitespace-nowrap transition-colors"
+                              >
+                                Reschedule
+                              </button>
+                            )}
+
+                            <div className="inline-flex items-center gap-1.5 ml-auto">
+                              {!isClosed && (
+                                <button
+                                  type="button"
+                                  onClick={() => cancelAppointment(apt.id)}
+                                  className="min-w-[40px] min-h-[40px] bg-[var(--color-surface)] border border-[var(--color-line)] hover:border-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-600 dark:text-rose-400 rounded-xl transition-colors inline-flex items-center justify-center"
+                                  aria-label={`Cancel appointment with ${apt.doctor.name}`}
+                                  title="Cancel appointment"
+                                >
+                                  <Trash2 size={15} />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setViewingAppointment(apt)}
+                                className="min-w-[40px] min-h-[40px] bg-[var(--color-surface)] border border-[var(--color-line)] hover:border-[var(--color-primary)] text-[var(--color-muted)] hover:text-[var(--color-ink)] rounded-xl transition-colors inline-flex items-center justify-center"
+                                aria-label={`View details for appointment with ${apt.doctor.name}`}
+                                title="View appointment details"
+                              >
+                                <MoreVertical size={15} />
+                              </button>
+                            </div>
                           </div>
                         </div>
-                      );
-                    })()}
-                  </div>
-                ))}
-              </div>
+
+                        {/* Calm Visit Progress Stepper */}
+                        {apt.status !== 'cancelled' && (
+                          <div className="mt-4 pt-3.5 border-t border-[var(--color-line)]/70">
+                            <div className="flex items-center justify-between text-[11px] mb-2">
+                              <span className="font-medium text-[var(--color-muted)]">Visit Progress</span>
+                              <span
+                                className={`font-semibold inline-flex items-center gap-1 ${
+                                  norm === 'completed'
+                                    ? 'text-emerald-700 dark:text-emerald-300'
+                                    : 'text-[var(--color-primary)]'
+                                }`}
+                              >
+                                {norm === 'completed' && <CheckCircle2 size={12} />}
+                                {stageLabel} ({stageIdx + 1} of 4)
+                              </span>
+                            </div>
+                            <ol
+                              aria-label="Appointment progress steps"
+                              className="grid grid-cols-4 gap-2 text-center"
+                            >
+                              {[
+                                { label: 'Scheduled', done: stageIdx >= 0 },
+                                { label: 'Confirmed', done: stageIdx >= 1 },
+                                { label: 'In Progress', done: stageIdx >= 2 },
+                                { label: 'Completed', done: stageIdx >= 3 },
+                              ].map((step, idx) => (
+                                <li key={step.label} className="space-y-1.5">
+                                  <div
+                                    aria-hidden="true"
+                                    className={`h-1 rounded-full transition-colors ${
+                                      step.done
+                                        ? norm === 'completed'
+                                          ? 'bg-emerald-600 dark:bg-emerald-400'
+                                          : 'bg-[var(--color-primary)]'
+                                        : 'bg-[var(--color-line)]'
+                                    }`}
+                                  />
+                                  <span
+                                    className={`text-[10px] sm:text-[11px] inline-flex items-center justify-center gap-0.5 ${
+                                      idx === stageIdx
+                                        ? 'font-semibold text-[var(--color-ink)]'
+                                        : step.done
+                                          ? 'font-medium text-[var(--color-primary)]'
+                                          : 'text-[var(--color-muted)]'
+                                    }`}
+                                  >
+                                    {step.done && idx < stageIdx && (
+                                      <CheckCircle2 size={10} aria-hidden="true" />
+                                    )}
+                                    {step.label}
+                                  </span>
+                                </li>
+                              ))}
+                            </ol>
+                          </div>
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+
+                {/* Pagination Bar */}
+                <Pagination
+                  currentPage={paginatedAppointments.currentPage}
+                  totalItems={paginatedAppointments.totalItems}
+                  pageSize={itemsPerPage}
+                  pageSizeOptions={[5, 10, 15, 25]}
+                  itemLabel="appointments"
+                  idPrefix="dashboard-appointments"
+                  onPageChange={handlePageChange}
+                  onPageSizeChange={handlePageSizeChange}
+                />
+              </>
             )}
-          </div>
+          </section>
 
           {/* Vitals & Biometric Tracking Panel */}
           <div className="card p-6 sm:p-8 bg-[var(--color-surface)] border-[var(--color-line)] rounded-3xl shadow-sm">

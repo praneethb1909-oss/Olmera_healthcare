@@ -11,6 +11,14 @@ import {
 import { MedicalBackground } from './MedicalBackground';
 import { MedicareWaveLoader } from './common/MedicareWaveLoader';
 import { IndianPhoneInput } from './common/IndianPhoneInput';
+import { PatientIdBadge } from './common/PatientIdBadge';
+import {
+  getOrAssignPersistentPatientId,
+  getPatientIdConfig,
+  markPatientIdAccountDeleted,
+  previewPatientId,
+  savePatientIdConfig,
+} from '../services/clinical/patientIdService';
 
 export function SettingsPage() {
   const { user, role } = useAuth();
@@ -18,7 +26,11 @@ export function SettingsPage() {
   const [saving, setSaving] = useState(false);
   const [success, setSuccess] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'profile' | 'notifications' | 'security'>('profile');
+  const [activeTab, setActiveTab] = useState<'profile' | 'patient_id' | 'notifications' | 'security'>('profile');
+  const [patientIdConfig, setPatientIdConfig] = useState(() => getPatientIdConfig());
+  const [assignedPatientId, setAssignedPatientId] = useState<string>('');
+  const [savingIdConfig, setSavingIdConfig] = useState(false);
+  const [idConfigFeedback, setIdConfigFeedback] = useState<string | null>(null);
 
   // Profile State
   const [profile, setProfile] = useState({
@@ -83,6 +95,21 @@ export function SettingsPage() {
           });
           if (userData.notification_preferences) {
             setNotifications(userData.notification_preferences);
+          }
+          if (userData.patient_code) {
+            setAssignedPatientId(String(userData.patient_code));
+          }
+        }
+        if (role === 'patient' && user.email) {
+          try {
+            const rec = await getOrAssignPersistentPatientId({
+              uid: user.uid,
+              email: user.email,
+              fullName: userData?.full_name || userData?.name || user.displayName || user.email.split('@')[0],
+            });
+            setAssignedPatientId(rec.patientId);
+          } catch {
+            // ignore offline ID lookup
           }
         }
       } catch (err) {
@@ -187,6 +214,7 @@ export function SettingsPage() {
         <div className="lg:w-72 space-y-2">
           {[
             { id: 'profile', label: 'Clinical Profile', icon: User },
+            { id: 'patient_id', label: 'Patient ID System', icon: Key },
             { id: 'notifications', label: 'Alert Protocols', icon: Bell },
             { id: 'security', label: 'Vault Security', icon: Shield }
           ].map((tab) => (
@@ -322,6 +350,118 @@ export function SettingsPage() {
             </div>
           )}
 
+          {activeTab === 'patient_id' && (
+            <div className="card p-8 space-y-6">
+              <div className="space-y-1 border-b border-[var(--color-line)] pb-4">
+                <h3 className="text-xl font-display font-semibold text-[var(--color-ink)]">
+                  Automatic Patient ID Configuration
+                </h3>
+                <p className="text-xs sm:text-sm text-[var(--color-muted)]">
+                  Every patient receives a globally unique ID using the first 3 letters of their name followed by unique numeric digits. IDs stay permanently bound to the individual even if an account is deleted and later re-registered.
+                </p>
+              </div>
+
+              {assignedPatientId && (
+                <div className="p-4 rounded-2xl bg-[var(--color-primary-subtle)]/60 border border-[var(--color-line)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-semibold text-[var(--color-ink)]">Your Persistent Patient ID</p>
+                    <p className="text-[11px] text-[var(--color-muted)]">
+                      Use this ID when starting a Care Team Chat or sharing records with your hospital.
+                    </p>
+                  </div>
+                  <PatientIdBadge patientId={assignedPatientId} label="Patient ID" />
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="p-4 rounded-2xl bg-[var(--color-bg)] border border-[var(--color-line)] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[var(--color-ink)]">Auto-Generate on Sign-Up</span>
+                    <input
+                      type="checkbox"
+                      aria-label="Enable automatic Patient ID generation"
+                      checked={patientIdConfig.autoGenerate}
+                      onChange={(e) =>
+                        setPatientIdConfig((prev) => ({ ...prev, autoGenerate: e.target.checked }))
+                      }
+                      className="w-5 h-5 accent-[var(--color-primary)] cursor-pointer"
+                    />
+                  </div>
+                  <p className="text-[11px] text-[var(--color-muted)]">
+                    Automatically assigns a unique ID when a new patient registers or signs in without one.
+                  </p>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-[var(--color-bg)] border border-[var(--color-line)] space-y-2">
+                  <label htmlFor="patient-id-digits" className="text-xs font-semibold text-[var(--color-ink)] block">
+                    Numeric Sequence Length (4–10 digits)
+                  </label>
+                  <select
+                    id="patient-id-digits"
+                    value={patientIdConfig.numericLength}
+                    onChange={(e) =>
+                      setPatientIdConfig((prev) => ({ ...prev, numericLength: Number(e.target.value) }))
+                    }
+                    className="w-full min-h-[42px] px-3 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] text-sm text-[var(--color-ink)]"
+                  >
+                    {[4, 5, 6, 7, 8, 9, 10].map((n) => (
+                      <option key={n} value={n}>
+                        {n} digits
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-[var(--color-surface-subtle)] border border-[var(--color-line)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-muted)]">
+                    Live Format Preview
+                  </p>
+                  <p className="font-mono text-lg font-semibold text-[var(--color-primary)] tracking-wider mt-0.5">
+                    {previewPatientId(profile.name || user?.displayName || 'Praneeth', patientIdConfig.numericLength)}
+                  </p>
+                  <p className="text-[11px] text-[var(--color-muted)] mt-0.5">
+                    First 3 letters of name + {patientIdConfig.numericLength} unique numeric digits.
+                  </p>
+                </div>
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-semibold whitespace-nowrap">
+                  <CheckCircle2 size={14} /> Retained after deletion
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                {idConfigFeedback ? (
+                  <p role="status" className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                    {idConfigFeedback}
+                  </p>
+                ) : (
+                  <span />
+                )}
+                <button
+                  type="button"
+                  disabled={savingIdConfig}
+                  onClick={async () => {
+                    setSavingIdConfig(true);
+                    setIdConfigFeedback(null);
+                    try {
+                      const saved = await savePatientIdConfig(patientIdConfig);
+                      setPatientIdConfig(saved);
+                      setIdConfigFeedback('Patient ID settings saved.');
+                      setTimeout(() => setIdConfigFeedback(null), 3500);
+                    } finally {
+                      setSavingIdConfig(false);
+                    }
+                  }}
+                  className="btn-primary px-6 py-2.5 text-xs font-semibold inline-flex items-center gap-2 min-h-[44px]"
+                >
+                  <Save size={15} />
+                  <span>{savingIdConfig ? 'Saving...' : 'Save ID Settings'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {activeTab === 'notifications' && (
             <div className="card p-8">
               <div className="mb-8">
@@ -398,7 +538,23 @@ export function SettingsPage() {
                 <div className="p-6 border border-red-100 dark:border-red-900/20 bg-red-50/20 dark:bg-red-900/5 rounded-3xl">
                   <h4 className="font-black text-red-600 uppercase tracking-widest text-[10px] mb-2">Critical Actions</h4>
                   <p className="text-xs text-slate-500 font-medium mb-4">Requesting vault decommissioning will purge all local data access.</p>
-                  <button className="text-red-600 text-[10px] font-black uppercase tracking-widest hover:underline">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!user?.email) return;
+                      const ok = window.confirm(
+                        'Deactivating your account preserves your permanent Patient ID so that if you re-register later with the same email, your exact same ID is restored. Continue?'
+                      );
+                      if (!ok) return;
+                      const rec = await markPatientIdAccountDeleted(user.email);
+                      setSuccess(
+                        rec
+                          ? `Account marked deactivated. Your Patient ID (${rec.patientId}) is permanently reserved if you return.`
+                          : 'Account deactivation requested.'
+                      );
+                    }}
+                    className="text-red-600 text-[10px] font-black uppercase tracking-widest hover:underline"
+                  >
                     Deactivate System Access
                   </button>
                 </div>

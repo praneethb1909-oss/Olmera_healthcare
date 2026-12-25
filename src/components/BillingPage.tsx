@@ -4,6 +4,8 @@ import { db } from '../lib/firebase';
 import { collection, query, where, getDocs, orderBy } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
 import { MedicareWaveLoader } from './common/MedicareWaveLoader';
+import { Pagination } from './common/Pagination';
+import { usePagination } from '../hooks/usePagination';
 
 interface Transaction {
   id: string;
@@ -86,6 +88,8 @@ export function BillingPage() {
   const filteredTransactions = transactions.filter(t => 
     filter === 'all' ? true : t.status === filter
   );
+
+  const txPagination = usePagination(filteredTransactions, 10, filter);
 
   const totalPaid = transactions.filter(t => t.status === 'paid').reduce((acc, t) => acc + t.amount, 0);
   const totalPending = transactions.filter(t => t.status !== 'paid').reduce((acc, t) => acc + t.amount, 0);
@@ -176,6 +180,7 @@ export function BillingPage() {
                   <p className="text-slate-500 dark:text-slate-400">Your payment history will appear here once available.</p>
                 </div>
               ) : (
+              <>
               <table className="w-full text-left border-collapse">
             <thead>
               <tr className="bg-slate-50 dark:bg-slate-800/50 text-slate-500 dark:text-slate-400 text-[10px] uppercase tracking-wider font-bold">
@@ -188,7 +193,7 @@ export function BillingPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {filteredTransactions.map((txn) => (
+              {txPagination.items.map((txn) => (
                 <tr key={txn.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30 transition-colors group">
                   <td className="px-6 py-4">
                     <p className="text-sm font-bold text-slate-900 dark:text-white">{txn.serviceName}</p>
@@ -233,6 +238,19 @@ export function BillingPage() {
               ))}
             </tbody>
               </table>
+              <div className="px-6 pb-5">
+                <Pagination
+                  currentPage={txPagination.currentPage}
+                  totalItems={txPagination.totalItems}
+                  pageSize={txPagination.pageSize}
+                  pageSizeOptions={[5, 10, 15, 25]}
+                  itemLabel="transactions"
+                  idPrefix="billing-transactions"
+                  onPageChange={txPagination.setPage}
+                  onPageSizeChange={txPagination.setPageSize}
+                />
+              </div>
+              </>
               )}
         </div>
       </div>

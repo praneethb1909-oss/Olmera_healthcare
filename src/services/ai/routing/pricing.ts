@@ -38,6 +38,28 @@ export const KNOWN_MODEL_BENCHMARKS: Record<string, ModelPricingTier> = {
     defaultRpd: 5000
   },
 
+  // MedGemma - Google's medical large language model served via NVIDIA NIM
+  'google/medgemma-27b-text-it': {
+    provider: 'nvidia',
+    modelId: 'google/medgemma-27b-text-it',
+    name: 'MedGemma 27B (NVIDIA NIM)',
+    costPer1kPromptTokens: 0.0015,
+    costPer1kCompletionTokens: 0.0045,
+    defaultRpm: 40,
+    defaultTpm: 100000,
+    defaultRpd: 5000
+  },
+  'google/medgemma-4b-it': {
+    provider: 'nvidia',
+    modelId: 'google/medgemma-4b-it',
+    name: 'MedGemma 4B (NVIDIA NIM)',
+    costPer1kPromptTokens: 0.0003,
+    costPer1kCompletionTokens: 0.0009,
+    defaultRpm: 60,
+    defaultTpm: 150000,
+    defaultRpd: 8000
+  },
+
   // Google Gemini Models
   'gemini-1.5-flash': {
     provider: 'gemini',

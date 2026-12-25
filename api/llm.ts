@@ -408,13 +408,18 @@ export default async function handler(req: any, res: any) {
       return res.status(400).json({ error: 'Invalid prompt payload.' });
     }
 
-    // Resolve server-only API keys from environment variables
+    // Resolve server-only API keys from environment variables.
+    // NVIDIA NIM hosts both general models and the MedGemma clinical model; a
+    // dedicated MedGemma credential can be supplied and is preferred when set.
     const apiKey =
       provider === 'gemini'
         ? process.env.GEMINI_API_KEY
         : provider === 'anthropic'
         ? process.env.ANTHROPIC_API_KEY
-        : process.env.NVIDIA_API_KEY_MISTRAL || process.env.NVIDIA_API_KEY_AUTOGEN || process.env.OPENAI_API_KEY;
+        : process.env.NVIDIA_API_KEY_MEDGEMMA ||
+          process.env.NVIDIA_API_KEY_MISTRAL ||
+          process.env.NVIDIA_API_KEY_AUTOGEN ||
+          process.env.OPENAI_API_KEY;
 
     if (!apiKey) {
       return res.status(503).json({ error: 'AI provider not configured on server.' });

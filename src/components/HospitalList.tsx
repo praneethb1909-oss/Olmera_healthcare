@@ -7,6 +7,8 @@ import { HEALTHCARE_FACILITIES } from '../services/location/facilitiesRegistry';
 import { UserLocation, HealthcareFacility } from '../services/location/types';
 import { OlmeraInteractiveMap } from './location/OlmeraInteractiveMap';
 import { masterAdminService } from '../services/admin/masterAdminService';
+import { Pagination } from './common/Pagination';
+import { usePagination } from '../hooks/usePagination';
 
 interface Hospital {
   id: string;
@@ -110,6 +112,12 @@ export function HospitalList({ onSelectHospital, onBack }: HospitalListProps) {
 
     return list;
   }, [hospitals, searchTerm, selectedCity, sortByDistance, userLocation, getDistanceInfo]);
+
+  const hospitalPagination = usePagination(
+    processedHospitals,
+    6,
+    `${searchTerm}|${selectedCity}|${sortByDistance}`
+  );
 
   const cities = ['All Cities', ...new Set(hospitals.map(h => h.city))];
 
@@ -272,7 +280,7 @@ export function HospitalList({ onSelectHospital, onBack }: HospitalListProps) {
             </div>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              {processedHospitals.map((hospital) => {
+              {hospitalPagination.items.map((hospital) => {
                 const { distanceKm, durationMins } = getDistanceInfo(hospital);
 
                 return (
@@ -345,6 +353,18 @@ export function HospitalList({ onSelectHospital, onBack }: HospitalListProps) {
                   </div>
                 );
               })}
+              <div className="lg:col-span-2">
+                <Pagination
+                  currentPage={hospitalPagination.currentPage}
+                  totalItems={hospitalPagination.totalItems}
+                  pageSize={hospitalPagination.pageSize}
+                  pageSizeOptions={[6, 12, 18, 24]}
+                  itemLabel="hospitals"
+                  idPrefix="hospital-list"
+                  onPageChange={hospitalPagination.setPage}
+                  onPageSizeChange={hospitalPagination.setPageSize}
+                />
+              </div>
             </div>
           )}
         </>
