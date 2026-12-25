@@ -43,12 +43,18 @@ interface Doctor {
   slot_duration_minutes?: number;
   slot_windows?: DoctorSlotWindow[];
   fee?: number;
+  teleconsultation_fee?: number;
 }
 
 interface BookingFormProps {
   doctorId: string;
   onBack: () => void;
-  onSuccess: (bookingInfo?: { appointmentType: 'In-person' | 'Tele-consultation'; fee?: number }) => void;
+  onSuccess: (bookingInfo?: {
+    appointmentType: 'In-person' | 'Tele-consultation';
+    fee?: number;
+    appointmentId?: string;
+    doctorId?: string;
+  }) => void;
 }
 
 export function BookingForm({ doctorId, onBack, onSuccess }: BookingFormProps) {
@@ -306,7 +312,8 @@ export function BookingForm({ doctorId, onBack, onSuccess }: BookingFormProps) {
         available_hours_end: firestoreData?.available_hours_end || masterDoc?.available_hours_end || '17:00',
         slot_duration_minutes: duration,
         slot_windows: slotWindows,
-        fee: firestoreData?.fee,
+        fee: firestoreData?.fee ?? firestoreData?.consultation_fee,
+        teleconsultation_fee: firestoreData?.teleconsultation_fee,
       };
     },
     [doctorId]
@@ -469,6 +476,11 @@ export function BookingForm({ doctorId, onBack, onSuccess }: BookingFormProps) {
         .getActiveDoctors()
         .find((d) => d.id === doctorId || d.email === doctorId);
 
+      const effectiveFee =
+        appointmentType === 'Tele-consultation'
+          ? (doctor?.teleconsultation_fee ?? doctor?.fee ?? 800)
+          : (doctor?.fee ?? 1200);
+
       const bookingResult = await bookAppointmentAtomic({
         patient_id: effectiveUserId,
         patient_name: user?.displayName || user?.email?.split('@')[0] || 'Patient',
@@ -483,7 +495,7 @@ export function BookingForm({ doctorId, onBack, onSuccess }: BookingFormProps) {
         duration_minutes: selectedSlotObj?.durationMinutes || doctor?.slot_duration_minutes || 20,
         type: isEmergency ? 'emergency' : appointmentType,
         notes: notes || undefined,
-        fee: doctor?.fee || 1200,
+        fee: effectiveFee,
         family_member_id: selectedMember?.id || undefined,
         family_member_name: selectedMember?.fullName || undefined,
         leadTimeMinutes: 60,
@@ -496,13 +508,22 @@ export function BookingForm({ doctorId, onBack, onSuccess }: BookingFormProps) {
 
       try {
         sessionStorage.setItem('olmera_pending_booking_type', appointmentType);
+        sessionStorage.setItem('olmera_pending_doctor_id', doctorId);
+        if (bookingResult.appointment?.id) {
+          sessionStorage.setItem('olmera_pending_appointment_id', bookingResult.appointment.id);
+        }
       } catch {
         // Ignore storage errors in restricted environments
       }
 
       setSuccess(true);
       setTimeout(() => {
-        onSuccess({ appointmentType, fee: doctor?.fee || 1200 });
+        onSuccess({
+          appointmentType,
+          fee: effectiveFee,
+          appointmentId: bookingResult.appointment?.id,
+          doctorId,
+        });
       }, 2000);
     } catch (err: any) {
       setError(err.message || 'Failed to book appointment');
@@ -563,7 +584,10 @@ export function BookingForm({ doctorId, onBack, onSuccess }: BookingFormProps) {
                 <div className="flex items-center justify-between text-sm">
                   <span className="text-slate-500 dark:text-slate-300">Consultation</span>
                   <span className="font-extrabold text-slate-900 dark:text-white">
-                    ₹{(doctor?.fee ?? 1200).toLocaleString('en-IN')}
+                    ₹{(appointmentType === 'Tele-consultation'
+                      ? (doctor?.teleconsultation_fee ?? doctor?.fee ?? 800)
+                      : (doctor?.fee ?? 1200)
+                    ).toLocaleString('en-IN')}
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-sm">

@@ -1,16 +1,26 @@
 import React, { useMemo, useState } from 'react';
-import { CreditCard, ShieldCheck, ArrowRight, CheckCircle2, IndianRupee, Building2, Tag, Download } from 'lucide-react';
-import { db } from '../lib/firebase';
+import {
+  CreditCard,
+  ShieldCheck,
+  ArrowRight,
+  CheckCircle2,
+  Building2,
+  Tag,
+  Download,
+  AlertCircle,
+} from 'lucide-react';
+import { auth, db } from '../lib/firebase';
 import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
 import { jsPDF } from 'jspdf';
 import { MedicareWaveLoader } from './common/MedicareWaveLoader';
-import { maskEmail, maskPhone } from '../utils/masking';
+import { maskEmail } from '../utils/masking';
 import {
   getOrCreateCsrfToken,
   validateCsrfToken,
-  toSafeUserError
 } from '../services/security/securityControls';
+
+const PLATFORM_FEE_INR = 45;
 
 interface ServerVerifiedPricing {
   valid: boolean;
@@ -22,120 +32,194 @@ interface ServerVerifiedPricing {
   error?: string;
 }
 
-async function verifyPricingWithServer(
-  serviceKey: string,
-  claimedBaseAmount: number,
-  couponCode?: string,
-  bookingType?: string,
-  paymentMethod?: string
-): Promise<ServerVerifiedPricing> {
+class PaymentApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'PaymentApiError';
+    this.status = status;
+  }
+}
+
+async function verifyPricingWithServer(params: {
+  serviceKey: string;
+  claimedBaseAmount: number;
+  couponCode?: string;
+  bookingType?: string;
+  paymentMethod?: string;
+  appointmentId?: string;
+  doctorId?: string;
+}): Promise<ServerVerifiedPricing> {
   const csrfToken = getOrCreateCsrfToken();
   if (!validateCsrfToken(csrfToken)) {
-    throw new Error('Session CSRF verification failed.');
+    throw new PaymentApiError('Security session expired. Please refresh the page and try again.', 403);
+  }
+
+  // Attach Firebase ID token so /api/payments/verify authenticates the caller in production.
+  let idToken = '';
+  if (auth.currentUser) {
+    try {
+      idToken = await auth.currentUser.getIdToken();
+    } catch {
+      throw new PaymentApiError('Your login session expired. Please sign in again.', 401);
+    }
+  }
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-CSRF-Token': csrfToken,
+  };
+  if (idToken) {
+    headers.Authorization = `Bearer ${idToken}`;
   }
 
   const response = await fetch('/api/payments/verify', {
     method: 'POST',
     credentials: 'same-origin',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-CSRF-Token': csrfToken,
-    },
+    headers,
     body: JSON.stringify({
-      serviceKey,
-      claimedBaseAmount,
-      ...(bookingType ? { bookingType } : {}),
-      ...(paymentMethod ? { paymentMethod } : {}),
-      ...(couponCode ? { couponCode } : {}),
+      serviceKey: params.serviceKey,
+      claimedBaseAmount: params.claimedBaseAmount,
+      ...(params.bookingType ? { bookingType: params.bookingType } : {}),
+      ...(params.paymentMethod ? { paymentMethod: params.paymentMethod } : {}),
+      ...(params.couponCode ? { couponCode: params.couponCode } : {}),
+      ...(params.appointmentId ? { appointmentId: params.appointmentId } : {}),
+      ...(params.doctorId ? { doctorId: params.doctorId } : {}),
     }),
   });
 
   const payload = (await response.json().catch(() => null)) as ServerVerifiedPricing | null;
   if (!response.ok || !payload?.valid || typeof payload.totalDue !== 'number') {
-    throw new Error(payload?.error || 'Server price verification failed.');
+    const serverMessage =
+      typeof payload?.error === 'string' && payload.error.trim().length > 0
+        ? payload.error.trim()
+        : response.status === 401
+          ? 'Please sign in again to complete your payment.'
+          : response.status === 429
+            ? 'Too many payment attempts. Please wait a moment and try again.'
+            : 'Unable to verify payment details right now. Please try again.';
+    throw new PaymentApiError(serverMessage, response.status);
   }
   return payload;
+}
+
+function getSafePaymentErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof PaymentApiError && error.message) {
+    return error.message;
+  }
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : '';
+  if (code === 'permission-denied') {
+    return 'Unable to record this payment due to account permissions. Please sign in again.';
+  }
+  if (code === 'unavailable' || code === 'deadline-exceeded') {
+    return 'Network connection issue while recording payment. Please try again.';
+  }
+  return fallback;
 }
 
 interface PaymentPageProps {
   amount: number;
   appointmentId?: string;
+  doctorId?: string;
   bookingType?: 'In-person' | 'Tele-consultation';
   onSuccess: () => void;
   onCancel: () => void;
 }
 
-export function PaymentPage({ amount, appointmentId, bookingType, onSuccess, onCancel }: PaymentPageProps) {
+export function PaymentPage({
+  amount,
+  appointmentId,
+  doctorId,
+  bookingType,
+  onSuccess,
+  onCancel,
+}: PaymentPageProps) {
   const effectiveBookingType =
     bookingType ||
     (typeof sessionStorage !== 'undefined' &&
     sessionStorage.getItem('olmera_pending_booking_type') === 'Tele-consultation'
       ? 'Tele-consultation'
       : 'In-person');
+  const effectiveAppointmentId =
+    appointmentId ||
+    (typeof sessionStorage !== 'undefined'
+      ? sessionStorage.getItem('olmera_pending_appointment_id') || undefined
+      : undefined);
+  const effectiveDoctorId =
+    doctorId ||
+    (typeof sessionStorage !== 'undefined'
+      ? sessionStorage.getItem('olmera_pending_doctor_id') || undefined
+      : undefined);
+
   const isTeleconsultation = effectiveBookingType === 'Tele-consultation';
+  const serviceKey = isTeleconsultation ? 'telemedicine_visit' : 'general_consultation';
+  const serviceLabel = isTeleconsultation ? 'Tele-consultation' : 'General Consultation';
+
   const { user } = useAuth();
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<'card' | 'upi' | 'netbanking' | 'pay_at_hospital'>('card');
   const [coupon, setCoupon] = useState('');
   const [couponError, setCouponError] = useState('');
+  const [couponApplied, setCouponApplied] = useState('');
   const [discount, setDiscount] = useState(0);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [verifiedReceipt, setVerifiedReceipt] = useState<ServerVerifiedPricing | null>(null);
 
   // Card details state
   const [cardDetails, setCardDetails] = useState({
     number: '',
     expiry: '',
-    cvv: ''
+    cvv: '',
   });
+  const [upiId, setUpiId] = useState('');
 
   const handleCouponChange = (val: string) => {
-    // Only allow A-Z and 0-9, uppercase only
     const formatted = val.toUpperCase().replace(/[^A-Z0-9]/g, '');
     setCoupon(formatted);
+    setCouponError('');
+    if (couponApplied && formatted !== couponApplied) {
+      setCouponApplied('');
+      setDiscount(0);
+    }
   };
 
   const handleCardNumberChange = (val: string) => {
-    // Numbers only, max 16 digits
     const formatted = val.replace(/\D/g, '').slice(0, 16);
-    setCardDetails(prev => ({ ...prev, number: formatted }));
+    setCardDetails((prev) => ({ ...prev, number: formatted }));
+    setFormError(null);
   };
 
   const handleExpiryChange = (val: string) => {
-    // Numbers only, max 4 digits (MMYY)
     let formatted = val.replace(/\D/g, '').slice(0, 4);
-    
     if (formatted.length >= 2) {
-      const month = parseInt(formatted.slice(0, 2));
-      // Validate month
+      const month = parseInt(formatted.slice(0, 2), 10);
       if (month < 1 || month > 12) {
-        // If invalid month, just keep the first digit if it's 0 or 1, else clear
-        if (formatted[0] === '0' || formatted[0] === '1') {
-          formatted = formatted[0];
-        } else {
-          formatted = '';
-        }
-      } else if (formatted.length >= 2) {
-        // Auto insert slash
+        formatted = formatted[0] === '0' || formatted[0] === '1' ? formatted[0] : '';
+      } else {
         formatted = formatted.slice(0, 2) + '/' + formatted.slice(2);
       }
     }
-    
-    setCardDetails(prev => ({ ...prev, expiry: formatted }));
+    setCardDetails((prev) => ({ ...prev, expiry: formatted }));
+    setFormError(null);
   };
 
   const handleCVVChange = (val: string) => {
-    // Numbers only, max 3 digits
     const formatted = val.replace(/\D/g, '').slice(0, 3);
-    setCardDetails(prev => ({ ...prev, cvv: formatted }));
+    setCardDetails((prev) => ({ ...prev, cvv: formatted }));
+    setFormError(null);
   };
 
   const validateExpiry = (expiry: string) => {
     if (expiry.length !== 5) return false;
-    const [m, y] = expiry.split('/').map(n => parseInt(n));
+    const [m, y] = expiry.split('/').map((n) => parseInt(n, 10));
+    if (!m || !y) return false;
     const now = new Date();
     const currentYear = now.getFullYear() % 100;
     const currentMonth = now.getMonth() + 1;
-
     if (y < currentYear) return false;
     if (y === currentYear && m < currentMonth) return false;
     return true;
@@ -143,104 +227,135 @@ export function PaymentPage({ amount, appointmentId, bookingType, onSuccess, onC
 
   const handlePayment = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
 
     if (isTeleconsultation && paymentMethod === 'pay_at_hospital') {
-      alert('Pay at Hospital is not available for Tele-consultation bookings. Please select Card, UPI, or Net Banking.');
+      setFormError('Pay at Hospital is not available for Tele-consultation bookings. Please select Card, UPI, or Net Banking.');
       setPaymentMethod('card');
       return;
     }
 
     if (paymentMethod === 'card') {
       if (cardDetails.number.length !== 16) {
-        alert('Card number must be exactly 16 digits');
+        setFormError('Card number must be exactly 16 digits.');
         return;
       }
       if (!validateExpiry(cardDetails.expiry)) {
-        alert('Invalid or expired date');
+        setFormError('Please enter a valid, unexpired card expiry date (MM/YY).');
         return;
       }
       if (cardDetails.cvv.length !== 3) {
-        alert('CVV must be 3 digits');
+        setFormError('CVV must be exactly 3 digits.');
         return;
       }
     }
 
-    setLoading(true);
-    
-    try {
-      const verifiedPricing = await verifyPricingWithServer(
-        isTeleconsultation ? 'telemedicine_visit' : 'general_consultation',
-        amount,
-        discount > 0 ? coupon.trim().toUpperCase() : undefined,
-        effectiveBookingType,
-        paymentMethod
-      );
+    if (paymentMethod === 'upi' && !upiId.includes('@')) {
+      setFormError('Please enter a valid UPI ID (for example, name@upi).');
+      return;
+    }
 
-      // 1) Save transaction to Firestore using exclusively server-returned totalDue
+    setLoading(true);
+    try {
+      const verifiedPricing = await verifyPricingWithServer({
+        serviceKey,
+        claimedBaseAmount: amount,
+        couponCode: couponApplied || undefined,
+        bookingType: effectiveBookingType,
+        paymentMethod,
+        appointmentId: effectiveAppointmentId,
+        doctorId: effectiveDoctorId,
+      });
+
+      // Record transaction in Firestore using exclusively server-returned pricing.
       if (user) {
         await addDoc(collection(db, 'transactions'), {
           patient_id: user.uid,
-          appointment_id: appointmentId || null,
+          appointment_id: effectiveAppointmentId || null,
           amount: verifiedPricing.totalDue,
           base_amount: verifiedPricing.baseAmount,
           discount_amount: verifiedPricing.discountAmount,
           platform_fee: verifiedPricing.platformFee,
           date: serverTimestamp(),
-          method: paymentMethod === 'card' ? 'Credit Card' : 
-                  paymentMethod === 'upi' ? 'UPI' : 
-                  paymentMethod === 'netbanking' ? 'Net Banking' : 'Pay at Hospital',
+          method:
+            paymentMethod === 'card'
+              ? 'Credit Card'
+              : paymentMethod === 'upi'
+                ? 'UPI'
+                : paymentMethod === 'netbanking'
+                  ? 'Net Banking'
+                  : 'Pay at Hospital',
           status: paymentMethod === 'pay_at_hospital' ? 'pay-at-hospital' : 'paid',
-          serviceName: 'General Consultation',
-          provider: 'Olmera Care Network'
+          serviceName: serviceLabel,
+          provider: 'Olmera Care Network',
         });
       }
 
-      // 2) Simulate payment processing delay
-      await new Promise(resolve => setTimeout(resolve, 2000));
-      
+      try {
+        sessionStorage.removeItem('olmera_pending_booking_type');
+        sessionStorage.removeItem('olmera_pending_appointment_id');
+        sessionStorage.removeItem('olmera_pending_doctor_id');
+      } catch {
+        // Ignore storage errors
+      }
+
+      setVerifiedReceipt(verifiedPricing);
       setLoading(false);
       setSuccess(true);
-      
-      setTimeout(() => {
-        onSuccess();
-      }, 2000);
     } catch (error) {
-      alert(toSafeUserError(error, 'Error processing payment. Please try again.'));
+      console.error('Payment processing error:', error);
+      setFormError(getSafePaymentErrorMessage(error, 'Error processing payment. Please try again.'));
       setLoading(false);
     }
   };
 
   const applyCoupon = async () => {
     setCouponError('');
+    setFormError(null);
     const code = coupon.trim().toUpperCase();
     if (!code) return;
     try {
-      const check = await verifyPricingWithServer('general_consultation', amount, code);
+      const check = await verifyPricingWithServer({
+        serviceKey,
+        claimedBaseAmount: amount,
+        couponCode: code,
+        bookingType: effectiveBookingType,
+        paymentMethod,
+        appointmentId: effectiveAppointmentId,
+        doctorId: effectiveDoctorId,
+      });
       setDiscount(check.discountAmount);
+      setCouponApplied(code);
     } catch (err) {
       setDiscount(0);
-      setCouponError(toSafeUserError(err, 'Invalid coupon code'));
+      setCouponApplied('');
+      setCouponError(getSafePaymentErrorMessage(err, 'Invalid promotional code.'));
     }
   };
 
-  const totalDue = useMemo(() => Math.max(amount - discount, 0), [amount, discount]);
+  const totalDue = useMemo(
+    () => Math.max(100, amount - discount + PLATFORM_FEE_INR),
+    [amount, discount]
+  );
 
   const generateInvoicePDF = () => {
     const doc = new jsPDF();
     const dateStr = new Date().toLocaleDateString();
     const invoiceNum = Math.floor(Math.random() * 1000000).toString().padStart(6, '0');
+    const receiptBase = verifiedReceipt?.baseAmount ?? amount;
+    const receiptDiscount = verifiedReceipt?.discountAmount ?? discount;
+    const receiptPlatformFee = verifiedReceipt?.platformFee ?? PLATFORM_FEE_INR;
+    const receiptTotal = verifiedReceipt?.totalDue ?? totalDue;
 
-    // Header
     doc.setFontSize(22);
-    doc.setTextColor(14, 79, 74); // Deep Fern #0E4F4A
+    doc.setTextColor(12, 84, 77); // Deep Fern
     doc.text('Olmera Care Invoice', 20, 20);
-    
+
     doc.setFontSize(10);
     doc.setTextColor(100);
     doc.text(`Invoice #: OL-${invoiceNum}`, 150, 20);
     doc.text(`Date: ${dateStr}`, 150, 25);
 
-    // Hospital Info
     doc.setFontSize(12);
     doc.setTextColor(0);
     doc.text('Olmera Multispecialty Health Network', 20, 40);
@@ -249,7 +364,6 @@ export function PaymentPage({ amount, appointmentId, bookingType, onSuccess, onC
     doc.text('Main Road, Health City', 20, 45);
     doc.text('Careline: 1800-OLMERA (24/7 Verified Support)', 20, 50);
 
-    // Patient Info
     doc.setFontSize(12);
     doc.setTextColor(0);
     doc.text('Patient Details:', 20, 70);
@@ -258,95 +372,110 @@ export function PaymentPage({ amount, appointmentId, bookingType, onSuccess, onC
     doc.text(`Name: ${user?.displayName || 'Valued Patient'}`, 20, 75);
     doc.text(`Email: ${maskEmail(user?.email)}`, 20, 80);
 
-    // Service Table
     doc.setDrawColor(200);
     doc.line(20, 90, 190, 90);
-    
+
     doc.setFontSize(11);
     doc.setTextColor(0);
     doc.text('Service Description', 25, 100);
     doc.text('Amount', 160, 100);
-    
     doc.line(20, 105, 190, 105);
-    
+
     doc.setFontSize(10);
     doc.setTextColor(100);
-    doc.text('General Consultation Fee', 25, 115);
-    doc.text(`INR ${amount.toLocaleString('en-IN')}.00`, 160, 115);
+    let y = 115;
+    doc.text(`${serviceLabel} Fee`, 25, y);
+    doc.text(`INR ${receiptBase.toLocaleString('en-IN')}.00`, 160, y);
 
-    if (discount > 0) {
-      doc.text('Discount Applied', 25, 125);
-      doc.text(`- INR ${discount.toLocaleString('en-IN')}.00`, 160, 125);
+    if (receiptDiscount > 0) {
+      y += 10;
+      doc.text('Discount Applied', 25, y);
+      doc.text(`- INR ${receiptDiscount.toLocaleString('en-IN')}.00`, 160, y);
     }
 
-    // Total
-    doc.line(130, 135, 190, 135);
+    y += 10;
+    doc.text('Platform Fee', 25, y);
+    doc.text(`INR ${receiptPlatformFee.toLocaleString('en-IN')}.00`, 160, y);
+
+    y += 10;
+    doc.line(130, y, 190, y);
+    y += 10;
     doc.setFontSize(12);
     doc.setTextColor(0);
-    doc.text('Total Amount Paid:', 130, 145);
-    doc.text(`INR ${totalDue.toLocaleString('en-IN')}.00`, 165, 145);
+    doc.text('Total Amount:', 130, y);
+    doc.text(`INR ${receiptTotal.toLocaleString('en-IN')}.00`, 160, y);
 
-    // Footer
     doc.setFontSize(10);
     doc.setTextColor(150);
-    doc.text('Thank you for choosing Olmera. Care, quietly connected.', 105, 180, { align: 'center' });
-    doc.text('This is a computer-generated invoice and does not require a signature.', 105, 185, { align: 'center' });
+    doc.text('Thank you for choosing Olmera. Care, quietly connected.', 105, 190, { align: 'center' });
+    doc.text('This is a computer-generated invoice and does not require a signature.', 105, 195, { align: 'center' });
 
     doc.save(`Olmera_Invoice_${invoiceNum}.pdf`);
   };
 
   if (success) {
     return (
-      <div className="flex flex-col items-center justify-center py-20 animate-fadeIn">
-        <div className="w-20 h-20 bg-emerald-100 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 rounded-full flex items-center justify-center mb-6 shadow-lg shadow-emerald-100 dark:shadow-none">
-          <CheckCircle2 size={48} />
+      <div className="flex flex-col items-center justify-center py-16 px-4 animate-fadeIn">
+        <div className="w-20 h-20 bg-[var(--color-primary-subtle)] text-[var(--color-primary)] rounded-full flex items-center justify-center mb-6 border border-[var(--color-line)]">
+          <CheckCircle2 size={44} aria-hidden="true" />
         </div>
-        <h2 className="text-3xl font-bold text-slate-900 dark:text-white mb-2">Payment Successful!</h2>
-        <p className="text-slate-500 dark:text-slate-400">Your transaction has been processed in INR.</p>
-        
-        <div className="mt-8 flex flex-col items-center gap-4">
-          <button 
+        <h2 className="text-3xl font-display font-semibold text-[var(--color-ink)] mb-2">
+          Payment Successful
+        </h2>
+        <p className="text-[var(--color-muted)] text-center max-w-md">
+          Your {paymentMethod === 'pay_at_hospital' ? 'booking confirmation and invoice' : 'payment'} of{' '}
+          <strong className="text-[var(--color-ink)]">
+            ₹{(verifiedReceipt?.totalDue ?? totalDue).toLocaleString('en-IN')}
+          </strong>{' '}
+          has been recorded in INR.
+        </p>
+
+        <div className="mt-8 flex flex-col items-center gap-3">
+          <button
+            type="button"
             onClick={generateInvoicePDF}
-            className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-xl font-bold transition-all shadow-md hover:shadow-lg active:scale-95"
+            className="btn-primary flex items-center gap-2 min-h-[44px] px-6 py-3 font-semibold"
           >
-            <Download size={20} />
+            <Download size={18} aria-hidden="true" />
             Download Invoice (PDF)
           </button>
-          
-          <button 
+
+          <button
+            type="button"
             onClick={onSuccess}
-            className="text-blue-600 hover:text-blue-700 font-bold transition-colors"
+            className="text-[var(--color-primary)] hover:underline font-semibold min-h-[44px] px-4"
           >
             Return to Dashboard
           </button>
         </div>
-        
-        <p className="text-sm text-slate-400 mt-12">Thank you for your trust.</p>
+
+        <p className="text-sm text-[var(--color-muted)] mt-10">Thank you for your trust.</p>
       </div>
     );
   }
 
   return (
-    <div className="max-w-2xl mx-auto animate-fadeIn">
+    <div className="max-w-3xl mx-auto animate-fadeIn">
       <div className="mb-8">
-        <h2 className="text-3xl font-bold text-slate-900 dark:text-white mb-2">Checkout</h2>
-        <p className="text-slate-500 dark:text-slate-400">Complete your payment securely in Indian Rupees (INR).</p>
+        <h2 className="text-3xl font-display font-semibold text-[var(--color-ink)] mb-2">Checkout</h2>
+        <p className="text-[var(--color-muted)]">Complete your payment securely in Indian Rupees (INR).</p>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
-        <div className="md:col-span-2 space-y-6">
-          <div className="card p-6">
-            <h3 className="font-bold text-slate-800 dark:text-white mb-6 flex items-center gap-2">
-              <CreditCard size={20} className="text-blue-600" />
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+        <div className="md:col-span-2 space-y-5">
+          <div className="card-olmera p-6">
+            <h3 className="font-display font-semibold text-lg text-[var(--color-ink)] mb-5 flex items-center gap-2">
+              <CreditCard size={20} className="text-[var(--color-primary)]" aria-hidden="true" />
               Payment Method
             </h3>
+
             {isTeleconsultation && (
-              <div className="mb-4 p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs font-medium text-emerald-800 dark:text-emerald-300">
+              <div className="mb-4 p-3 rounded-xl bg-[var(--color-primary-subtle)] border border-[var(--color-line)] text-xs font-medium text-[var(--color-ink)]">
                 Tele-consultation requires online payment. Pay at Hospital is unavailable for remote visits.
               </div>
             )}
-            
-            <div className="grid grid-cols-1 gap-3">
+
+            <div className="grid grid-cols-1 gap-3" role="radiogroup" aria-label="Payment method">
               {[
                 { id: 'card', label: 'Credit / Debit Card', icon: CreditCard },
                 { id: 'upi', label: 'UPI (GPay, PhonePe, etc.)', icon: ShieldCheck },
@@ -354,78 +483,143 @@ export function PaymentPage({ amount, appointmentId, bookingType, onSuccess, onC
                 ...(!isTeleconsultation
                   ? [{ id: 'pay_at_hospital', label: 'Pay at Hospital', icon: Building2 }]
                   : []),
-              ].map((method) => (
-                <button
-                  key={method.id}
-                  onClick={() => setPaymentMethod(method.id as any)}
-                  className={`flex items-center justify-between p-4 rounded-xl border transition-all ${
-                    paymentMethod === method.id 
-                      ? 'border-blue-600 bg-blue-50 dark:bg-blue-900/20 text-blue-800 dark:text-blue-300' 
-                      : 'border-slate-100 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300'
-                  }`}
-                >
-                  <div className="flex items-center gap-3">
-                    <method.icon size={20} />
-                    <span className="font-bold">{method.label}</span>
-                  </div>
-                  {paymentMethod === method.id && <div className="w-2 h-2 bg-blue-600 rounded-full"></div>}
-                </button>
-              ))}
+              ].map((method) => {
+                const selected = paymentMethod === method.id;
+                return (
+                  <button
+                    key={method.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    onClick={() => {
+                      setPaymentMethod(method.id as typeof paymentMethod);
+                      setFormError(null);
+                    }}
+                    className={`flex items-center justify-between min-h-[48px] p-4 rounded-xl border transition-colors text-left ${
+                      selected
+                        ? 'border-[var(--color-primary)] bg-[var(--color-primary-subtle)] text-[var(--color-ink)]'
+                        : 'border-[var(--color-line)] bg-[var(--color-bg)] hover:border-[var(--color-primary)]/60 text-[var(--color-ink)]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3">
+                      <method.icon
+                        size={20}
+                        aria-hidden="true"
+                        className={selected ? 'text-[var(--color-primary)]' : 'text-[var(--color-muted)]'}
+                      />
+                      <span className="font-semibold text-sm">{method.label}</span>
+                    </div>
+                    {selected && (
+                      <div className="w-2.5 h-2.5 bg-[var(--color-primary)] rounded-full shrink-0" />
+                    )}
+                  </button>
+                );
+              })}
             </div>
 
-            <form onSubmit={handlePayment} className="mt-8 space-y-6">
+            <form onSubmit={handlePayment} className="mt-7 space-y-5">
               {/* Discount Coupon */}
-              <div className="grid grid-cols-1 md:grid-cols-[1fr_auto] gap-3">
-                <div className="relative">
-                  <label className="text-[10px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400 block mb-1">Discount Coupon</label>
+              <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-3">
+                <div>
+                  <label
+                    htmlFor="payment-coupon-input"
+                    className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-muted)] block mb-1.5"
+                  >
+                    Discount Coupon
+                  </label>
                   <div className="relative">
-                    <Tag size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <input 
-                      value={coupon} 
-                      onChange={(e) => handleCouponChange(e.target.value)} 
-                      placeholder="Enter code (e.g., MEDI10)" 
-                      className="input-field pl-9" 
+                    <Tag
+                      size={16}
+                      aria-hidden="true"
+                      className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--color-muted)]"
+                    />
+                    <input
+                      id="payment-coupon-input"
+                      value={coupon}
+                      onChange={(e) => handleCouponChange(e.target.value)}
+                      placeholder="Enter code (e.g., OLMERA10)"
+                      className="w-full min-h-[44px] pl-9 pr-3 py-2 rounded-xl bg-[var(--color-bg)] border border-[var(--color-line)] text-[var(--color-ink)] placeholder:text-[var(--color-muted)] text-sm focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]"
                     />
                   </div>
-                  {couponError && <p className="text-red-500 text-[10px] font-bold mt-1">{couponError}</p>}
+                  {couponError && (
+                    <p role="alert" className="text-[var(--color-rose)] text-xs font-medium mt-1.5">
+                      {couponError}
+                    </p>
+                  )}
+                  {couponApplied && !couponError && (
+                    <p className="text-[var(--color-primary)] text-xs font-medium mt-1.5">
+                      Coupon {couponApplied} applied (-₹{discount.toLocaleString('en-IN')}).
+                    </p>
+                  )}
                 </div>
-                <button type="button" onClick={applyCoupon} className="btn-outline md:self-end py-3">Apply</button>
+                <button
+                  type="button"
+                  onClick={applyCoupon}
+                  disabled={!coupon.trim()}
+                  className="sm:self-end min-h-[44px] px-5 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] text-[var(--color-ink)] font-semibold text-sm hover:border-[var(--color-primary)] disabled:opacity-50 transition-colors"
+                >
+                  Apply
+                </button>
               </div>
 
               {paymentMethod === 'card' && (
                 <>
-                  <div className="space-y-1">
-                    <label className="text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider">Card Number</label>
-                    <input 
-                      type="text" 
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="payment-card-number"
+                      className="text-xs font-semibold text-[var(--color-muted)] uppercase tracking-wider block"
+                    >
+                      Card Number
+                    </label>
+                    <input
+                      id="payment-card-number"
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="cc-number"
                       value={cardDetails.number}
                       onChange={(e) => handleCardNumberChange(e.target.value)}
-                      placeholder="XXXX XXXX XXXX XXXX" 
-                      className="input-field" 
-                      required 
+                      placeholder="XXXX XXXX XXXX XXXX"
+                      className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-[var(--color-bg)] border border-[var(--color-line)] text-[var(--color-ink)] placeholder:text-[var(--color-muted)] text-sm focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]"
+                      required
                     />
                   </div>
                   <div className="grid grid-cols-2 gap-4">
-                    <div className="space-y-1">
-                      <label className="text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider">Expiry Date</label>
-                      <input 
-                        type="text" 
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="payment-card-expiry"
+                        className="text-xs font-semibold text-[var(--color-muted)] uppercase tracking-wider block"
+                      >
+                        Expiry Date
+                      </label>
+                      <input
+                        id="payment-card-expiry"
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="cc-exp"
                         value={cardDetails.expiry}
                         onChange={(e) => handleExpiryChange(e.target.value)}
-                        placeholder="MM/YY" 
-                        className="input-field" 
-                        required 
+                        placeholder="MM/YY"
+                        className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-[var(--color-bg)] border border-[var(--color-line)] text-[var(--color-ink)] placeholder:text-[var(--color-muted)] text-sm focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]"
+                        required
                       />
                     </div>
-                    <div className="space-y-1">
-                      <label className="text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider">CVV</label>
-                      <input 
-                        type="password" 
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="payment-card-cvv"
+                        className="text-xs font-semibold text-[var(--color-muted)] uppercase tracking-wider block"
+                      >
+                        CVV
+                      </label>
+                      <input
+                        id="payment-card-cvv"
+                        type="password"
+                        inputMode="numeric"
+                        autoComplete="cc-csc"
                         value={cardDetails.cvv}
                         onChange={(e) => handleCVVChange(e.target.value)}
-                        placeholder="***" 
-                        className="input-field" 
-                        required 
+                        placeholder="***"
+                        className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-[var(--color-bg)] border border-[var(--color-line)] text-[var(--color-ink)] placeholder:text-[var(--color-muted)] text-sm focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]"
+                        required
                       />
                     </div>
                   </div>
@@ -433,68 +627,115 @@ export function PaymentPage({ amount, appointmentId, bookingType, onSuccess, onC
               )}
 
               {paymentMethod === 'upi' && (
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider">UPI ID</label>
-                  <input type="text" placeholder="yourname@upi" className="input-field" required />
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="payment-upi-id"
+                    className="text-xs font-semibold text-[var(--color-muted)] uppercase tracking-wider block"
+                  >
+                    UPI ID
+                  </label>
+                  <input
+                    id="payment-upi-id"
+                    type="text"
+                    value={upiId}
+                    onChange={(e) => {
+                      setUpiId(e.target.value.trim());
+                      setFormError(null);
+                    }}
+                    placeholder="yourname@upi"
+                    className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-[var(--color-bg)] border border-[var(--color-line)] text-[var(--color-ink)] placeholder:text-[var(--color-muted)] text-sm focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]"
+                    required
+                  />
                 </div>
               )}
 
               {paymentMethod === 'pay_at_hospital' && (
-                <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 text-sm">
+                <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[var(--color-ink)] text-sm">
                   Present this invoice at the hospital billing counter. No online payment required.
+                </div>
+              )}
+
+              {formError && (
+                <div
+                  role="alert"
+                  className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-700 dark:text-rose-200 text-sm flex items-start gap-2.5"
+                >
+                  <AlertCircle size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{formError}</span>
                 </div>
               )}
 
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full btn-primary py-4 text-lg flex items-center justify-center gap-2 mt-4"
+                className="w-full btn-primary min-h-[48px] py-3.5 text-base font-semibold flex items-center justify-center gap-2 disabled:opacity-60"
               >
                 {loading ? (
                   <MedicareWaveLoader variant="button" text="Processing Payment..." />
                 ) : (
                   <>
-                    {paymentMethod === 'pay_at_hospital' ? 'Confirm & Generate Invoice' : `Pay ₹${totalDue.toLocaleString('en-IN')}`}
-                    <ArrowRight size={20} />
+                    <span>
+                      {paymentMethod === 'pay_at_hospital'
+                        ? 'Confirm & Generate Invoice'
+                        : `Pay ₹${totalDue.toLocaleString('en-IN')}`}
+                    </span>
+                    <ArrowRight size={18} aria-hidden="true" />
                   </>
                 )}
               </button>
             </form>
           </div>
-          
-          <button onClick={onCancel} className="text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 text-sm font-medium transition-colors">
+
+          <button
+            type="button"
+            onClick={onCancel}
+            className="text-[var(--color-muted)] hover:text-[var(--color-ink)] text-sm font-medium min-h-[44px] px-2 transition-colors"
+          >
             Cancel and return
           </button>
         </div>
 
-        <div className="space-y-6">
-          <div className="card p-6 bg-slate-50 dark:bg-slate-900/50 border-dashed">
-            <h3 className="font-bold text-slate-800 dark:text-white mb-4">Order Summary</h3>
-            <div className="space-y-3">
-              <div className="flex justify-between text-sm">
-                <span className="text-slate-600 dark:text-slate-300">Consultation Fee</span>
-                <span className="font-bold text-slate-900 dark:text-white">₹{amount.toLocaleString('en-IN')}</span>
+        <div className="space-y-5">
+          <div className="card-olmera p-6">
+            <h3 className="font-display font-semibold text-lg text-[var(--color-ink)] mb-4">
+              Order Summary
+            </h3>
+            <div className="space-y-3 text-sm">
+              <div className="flex justify-between gap-3">
+                <span className="text-[var(--color-muted)]">{serviceLabel} Fee</span>
+                <span className="font-semibold text-[var(--color-ink)] tabular-nums">
+                  ₹{amount.toLocaleString('en-IN')}
+                </span>
               </div>
               {discount > 0 && (
-                <div className="flex justify-between text-sm">
-                  <span className="text-slate-600 dark:text-slate-300">Discount</span>
-                  <span className="font-bold text-emerald-600 dark:text-emerald-400">- ₹{discount.toLocaleString('en-IN')}</span>
+                <div className="flex justify-between gap-3">
+                  <span className="text-[var(--color-muted)]">Discount</span>
+                  <span className="font-semibold text-[var(--color-primary)] tabular-nums">
+                    - ₹{discount.toLocaleString('en-IN')}
+                  </span>
                 </div>
               )}
-              <div className="flex justify-between text-sm">
-                <span className="text-slate-600 dark:text-slate-300">Service Tax (0%)</span>
-                <span className="font-bold text-slate-900 dark:text-white">₹0</span>
+              <div className="flex justify-between gap-3">
+                <span className="text-[var(--color-muted)]">Platform Fee</span>
+                <span className="font-semibold text-[var(--color-ink)] tabular-nums">
+                  ₹{PLATFORM_FEE_INR}
+                </span>
               </div>
-              <div className="pt-3 border-t border-slate-200 dark:border-slate-700 flex justify-between">
-                <span className="font-extrabold text-slate-900 dark:text-white">Total</span>
-                <span className="font-extrabold text-blue-700 dark:text-blue-300">₹{totalDue.toLocaleString('en-IN')}</span>
+              <div className="pt-3 border-t border-[var(--color-line)] flex justify-between gap-3">
+                <span className="font-semibold text-[var(--color-ink)]">Total</span>
+                <span className="font-semibold text-[var(--color-primary)] tabular-nums">
+                  ₹{totalDue.toLocaleString('en-IN')}
+                </span>
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 p-4 bg-blue-50 dark:bg-blue-900/20 rounded-xl text-blue-700 dark:text-blue-300 text-xs leading-relaxed">
-            <ShieldCheck size={24} className="flex-shrink-0" />
-            <p>Your payment is secured with 256-bit encryption. We only process payments in <strong>INR</strong>.</p>
+          <div className="flex items-start gap-3 p-4 bg-[var(--color-primary-subtle)] border border-[var(--color-line)] rounded-xl text-[var(--color-ink)] text-xs leading-relaxed">
+            <ShieldCheck size={20} className="shrink-0 text-[var(--color-primary)] mt-0.5" aria-hidden="true" />
+            <p>
+              Your payment is verified server-side and encrypted in transit. All amounts are processed in{' '}
+              <strong>INR</strong>.
+            </p>
           </div>
         </div>
       </div>

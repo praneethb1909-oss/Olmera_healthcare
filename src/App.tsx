@@ -75,6 +75,8 @@ interface ViewState {
   selectedDoctor?: string;
   bookingType?: 'In-person' | 'Tele-consultation';
   bookingFee?: number;
+  bookingAppointmentId?: string;
+  bookingDoctorId?: string;
 }
 
 function PlaceholderView({ title }: { title: string }) {
@@ -548,7 +550,11 @@ function AppContent() {
                 ...prev,
                 current: 'payment',
                 bookingType: info?.appointmentType || 'In-person',
-                bookingFee: info?.fee || 1200,
+                bookingFee:
+                  info?.fee ??
+                  (info?.appointmentType === 'Tele-consultation' ? 800 : 1200),
+                bookingAppointmentId: info?.appointmentId,
+                bookingDoctorId: info?.doctorId || viewState.selectedDoctor,
               }))
             }
           />
@@ -558,7 +564,9 @@ function AppContent() {
       case 'payment':
         return (
           <PaymentPage
-            amount={viewState.bookingFee || 1200}
+            amount={viewState.bookingFee ?? (viewState.bookingType === 'Tele-consultation' ? 800 : 1200)}
+            appointmentId={viewState.bookingAppointmentId}
+            doctorId={viewState.bookingDoctorId}
             bookingType={viewState.bookingType || 'In-person'}
             onSuccess={() => setView('dashboard')}
             onCancel={() => setView('dashboard')}

@@ -458,13 +458,39 @@ export async function listPatientDirectory(): Promise<PatientDirectoryEntry[]> {
 
   if (shouldUseRemote()) {
     try {
+      const allocationByUid = new Map<string, string>();
+      try {
+        const allocSnap = await getDocs(query(collection(db, 'patient_id_allocations'), limit(200)));
+        allocSnap.docs.forEach((d) => {
+          const data = d.data();
+          const uid = typeof data.uid === 'string' ? data.uid.trim() : '';
+          const pid = normalizePatientId(String(data.patientId || d.id || ''));
+          if (uid && isValidPatientIdFormat(pid)) {
+            allocationByUid.set(uid, pid);
+          }
+        });
+      } catch (allocErr) {
+        console.warn('Could not load remote patient ID allocations:', allocErr);
+      }
+
       const snap = await getDocs(query(collection(db, 'patients'), limit(200)));
       snap.docs.forEach((d) => {
         const data = d.data();
-        const code = normalizePatientId(data.patient_code || d.id);
-        const name = String(data.full_name || data.name || 'Patient');
-        byId.set(code, {
-          patientId: data.patient_code ? normalizePatientId(data.patient_code) : d.id,
+        const rawCode =
+          typeof data.patient_code === 'string' && data.patient_code.trim()
+            ? normalizePatientId(data.patient_code)
+            : typeof data.patientId === 'string' && data.patientId.trim()
+              ? normalizePatientId(data.patientId)
+              : '';
+        const formattedPatientId =
+          (rawCode && isValidPatientIdFormat(rawCode) ? rawCode : '') ||
+          allocationByUid.get(d.id) ||
+          '';
+        const dedupeKey = formattedPatientId || `uid:${d.id}`;
+        const name = String(data.full_name || data.fullName || data.name || 'Patient').trim() || 'Patient';
+        byId.set(dedupeKey, {
+          // Never expose a raw Firebase Auth UID as a Patient ID.
+          patientId: formattedPatientId,
           uid: d.id,
           fullName: name,
           email: data.email ? String(data.email) : undefined,

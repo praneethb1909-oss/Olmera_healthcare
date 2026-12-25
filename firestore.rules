@@ -387,7 +387,7 @@ service cloud.firestore {
         request.resource.data.createdBy == request.auth.uid &&
         request.resource.data.memberIds.size() >= 2 &&
         request.resource.data.memberIds.size() <= 3 &&
-        request.resource.data.schemaVersion == 2;
+        request.resource.data.schemaVersion in [2, 3];
       allow update: if isSignedIn() &&
         request.auth.uid in resource.data.memberIds &&
         request.resource.data.patientId == resource.data.patientId &&
@@ -395,7 +395,7 @@ service cloud.firestore {
         request.resource.data.createdBy == resource.data.createdBy &&
         request.resource.data.schemaVersion == resource.data.schemaVersion &&
         (
-          // Metadata/room-key refresh that preserves the existing membership set
+          // Metadata refresh that preserves the existing membership set
           (
             request.resource.data.memberIds == resource.data.memberIds &&
             request.resource.data.juniorDoctorId == resource.data.juniorDoctorId
@@ -419,11 +419,12 @@ service cloud.firestore {
           request.auth.uid in get(/databases/$(database)/documents/care_team_chats/$(teamId)).data.memberIds &&
           request.resource.data.senderId == request.auth.uid &&
           request.resource.data.teamId == teamId &&
-          request.resource.data.content == '[E2EE]';
+          request.resource.data.content is string &&
+          request.resource.data.content.size() <= 10000;
         allow update, delete: if false;
       }
 
-      // Encrypted ciphertext chunks fallback (strictly same member-only isolation, immutable)
+      // Attachment chunks fallback (strictly same member-only isolation, immutable)
       match /attachment_chunks/{chunkId} {
         allow read: if isSignedIn() &&
           request.auth.uid in get(/databases/$(database)/documents/care_team_chats/$(teamId)).data.memberIds;

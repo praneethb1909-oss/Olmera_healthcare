@@ -247,12 +247,35 @@ export function Dashboard({ onBookNew }: DashboardProps) {
       for (const appointmentDoc of querySnapshot.docs) {
         const aptData = appointmentDoc.data();
 
-        let doctorData = { name: 'Specialist Physician', specialization: 'General Medicine' };
+        let doctorData: { name: string; specialization: string } = {
+          name:
+            (typeof aptData.doctor_name === 'string' && aptData.doctor_name.trim()) ||
+            'Specialist Physician',
+          specialization:
+            (typeof aptData.specialization === 'string' && aptData.specialization.trim()) ||
+            'General Medicine',
+        };
         if (aptData.doctor_id) {
           try {
             const doctorDoc = await getDoc(doc(db, 'doctors', aptData.doctor_id));
             if (doctorDoc.exists()) {
-              doctorData = doctorDoc.data() as any;
+              const rawDoc = doctorDoc.data() as Record<string, unknown>;
+              const resolvedName = [
+                rawDoc.name,
+                rawDoc.fullName,
+                rawDoc.full_name,
+                rawDoc.displayName,
+                aptData.doctor_name,
+              ].find((v): v is string => typeof v === 'string' && v.trim().length > 0);
+              const resolvedSpec = [
+                rawDoc.specialization,
+                rawDoc.specialty,
+                aptData.specialization,
+              ].find((v): v is string => typeof v === 'string' && v.trim().length > 0);
+              doctorData = {
+                name: resolvedName ? resolvedName.trim() : doctorData.name,
+                specialization: resolvedSpec ? resolvedSpec.trim() : doctorData.specialization,
+              };
             }
           } catch (e) {
             console.warn('Could not fetch doctor doc', e);
@@ -999,12 +1022,14 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
                               aria-hidden="true"
                               className="w-11 h-11 bg-[var(--color-primary-subtle)] text-[var(--color-primary)] rounded-xl flex items-center justify-center font-display font-semibold text-base shrink-0 border border-[var(--color-line)]"
                             >
-                              {apt.doctor.name?.replace(/^Dr\.?\s*/i, '')?.[0] || apt.doctor.name?.[0] || 'D'}
+                              {(apt.doctor.name?.trim() || 'Specialist Physician')
+                                .replace(/^Dr\.?\s*/i, '')[0]
+                                ?.toUpperCase() || 'D'}
                             </div>
                             <div className="flex-1 space-y-1 min-w-0">
                               <div className="flex flex-wrap items-center gap-2 min-w-0">
                                 <h3 className="text-base font-display font-semibold text-[var(--color-ink)] leading-snug">
-                                  {apt.doctor.name}
+                                  {apt.doctor.name?.trim() || 'Specialist Physician'}
                                 </h3>
                                 <span
                                   className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold capitalize whitespace-nowrap inline-flex items-center gap-1 shrink-0 ${getStatusColor(apt.status)}`}

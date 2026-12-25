@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
-  ShieldCheck, Lock, Send, Paperclip, Download, Plus, X, Eye,
+  ShieldCheck, Send, Paperclip, Download, Plus, X, Eye, ArrowLeft,
   Users, Search, AlertTriangle, FileText, Loader2, Stethoscope, User, Image as ImageIcon,
-  Phone, Video, VideoOff, Mic, MicOff, PhoneOff, MessageSquare, UserPlus, KeyRound, RefreshCw
+  Phone, Video, VideoOff, Mic, MicOff, PhoneOff, MessageSquare, UserPlus, ChevronDown
 } from 'lucide-react';
 import { collection, getDocs, limit, query, where } from 'firebase/firestore';
 import { db, isFirebaseConfigured } from '../../lib/firebase';
@@ -13,11 +13,10 @@ import {
   careTeamChatService,
   CareTeamMember,
   CareTeamMemberRole,
-  DecryptedCareTeamMessage,
-  DecryptedCareTeamRoom,
+  CareTeamMessageView,
+  CareTeamRoomView,
   formatAttachmentSize,
   validateAttachmentFile,
-  type IdentityStatus,
 } from '../../services/security/careTeamChatService';
 import {
   listPatientDirectory,
@@ -36,20 +35,20 @@ const PORTAL_META: Record<
 > = {
   patient: {
     title: 'My Care Team Chat',
-    subtitle: 'Private, end-to-end encrypted messaging with your assigned junior and senior doctors.',
-    badge: 'Patient Portal · Isolated',
+    subtitle: 'Private care team messaging with your assigned junior and senior doctors.',
+    badge: 'Patient Portal',
     emptyHint: 'Only conversations where you are the assigned patient appear here.',
   },
   junior_resident: {
     title: 'Resident Care Team Chat',
-    subtitle: 'Encrypted clinical collaboration with your supervising consultant and assigned patients.',
-    badge: 'Junior Doctor Portal · Isolated',
+    subtitle: 'Direct clinical collaboration with your supervising consultant and assigned patients.',
+    badge: 'Junior Doctor Portal',
     emptyHint: 'Only care teams assigned to your resident account are visible here.',
   },
   senior_consultant: {
     title: 'Consultant Care Team Chat',
-    subtitle: 'End-to-end encrypted supervision and patient communication across your care teams.',
-    badge: 'Senior Doctor Portal · Isolated',
+    subtitle: 'Direct supervision and patient communication across your care teams.',
+    badge: 'Senior Doctor Portal',
     emptyHint: 'Only care teams under your direct supervision appear here.',
   },
 };
@@ -118,21 +117,13 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
     user?.displayName || (user?.email ? user.email.split('@')[0] : ROLE_LABELS[portalRole]);
   const meta = PORTAL_META[portalRole];
 
-  const [identityReady, setIdentityReady] = useState(false);
-  const [identityStatus, setIdentityStatus] = useState<IdentityStatus | null>(null);
-  const [showKeyModal, setShowKeyModal] = useState(false);
-  const [keyModalMode, setKeyModalMode] = useState<'backup' | 'restore'>('backup');
-  const [keyPassphrase, setKeyPassphrase] = useState('');
-  const [keyActionBusy, setKeyActionBusy] = useState(false);
-  const [keyActionError, setKeyActionError] = useState<string | null>(null);
-  const [resyncingRoom, setResyncingRoom] = useState(false);
-  const [refreshTick, setRefreshTick] = useState(0);
-  const [rooms, setRooms] = useState<DecryptedCareTeamRoom[]>([]);
+  const [rooms, setRooms] = useState<CareTeamRoomView[]>([]);
   const [roomsLoading, setRoomsLoading] = useState(true);
   const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
+  const [mobileShowThread, setMobileShowThread] = useState(false);
   const [roomSearch, setRoomSearch] = useState('');
 
-  const [messages, setMessages] = useState<DecryptedCareTeamMessage[]>([]);
+  const [messages, setMessages] = useState<CareTeamMessageView[]>([]);
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [draftText, setDraftText] = useState('');
   const [draftKind, setDraftKind] = useState<'text' | 'clinical_note'>('text');
@@ -177,30 +168,9 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  // 1. Initialize ECDH identity key pair & detect cross-origin/device key drift
+  // 1. Subscribe strictly to rooms matching (currentUid AND portalRole)
   useEffect(() => {
     if (!currentUid) return;
-    let active = true;
-    careTeamChatService
-      .getIdentityStatus(currentUid)
-      .then((status) => {
-        if (!active) return;
-        setIdentityStatus(status);
-        setIdentityReady(true);
-      })
-      .catch((err) => {
-        if (active) {
-          setErrorBanner(err instanceof Error ? err.message : 'Unable to initialize end-to-end encryption keys.');
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [currentUid, refreshTick]);
-
-  // 2. Subscribe strictly to rooms matching (currentUid AND portalRole)
-  useEffect(() => {
-    if (!currentUid || !identityReady) return;
     setRoomsLoading(true);
     const unsub = careTeamChatService.subscribeRooms(
       currentUid,
@@ -218,11 +188,11 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
       }
     );
     return () => unsub();
-  }, [currentUid, portalRole, identityReady, refreshTick]);
+  }, [currentUid, portalRole]);
 
-  // 3. Subscribe strictly to messages in the active authorized room
+  // 2. Subscribe strictly to messages in the active authorized room
   useEffect(() => {
-    if (!selectedRoomId || !currentUid || !identityReady) {
+    if (!selectedRoomId || !currentUid) {
       setMessages([]);
       return;
     }
@@ -241,7 +211,7 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
       }
     );
     return () => unsub();
-  }, [selectedRoomId, currentUid, portalRole, identityReady, refreshTick]);
+  }, [selectedRoomId, currentUid, portalRole]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -266,7 +236,7 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
               uid: entry.uid,
               name: entry.fullName,
               role: 'patient',
-              detail: entry.patientId,
+              detail: entry.patientId || 'ID pending',
             });
           }
         });
@@ -289,7 +259,7 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
         if (!cancelled) {
           const list = Array.from(seen.values()).sort((a, b) => a.name.localeCompare(b.name));
           setPatients(list);
-          if (!selectedPatientUid && list[0]) setSelectedPatientUid(list[0].uid);
+          setSelectedPatientUid((prev) => prev || list[0]?.uid || '');
         }
       } catch {
         // Non-fatal: doctor can still enter Patient ID manually
@@ -299,7 +269,7 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
     return () => {
       cancelled = true;
     };
-  }, [showNewModal, portalRole, currentUid, currentName, user?.email, selectedPatientUid]);
+  }, [showNewModal, portalRole, currentUid, currentName, user?.email]);
 
   // Real-time Patient ID validation & name lookup when typing manually
   useEffect(() => {
@@ -342,11 +312,11 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
     );
   }, [patients, patientDropdownSearch]);
 
-  // Care-team membership, the Firestore/Storage security rules (`request.auth.uid in memberIds`)
-  // and the E2EE public-key registry (`care_team_keys/{uid}`) are all keyed by the participant's
-  // authenticated Firebase UID. The local doctor store uses demo document ids that never match a
-  // live account, so whenever Firebase is configured the directory is resolved from the
-  // signed-in-readable `doctors` collection, where each record links to its account via `user_id`.
+  // Care-team membership and Firestore/Storage security rules (`request.auth.uid in memberIds`)
+  // are keyed by the participant's authenticated Firebase UID. The local doctor store uses demo
+  // document ids that never match a live account, so whenever Firebase is configured the directory
+  // is resolved from the signed-in-readable `doctors` collection, where each record links to its
+  // account via `user_id`.
   const [doctorCandidates, setDoctorCandidates] = useState<{
     seniors: ParticipantCandidate[];
     juniors: ParticipantCandidate[];
@@ -367,7 +337,7 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
           const isJunior = String(data.hierarchyRole || '').toLowerCase() === 'junior_resident';
           const candidate: ParticipantCandidate = {
             uid,
-            name: String(data.name || data.full_name || `Doctor ${uid.slice(0, 6)}`),
+            name: String(data.name || data.fullName || data.full_name || `Doctor ${uid.slice(0, 6)}`),
             role: isJunior ? 'junior_resident' : 'senior_consultant',
             detail: String(data.specialization || data.department || 'Care Team'),
           };
@@ -497,86 +467,15 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
       setRooms((prev) => prev.map((r) => (r.id === room.id ? room : r)));
       closeJuniorModal();
       setStatusBanner(
-        `${candidate.name} joined the care team. ${sharedMessageCount} earlier message${
+        `${candidate.name} joined the care team and can now view all ${sharedMessageCount} earlier message${
           sharedMessageCount === 1 ? '' : 's'
-        } and all shared files were re-encrypted for them, so care continues seamlessly.`
+        } and shared files.`
       );
       setTimeout(() => setStatusBanner(null), 7000);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Unable to add the junior doctor.');
     } finally {
       setAddingJunior(false);
-    }
-  };
-
-  const handleKeyModalSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!currentUid) return;
-    setKeyActionBusy(true);
-    setKeyActionError(null);
-    try {
-      if (keyModalMode === 'backup') {
-        await careTeamChatService.backupIdentityWithPassphrase(currentUid, keyPassphrase);
-        const nextStatus = await careTeamChatService.getIdentityStatus(currentUid);
-        setIdentityStatus(nextStatus);
-        setShowKeyModal(false);
-        setKeyPassphrase('');
-        setStatusBanner('Encrypted key backup saved. Use this passphrase to unlock your chats on any device or browser.');
-      } else {
-        const nextStatus = await careTeamChatService.restoreIdentityWithPassphrase(currentUid, keyPassphrase);
-        setIdentityStatus(nextStatus);
-        setShowKeyModal(false);
-        setKeyPassphrase('');
-        setRefreshTick((t) => t + 1);
-        setStatusBanner('Encryption key restored! Your care team threads are unlocking now.');
-      }
-      setTimeout(() => setStatusBanner(null), 6000);
-    } catch (err) {
-      setKeyActionError(err instanceof Error ? err.message : 'Key action failed.');
-    } finally {
-      setKeyActionBusy(false);
-    }
-  };
-
-  const handleRotateKey = async () => {
-    if (!currentUid) return;
-    const confirmed = window.confirm(
-      'Promote this device’s key as your active Care Team encryption key? Earlier rooms locked on this device can be unlocked when the other member clicks "Re-sync Keys" on their device.'
-    );
-    if (!confirmed) return;
-    setKeyActionBusy(true);
-    setErrorBanner(null);
-    try {
-      const nextStatus = await careTeamChatService.rotateIdentityKeyToThisDevice(currentUid);
-      setIdentityStatus(nextStatus);
-      setRefreshTick((t) => t + 1);
-      setStatusBanner('This device’s key is now active. Ask your care team member to click "Re-sync Keys" to unlock older messages.');
-      setTimeout(() => setStatusBanner(null), 7000);
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Failed to rotate device key.');
-    } finally {
-      setKeyActionBusy(false);
-    }
-  };
-
-  const handleResyncRoomKeys = async () => {
-    if (!selectedRoom || !currentUid) return;
-    setResyncingRoom(true);
-    setErrorBanner(null);
-    try {
-      const { resyncedCount } = await careTeamChatService.resyncRoomKeysForMembers({
-        teamId: selectedRoom.id,
-        actorUid: currentUid,
-        actorRole: portalRole,
-      });
-      setStatusBanner(
-        `Re-synced encryption keys for ${resyncedCount} care team member${resyncedCount === 1 ? '' : 's'}. They can now decrypt this thread on their current device.`
-      );
-      setTimeout(() => setStatusBanner(null), 6000);
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Could not re-sync room keys.');
-    } finally {
-      setResyncingRoom(false);
     }
   };
 
@@ -602,24 +501,24 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
     if (!draftText.trim() && !draftFile) return;
 
     setSending(true);
-    setSendStage(draftFile ? 'Encrypting file…' : 'Sending…');
+    setSendStage(draftFile ? 'Uploading file…' : 'Sending…');
     setErrorBanner(null);
     try {
-      const sent = await careTeamChatService.sendEncryptedMessage({
+      const sent = await careTeamChatService.sendMessage({
         teamId: selectedRoom.id,
         senderUid: currentUid,
         senderRole: portalRole,
         text: draftText.trim(),
         kind: portalRole === 'patient' ? 'text' : draftKind,
         attachmentFile: draftFile,
-        onStageChange: setSendStage,
+        onProgress: setSendStage,
       });
       setMessages((prev) => (prev.some((m) => m.id === sent.id) ? prev : [...prev, sent]));
       setDraftText('');
       setDraftFile(null);
       setDraftKind('text');
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Failed to encrypt and send message.');
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to send message.');
     } finally {
       setSending(false);
       setSendStage('');
@@ -633,12 +532,12 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
     setPreviewAttachment(null);
   };
 
-  const handlePreviewAttachment = async (msg: DecryptedCareTeamMessage) => {
+  const handlePreviewAttachment = async (msg: CareTeamMessageView) => {
     if (!selectedRoom || !msg.payload?.attachment || !currentUid) return;
     setDownloadingId(msg.id);
     setErrorBanner(null);
     try {
-      const { blobUrl } = await careTeamChatService.downloadAndDecryptAttachment({
+      const { blobUrl } = await careTeamChatService.downloadAttachment({
         teamId: selectedRoom.id,
         uid: currentUid,
         portalRole,
@@ -656,18 +555,18 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
         });
       }
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Failed to decrypt attachment.');
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to open attachment.');
     } finally {
       setDownloadingId(null);
     }
   };
 
-  const handleDownloadAttachment = async (msg: DecryptedCareTeamMessage) => {
+  const handleDownloadAttachment = async (msg: CareTeamMessageView) => {
     if (!selectedRoom || !msg.payload?.attachment || !currentUid) return;
     setDownloadingId(msg.id);
     setErrorBanner(null);
     try {
-      const { blobUrl } = await careTeamChatService.downloadAndDecryptAttachment({
+      const { blobUrl } = await careTeamChatService.downloadAttachment({
         teamId: selectedRoom.id,
         uid: currentUid,
         portalRole,
@@ -685,7 +584,7 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
         setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
       }
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Failed to decrypt attachment.');
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to download attachment.');
     } finally {
       setDownloadingId(null);
     }
@@ -756,16 +655,17 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
 
       setRooms((prev) => [created, ...prev.filter((r) => r.id !== created.id)]);
       setSelectedRoomId(created.id);
+      setMobileShowThread(true);
       setShowNewModal(false);
       setSubject('');
       setCareContext('');
       setManualPatientId('');
       setManualLookup(null);
       setPatientDropdownSearch('');
-      setStatusBanner('Encrypted care team channel created with a unique 256-bit room key.');
+      setStatusBanner('Care team chat created. Only assigned members can view this conversation.');
       setTimeout(() => setStatusBanner(null), 5000);
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Unable to create encrypted care team chat.');
+      setErrorBanner(err instanceof Error ? err.message : 'Unable to create care team chat.');
     } finally {
       setCreating(false);
     }
@@ -785,18 +685,18 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
   return (
     <div className="space-y-5 font-ui text-[var(--color-ink)] max-w-[1400px] mx-auto pb-12">
       {/* Header Banner */}
-      <section className="card-olmera p-5 sm:p-6 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <section className="card-olmera p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-1.5 min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--color-primary-subtle)] text-[var(--color-primary)] border border-[var(--color-primary)]/20">
-              <ShieldCheck size={13} aria-hidden="true" />
-              End-to-End Encrypted · AES-256-GCM
+              <MessageSquare size={13} aria-hidden="true" />
+              Care Team Messaging
             </span>
             <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[var(--color-surface-subtle)] text-[var(--color-muted)] border border-[var(--color-line)]">
               {meta.badge}
             </span>
           </div>
-          <h1 className="text-2xl sm:text-3xl font-display font-semibold text-[var(--color-ink)]">
+          <h1 className="text-xl sm:text-3xl font-display font-semibold text-[var(--color-ink)]">
             {meta.title}
           </h1>
           <p className="text-xs sm:text-sm text-[var(--color-muted)] max-w-2xl">
@@ -804,74 +704,15 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setKeyActionError(null);
-              setKeyPassphrase('');
-              setKeyModalMode(identityStatus?.keyDriftDetected && identityStatus?.hasBackup ? 'restore' : 'backup');
-              setShowKeyModal(true);
-            }}
-            className={`btn-outline px-3.5 py-2.5 text-xs font-semibold inline-flex items-center justify-center gap-1.5 min-h-[44px] ${
-              identityStatus?.keyDriftDetected ? 'border-amber-500/60 text-amber-700 dark:text-amber-300' : ''
-            }`}
-          >
-            <KeyRound size={15} />
-            <span>{identityStatus?.hasBackup ? 'Key Backup' : 'Set Up Key Backup'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowNewModal(true)}
-            className="btn-primary px-4 py-2.5 text-xs font-semibold inline-flex items-center justify-center gap-2 shrink-0 min-h-[44px]"
-          >
-            <Plus size={16} />
-            <span>New Care Team</span>
-          </button>
-        </div>
-      </section>
-
-      {identityStatus?.keyDriftDetected && (
-        <div
-          role="alert"
-          className="px-4 py-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300/80 dark:border-amber-800 text-xs sm:text-sm text-amber-900 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        <button
+          type="button"
+          onClick={() => setShowNewModal(true)}
+          className="btn-primary px-4 py-2.5 text-xs font-semibold inline-flex items-center justify-center gap-2 shrink-0 min-h-[44px] w-full sm:w-auto"
         >
-          <div className="flex items-start gap-2.5">
-            <KeyRound size={17} className="shrink-0 mt-0.5" />
-            <div>
-              <p className="font-semibold">Different encryption key detected on this browser</p>
-              <p className="text-xs opacity-90 mt-0.5">
-                Your existing rooms were encrypted on another device or origin (for example, localhost or a previous browser). Your messages are safe and have not been tampered with.
-              </p>
-            </div>
-          </div>
-          <div className="flex flex-wrap gap-2 shrink-0">
-            {identityStatus.hasBackup && (
-              <button
-                type="button"
-                onClick={() => {
-                  setKeyActionError(null);
-                  setKeyPassphrase('');
-                  setKeyModalMode('restore');
-                  setShowKeyModal(true);
-                }}
-                className="btn-primary px-3.5 py-2 text-xs font-semibold min-h-[40px]"
-              >
-                Restore Backup
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={keyActionBusy}
-              onClick={handleRotateKey}
-              className="btn-outline px-3.5 py-2 rounded-xl text-xs font-semibold min-h-[40px] disabled:opacity-60"
-            >
-              Use This Device Key
-            </button>
-          </div>
-        </div>
-      )}
+          <Plus size={16} />
+          <span>New Care Team</span>
+        </button>
+      </section>
 
       {errorBanner && (
         <div
@@ -904,11 +745,15 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
         </div>
       )}
 
-      {/* Main Split Workspace */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+      {/* Main Responsive Workspace (single pane on mobile, split pane on desktop) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 items-stretch">
         {/* Left: Authorized Care Teams List */}
-        <aside className="lg:col-span-4 card-olmera p-4 flex flex-col gap-3 min-h-[420px] max-h-[680px]">
-          <div className="relative">
+        <aside
+          className={`lg:col-span-4 card-olmera p-4 flex-col gap-3 min-h-[380px] h-[calc(100dvh-16rem)] sm:h-[620px] max-h-[680px] ${
+            mobileShowThread && selectedRoom ? 'hidden lg:flex' : 'flex'
+          }`}
+        >
+          <div className="relative shrink-0">
             <Search
               size={15}
               aria-hidden="true"
@@ -920,15 +765,15 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
               onChange={(e) => setRoomSearch(e.target.value)}
               placeholder="Search your care teams..."
               aria-label="Search care team conversations"
-              className="w-full min-h-[42px] pl-9 pr-3 rounded-xl border border-[var(--color-line)] bg-[var(--color-bg)] text-xs text-[var(--color-ink)] placeholder:text-[var(--color-muted)]/75 focus:outline-none focus:border-[var(--color-primary)]"
+              className="w-full min-h-[44px] pl-9 pr-3 rounded-xl border border-[var(--color-line)] bg-[var(--color-bg)] text-sm sm:text-xs text-[var(--color-ink)] placeholder:text-[var(--color-muted)]/75 focus:outline-none focus:border-[var(--color-primary)]"
             />
           </div>
 
-          <div className="flex-1 overflow-y-auto space-y-2 pr-0.5">
+          <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-0.5">
             {roomsLoading ? (
               <div className="flex flex-col items-center justify-center py-12 text-xs text-[var(--color-muted)] gap-2">
                 <Loader2 size={20} className="animate-spin text-[var(--color-primary)]" />
-                <span>Unlocking encrypted threads…</span>
+                <span>Loading care team threads…</span>
               </div>
             ) : filteredRooms.length === 0 ? (
               <div className="py-12 px-4 text-center rounded-2xl bg-[var(--color-bg)] border border-dashed border-[var(--color-line)] space-y-2">
@@ -945,8 +790,11 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                   <button
                     key={room.id}
                     type="button"
-                    onClick={() => setSelectedRoomId(room.id)}
-                    className={`w-full p-3.5 rounded-2xl border text-left transition-colors space-y-1.5 ${
+                    onClick={() => {
+                      setSelectedRoomId(room.id);
+                      setMobileShowThread(true);
+                    }}
+                    className={`w-full p-3.5 rounded-2xl border text-left transition-colors space-y-1.5 min-h-[44px] ${
                       selected
                         ? 'bg-[var(--color-primary-subtle)] border-[var(--color-primary)]'
                         : 'bg-[var(--color-bg)] border-[var(--color-line)] hover:border-[var(--color-primary)]/60'
@@ -956,7 +804,7 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                       <p className="font-display font-semibold text-sm text-[var(--color-ink)] leading-snug">
                         {room.metadata.subject}
                       </p>
-                      <Lock size={13} aria-hidden="true" className="text-[var(--color-primary)] shrink-0 mt-0.5" />
+                      <MessageSquare size={14} aria-hidden="true" className="text-[var(--color-primary)] shrink-0 mt-0.5" />
                     </div>
                     <p className="text-[11px] font-medium text-[var(--color-primary)]">
                       {room.metadata.department}
@@ -971,15 +819,6 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                         </span>
                       ))}
                     </div>
-                    {room.keyMismatch ? (
-                      <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-                        Encrypted on another device · Unlock needed
-                      </p>
-                    ) : room.tampered ? (
-                      <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
-                        Metadata authentication warning
-                      </p>
-                    ) : null}
                   </button>
                 );
               })
@@ -987,63 +826,62 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
           </div>
         </aside>
 
-        {/* Right: Active Encrypted Conversation */}
-        <section className="lg:col-span-8 card-olmera flex flex-col min-h-[500px] max-h-[680px] overflow-hidden">
+        {/* Right: Active Conversation */}
+        <section
+          className={`lg:col-span-8 card-olmera flex-col min-h-[460px] h-[calc(100dvh-13rem)] sm:h-[620px] max-h-[680px] overflow-hidden ${
+            mobileShowThread && selectedRoom ? 'flex' : 'hidden lg:flex'
+          }`}
+        >
           {!selectedRoom ? (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-2">
               <div className="w-12 h-12 rounded-2xl bg-[var(--color-primary-subtle)] text-[var(--color-primary)] border border-[var(--color-line)] flex items-center justify-center">
-                <Lock size={22} />
+                <MessageSquare size={22} />
               </div>
               <h2 className="font-display text-lg font-semibold text-[var(--color-ink)]">
-                Select an encrypted care team
+                Select a care team conversation
               </h2>
               <p className="text-xs sm:text-sm text-[var(--color-muted)] max-w-md">
-                Messages, attachments, and conversation metadata are encrypted inside your browser with a unique 256-bit key shared exclusively with the members of that care team.
+                Conversations stay restricted strictly to assigned team members — your patient, junior doctor, and supervising consultant.
               </p>
             </div>
           ) : (
             <>
               {/* Active Room Header */}
-              <header className="p-4 sm:p-5 border-b border-[var(--color-line)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="font-display text-lg font-semibold text-[var(--color-ink)] truncate">
-                      {selectedRoom.metadata.subject}
-                    </h2>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[var(--color-primary-subtle)] text-[var(--color-primary)]">
-                      {selectedRoom.metadata.department}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--color-muted)]">
-                    {Object.values(selectedRoom.members).map((m) => (
-                      <span key={m.uid} className="inline-flex items-center gap-1 whitespace-nowrap">
-                        {m.role === 'patient' ? (
-                          <User size={12} className="text-[var(--color-primary)]" />
-                        ) : (
-                          <Stethoscope size={12} className="text-[var(--color-primary)]" />
-                        )}
-                        <strong className="font-medium text-[var(--color-ink)]">{m.displayName}</strong>
-                        <span>({ROLE_LABELS[m.role]})</span>
+              <header className="shrink-0 p-3.5 sm:p-5 border-b border-[var(--color-line)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setMobileShowThread(false)}
+                    aria-label="Back to conversations"
+                    className="lg:hidden min-w-[44px] min-h-[44px] rounded-xl border border-[var(--color-line)] bg-[var(--color-bg)] text-[var(--color-ink)] inline-flex items-center justify-center shrink-0"
+                  >
+                    <ArrowLeft size={18} />
+                  </button>
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="font-display text-base sm:text-lg font-semibold text-[var(--color-ink)] truncate">
+                        {selectedRoom.metadata.subject}
+                      </h2>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[var(--color-primary-subtle)] text-[var(--color-primary)]">
+                        {selectedRoom.metadata.department}
                       </span>
-                    ))}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[var(--color-muted)]">
+                      {Object.values(selectedRoom.members).map((m) => (
+                        <span key={m.uid} className="inline-flex items-center gap-1 whitespace-nowrap">
+                          {m.role === 'patient' ? (
+                            <User size={12} className="text-[var(--color-primary)]" />
+                          ) : (
+                            <Stethoscope size={12} className="text-[var(--color-primary)]" />
+                          )}
+                          <strong className="font-medium text-[var(--color-ink)]">{m.displayName}</strong>
+                          <span className="hidden sm:inline">({ROLE_LABELS[m.role]})</span>
+                        </span>
+                      ))}
+                    </div>
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--color-primary)] whitespace-nowrap">
-                    <ShieldCheck size={14} /> Verified E2EE
-                  </span>
-                  {!selectedRoom.keyMismatch && !selectedRoom.tampered && (
-                    <button
-                      type="button"
-                      disabled={resyncingRoom}
-                      onClick={handleResyncRoomKeys}
-                      className="btn-outline min-h-[44px] px-3 inline-flex items-center gap-1.5 text-[11px] font-semibold disabled:opacity-60"
-                      title="Re-wrap this room key for teammates who switched browsers or devices"
-                    >
-                      <RefreshCw size={14} className={resyncingRoom ? 'animate-spin' : ''} />
-                      <span className="hidden sm:inline">{resyncingRoom ? 'Re-syncing…' : 'Re-sync Keys'}</span>
-                    </button>
-                  )}
                   {canAddJunior && (
                     <button
                       type="button"
@@ -1063,7 +901,7 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                     type="button"
                     onClick={() => startCall('voice')}
                     className="btn-outline min-h-[44px] min-w-[44px] px-3 inline-flex items-center justify-center gap-1.5 text-[11px] font-semibold"
-                    aria-label="Start encrypted voice call"
+                    aria-label="Start voice call"
                     title="Voice call"
                   >
                     <Phone size={15} />
@@ -1073,7 +911,7 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                     type="button"
                     onClick={() => startCall('video')}
                     className="btn-outline min-h-[44px] min-w-[44px] px-3 inline-flex items-center justify-center gap-1.5 text-[11px] font-semibold"
-                    aria-label="Start encrypted video call"
+                    aria-label="Start video call"
                     title="Video call"
                   >
                     <Video size={15} />
@@ -1168,7 +1006,7 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                   </div>
 
                   <p className="text-[11px] text-[var(--color-muted)] text-center max-w-sm">
-                    This call stays inside your encrypted care team workspace. Switch back to chat at any time without ending the call.
+                    This call stays inside your care team workspace. Switch back to chat at any time without ending the call.
                   </p>
                 </div>
               ) : (
@@ -1191,51 +1029,16 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                   )}
 
               {/* Message Feed */}
-              <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3 bg-[var(--color-bg)]/60">
-                {selectedRoom.keyMismatch && (
-                  <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300/80 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 space-y-2">
-                    <p className="font-semibold flex items-center gap-2">
-                      <KeyRound size={15} className="shrink-0" />
-                      This conversation is locked on this browser
-                    </p>
-                    <p className="leading-relaxed opacity-90">
-                      These messages were encrypted with a key stored on a different browser, device, or origin (for example, localhost vs. production). They have <strong>not</strong> been tampered with. To unlock them here: restore your Key Backup, or ask the other member to open this chat on their original device and click <strong>Re-sync Keys</strong>.
-                    </p>
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setKeyActionError(null);
-                          setKeyPassphrase('');
-                          setKeyModalMode(identityStatus?.hasBackup ? 'restore' : 'backup');
-                          setShowKeyModal(true);
-                        }}
-                        className="btn-primary px-3.5 py-2 text-xs font-semibold min-h-[38px]"
-                      >
-                        {identityStatus?.hasBackup ? 'Restore Key Backup' : 'Manage Key Backup'}
-                      </button>
-                      {identityStatus?.keyDriftDetected && (
-                        <button
-                          type="button"
-                          disabled={keyActionBusy}
-                          onClick={handleRotateKey}
-                          className="btn-outline px-3.5 py-2 rounded-xl text-xs font-semibold min-h-[38px]"
-                        >
-                          Use This Device Key
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )}
+              <div className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-5 space-y-3 bg-[var(--color-bg)]/60">
                 {messagesLoading ? (
                   <div className="flex items-center justify-center py-12 gap-2 text-xs text-[var(--color-muted)]">
                     <Loader2 size={18} className="animate-spin text-[var(--color-primary)]" />
-                    <span>Decrypting messages locally…</span>
+                    <span>Loading messages…</span>
                   </div>
                 ) : messages.length === 0 ? (
                   <div className="text-center py-12 text-xs text-[var(--color-muted)] space-y-1">
                     <p className="font-medium text-[var(--color-ink)]">No messages yet</p>
-                    <p>Start a private, encrypted conversation with this care team.</p>
+                    <p>Start a conversation with this care team.</p>
                   </div>
                 ) : (
                   messages.map((msg) => {
@@ -1243,21 +1046,19 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                     return (
                       <div key={msg.id} className={`flex ${isSelf ? 'justify-end' : 'justify-start'}`}>
                         <div
-                          className={`max-w-[85%] sm:max-w-[72%] rounded-2xl px-4 py-3 text-xs sm:text-sm space-y-1.5 border ${
-                            msg.keyMismatch
-                              ? 'bg-amber-50 dark:bg-amber-950/35 border-amber-300/80 dark:border-amber-800 text-amber-900 dark:text-amber-200'
-                              : msg.decryptionError
-                              ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                          className={`max-w-[88%] sm:max-w-[74%] rounded-2xl px-3.5 sm:px-4 py-2.5 sm:py-3 text-sm space-y-1.5 border ${
+                            msg.isLegacyEncrypted
+                              ? 'bg-[var(--color-surface-subtle)] border-[var(--color-line)] text-[var(--color-muted)] italic'
                               : isSelf
                               ? 'bg-[var(--color-primary)] text-white border-[var(--color-primary)]'
                               : 'bg-[var(--color-surface)] text-[var(--color-ink)] border-[var(--color-line)]'
                           }`}
                         >
                           <div className="flex items-center justify-between gap-3 text-[10px] opacity-80">
-                            <span className="font-semibold">
+                            <span className="font-semibold not-italic">
                               {isSelf ? 'You' : msg.senderName} · {ROLE_LABELS[msg.senderRole]}
                             </span>
-                            <span className="tabular-nums">
+                            <span className="tabular-nums not-italic">
                               {new Date(msg.createdAt).toLocaleTimeString([], {
                                 hour: '2-digit',
                                 minute: '2-digit',
@@ -1265,9 +1066,9 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                             </span>
                           </div>
 
-                          {msg.decryptionError ? (
-                            <p className="text-xs font-medium inline-flex items-center gap-1.5">
-                              <AlertTriangle size={14} /> {msg.decryptionError}
+                          {msg.isLegacyEncrypted ? (
+                            <p className="text-xs leading-relaxed">
+                              {msg.legacyNotice || 'Previous encrypted message.'}
                             </p>
                           ) : (
                             <>
@@ -1308,7 +1109,7 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                                       <div className="min-w-0">
                                         <p className="text-xs font-medium truncate">{att.fileName}</p>
                                         <p className="text-[10px] opacity-75">
-                                          {isPdf ? 'PDF Document' : isImage ? 'Encrypted Image' : 'Encrypted File'} · {formatAttachmentSize(att.sizeBytes)}
+                                          {isPdf ? 'PDF Document' : isImage ? 'Image' : 'File'} · {formatAttachmentSize(att.sizeBytes)}
                                         </p>
                                       </div>
                                     </div>
@@ -1319,12 +1120,12 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                                           disabled={downloadingId === msg.id}
                                           onClick={() => handlePreviewAttachment(msg)}
                                           aria-label={`Preview ${att.fileName}`}
-                                          title="Preview decrypted image"
-                                          className={`min-w-[34px] min-h-[34px] rounded-lg inline-flex items-center justify-center transition-colors ${
+                                          title="Preview image"
+                                          className={`min-w-[36px] min-h-[36px] rounded-lg inline-flex items-center justify-center transition-colors ${
                                             isSelf ? 'hover:bg-white/20' : 'hover:bg-[var(--color-surface-subtle)]'
                                           }`}
                                         >
-                                          <Eye size={14} />
+                                          <Eye size={15} />
                                         </button>
                                       )}
                                       <button
@@ -1332,8 +1133,8 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                                         disabled={downloadingId === msg.id}
                                         onClick={() => handleDownloadAttachment(msg)}
                                         aria-label={`Download ${att.fileName}`}
-                                        title="Decrypt & download"
-                                        className={`min-w-[34px] min-h-[34px] rounded-lg inline-flex items-center justify-center transition-colors ${
+                                        title="Download file"
+                                        className={`min-w-[36px] min-h-[36px] rounded-lg inline-flex items-center justify-center transition-colors ${
                                           isSelf ? 'hover:bg-white/20' : 'hover:bg-[var(--color-surface-subtle)]'
                                         }`}
                                       >
@@ -1358,7 +1159,7 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
               </div>
 
               {/* Composer */}
-              <form onSubmit={handleSend} className="p-4 border-t border-[var(--color-line)] bg-[var(--color-surface)] space-y-2.5">
+              <form onSubmit={handleSend} className="shrink-0 p-3 sm:p-4 border-t border-[var(--color-line)] bg-[var(--color-surface)] space-y-2.5">
                 {sending && sendStage && (
                   <div
                     role="status"
@@ -1372,9 +1173,9 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                 {draftFile && (
                   <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--color-primary-subtle)] border border-[var(--color-line)] text-xs text-[var(--color-primary)]">
                     <span className="inline-flex items-center gap-2 truncate">
-                      <Lock size={13} className="shrink-0" />
+                      <Paperclip size={13} className="shrink-0" />
                       <span className="truncate">
-                        Ready to encrypt: {draftFile.name} ({formatAttachmentSize(draftFile.size)})
+                        Ready to send: {draftFile.name} ({formatAttachmentSize(draftFile.size)})
                       </span>
                     </span>
                     <button
@@ -1389,23 +1190,12 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                   </div>
                 )}
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <label className="min-w-[44px] min-h-[44px] rounded-xl border border-[var(--color-line)] bg-[var(--color-bg)] hover:border-[var(--color-primary)] text-[var(--color-ink)] inline-flex items-center justify-center cursor-pointer transition-colors" title="Attach encrypted file — JPG, PNG, WebP, HEIC, PDF, Word, Excel, CSV or TXT up to 10 MB">
-                    <Paperclip size={17} aria-hidden="true" />
-                    <input
-                      type="file"
-                      accept={ALLOWED_CHAT_ATTACHMENT_ACCEPT}
-                      onChange={handleSelectAttachment}
-                      aria-label="Attach encrypted file"
-                      className="sr-only"
-                    />
-                  </label>
-
-                  {portalRole !== 'patient' && (
+                {portalRole !== 'patient' && (
+                  <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => setDraftKind((k) => (k === 'clinical_note' ? 'text' : 'clinical_note'))}
-                      className={`min-h-[44px] px-3 rounded-xl border text-xs font-semibold whitespace-nowrap transition-colors ${
+                      className={`min-h-[34px] px-3 rounded-xl border text-xs font-semibold whitespace-nowrap transition-colors ${
                         draftKind === 'clinical_note'
                           ? 'bg-[var(--color-primary-subtle)] border-[var(--color-primary)] text-[var(--color-primary)]'
                           : 'bg-[var(--color-bg)] border-[var(--color-line)] text-[var(--color-muted)]'
@@ -1413,30 +1203,39 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                     >
                       Clinical Update
                     </button>
-                  )}
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2">
+                  <label className="min-w-[44px] min-h-[44px] shrink-0 rounded-xl border border-[var(--color-line)] bg-[var(--color-bg)] hover:border-[var(--color-primary)] text-[var(--color-ink)] inline-flex items-center justify-center cursor-pointer transition-colors" title="Attach file — JPG, PNG, WebP, HEIC, PDF, Word, Excel, CSV or TXT up to 10 MB">
+                    <Paperclip size={17} aria-hidden="true" />
+                    <input
+                      type="file"
+                      accept={ALLOWED_CHAT_ATTACHMENT_ACCEPT}
+                      onChange={handleSelectAttachment}
+                      aria-label="Attach file"
+                      className="sr-only"
+                    />
+                  </label>
 
                   <input
                     type="text"
                     value={draftText}
                     onChange={(e) => setDraftText(e.target.value)}
-                    placeholder={
-                      selectedRoom.keyMismatch
-                        ? 'Unlock or re-sync encryption key before sending…'
-                        : 'Write an encrypted message to your care team...'
-                    }
-                    aria-label="Encrypted message"
-                    disabled={sending || Boolean(selectedRoom.keyMismatch)}
-                    className="flex-1 min-w-[180px] min-h-[44px] px-4 rounded-xl border border-[var(--color-line)] bg-[var(--color-bg)] text-sm text-[var(--color-ink)] placeholder:text-[var(--color-muted)]/75 focus:outline-none focus:border-[var(--color-primary)] disabled:opacity-60"
+                    placeholder="Write a message to your care team..."
+                    aria-label="Message"
+                    disabled={sending}
+                    className="flex-1 min-w-0 min-h-[44px] px-3.5 sm:px-4 rounded-xl border border-[var(--color-line)] bg-[var(--color-bg)] text-sm text-[var(--color-ink)] placeholder:text-[var(--color-muted)]/75 focus:outline-none focus:border-[var(--color-primary)] disabled:opacity-60"
                   />
 
                   <button
                     type="submit"
-                    disabled={sending || Boolean(selectedRoom.keyMismatch) || (!draftText.trim() && !draftFile)}
-                    aria-label="Send encrypted message"
-                    className="btn-primary min-w-[44px] min-h-[44px] px-4 inline-flex items-center justify-center gap-1.5 text-xs font-semibold disabled:opacity-50"
+                    disabled={sending || (!draftText.trim() && !draftFile)}
+                    aria-label="Send message"
+                    className="btn-primary min-w-[44px] min-h-[44px] shrink-0 px-3.5 sm:px-4 inline-flex items-center justify-center gap-1.5 text-xs font-semibold disabled:opacity-50"
                   >
                     {sending ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
-                    <span className="hidden sm:inline">{sending ? (sendStage || 'Sending…') : 'Send'}</span>
+                    <span className="hidden sm:inline">{sending ? 'Sending…' : 'Send'}</span>
                   </button>
                 </div>
               </form>
@@ -1447,38 +1246,39 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
         </section>
       </div>
 
-      {/* Modal: Create Encrypted Care Team */}
+      {/* Modal: Create Care Team */}
       {showNewModal && (
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="new-care-team-title"
-          className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4 overflow-y-auto"
+          className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4"
         >
-          <div className="card-olmera w-full max-w-lg p-6 sm:p-7 shadow-2xl space-y-4 my-8">
-            <div className="flex items-center justify-between border-b border-[var(--color-line)] pb-3">
-              <div>
-                <h2 id="new-care-team-title" className="text-lg font-display font-semibold text-[var(--color-ink)]">
-                  Start Encrypted Care Team
+          <div className="card-olmera w-full max-w-lg max-h-[calc(100vh-2rem)] flex flex-col overflow-hidden p-0 shadow-2xl min-w-0">
+            <div className="shrink-0 flex items-center justify-between gap-3 px-5 sm:px-6 pt-5 pb-3.5 border-b border-[var(--color-line)] bg-[var(--color-surface)]">
+              <div className="min-w-0">
+                <h2 id="new-care-team-title" className="text-lg font-display font-semibold text-[var(--color-ink)] truncate">
+                  Start Care Team Chat
                 </h2>
                 <p className="text-xs text-[var(--color-muted)]">
-                  Keys are wrapped exclusively for the members selected below.
+                  Only the members selected below can access this conversation.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowNewModal(false)}
                 aria-label="Close modal"
-                className="min-w-[40px] min-h-[40px] rounded-xl inline-flex items-center justify-center text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+                className="min-w-[44px] min-h-[44px] rounded-xl inline-flex items-center justify-center shrink-0 text-[var(--color-muted)] hover:text-[var(--color-ink)] hover:bg-[var(--color-surface-subtle)] transition-colors"
               >
                 <X size={18} />
               </button>
             </div>
 
-            <form onSubmit={handleCreateRoom} className="space-y-3.5 text-xs">
+            <form onSubmit={handleCreateRoom} className="flex flex-col flex-1 min-h-0 overflow-hidden text-xs">
+              <div className="flex-1 overflow-y-auto px-5 sm:px-6 py-4 space-y-3.5 min-h-0">
               <div>
                 <label htmlFor="ct-subject" className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-muted)] block mb-1.5">
-                  Conversation Subject (Encrypted)
+                  Conversation Subject
                 </label>
                 <input
                   id="ct-subject"
@@ -1493,7 +1293,7 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
 
               <div>
                 <label htmlFor="ct-dept" className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-muted)] block mb-1.5">
-                  Department (Encrypted)
+                  Department
                 </label>
                 <input
                   id="ct-dept"
@@ -1506,7 +1306,7 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
               </div>
 
               {portalRole !== 'patient' && (
-                <div className="p-3.5 rounded-2xl bg-[var(--color-bg)] border border-[var(--color-line)] space-y-3">
+                <div className="p-3.5 rounded-2xl bg-[var(--color-bg)] border border-[var(--color-line)] space-y-3 min-w-0">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-muted)]">
                       Select Patient
@@ -1546,7 +1346,7 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                   </div>
 
                   {patientInputMode === 'dropdown' ? (
-                    <div className="space-y-2">
+                    <div className="space-y-2 min-w-0">
                       <div className="relative">
                         <Search
                           size={14}
@@ -1562,25 +1362,32 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                           className="w-full min-h-[40px] pl-9 pr-3 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] text-xs text-[var(--color-ink)]"
                         />
                       </div>
-                      <select
-                        id="ct-patient-select"
-                        required
-                        aria-label="Choose patient from directory"
-                        value={selectedPatientUid}
-                        onChange={(e) => setSelectedPatientUid(e.target.value)}
-                        className="w-full min-h-[44px] px-3 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] text-sm text-[var(--color-ink)]"
-                      >
-                        <option value="">
-                          {filteredPatientCandidates.length === 0
-                            ? 'No matching patients found'
-                            : `Select a patient (${filteredPatientCandidates.length} available)…`}
-                        </option>
-                        {filteredPatientCandidates.map((p) => (
-                          <option key={p.uid} value={p.uid}>
-                            {p.name} — {p.detail}
+                      <div className="relative min-w-0">
+                        <select
+                          id="ct-patient-select"
+                          required
+                          aria-label="Choose patient from directory"
+                          value={selectedPatientUid}
+                          onChange={(e) => setSelectedPatientUid(e.target.value)}
+                          className="w-full max-w-full min-w-0 appearance-none truncate min-h-[44px] pl-3.5 pr-10 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] text-sm text-[var(--color-ink)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]"
+                        >
+                          <option value="">
+                            {filteredPatientCandidates.length === 0
+                              ? 'No matching patients found'
+                              : `Select a patient (${filteredPatientCandidates.length} available)…`}
                           </option>
-                        ))}
-                      </select>
+                          {filteredPatientCandidates.map((p) => (
+                            <option key={p.uid} value={p.uid}>
+                              {p.name} — {p.detail}
+                            </option>
+                          ))}
+                        </select>
+                        <ChevronDown
+                          size={16}
+                          aria-hidden="true"
+                          className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[var(--color-muted)]"
+                        />
+                      </div>
                     </div>
                   ) : (
                     <div className="space-y-1.5">
@@ -1632,51 +1439,65 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
               )}
 
               {portalRole !== 'senior_consultant' && (
-                <div>
+                <div className="min-w-0">
                   <label htmlFor="ct-senior" className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-muted)] block mb-1.5">
                     Senior Doctor
                   </label>
-                  <select
-                    id="ct-senior"
-                    required
-                    value={selectedSeniorUid}
-                    onChange={(e) => setSelectedSeniorUid(e.target.value)}
-                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-[var(--color-line)] bg-[var(--color-bg)] text-sm text-[var(--color-ink)]"
-                  >
-                    <option value="">Select supervising senior doctor…</option>
-                    {doctorCandidates.seniors.map((d) => (
-                      <option key={d.uid} value={d.uid}>
-                        {d.name} ({d.detail})
-                      </option>
-                    ))}
-                  </select>
+                  <div className="relative min-w-0">
+                    <select
+                      id="ct-senior"
+                      required
+                      value={selectedSeniorUid}
+                      onChange={(e) => setSelectedSeniorUid(e.target.value)}
+                      className="w-full max-w-full min-w-0 appearance-none truncate min-h-[44px] pl-3.5 pr-10 rounded-xl border border-[var(--color-line)] bg-[var(--color-bg)] text-sm text-[var(--color-ink)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]"
+                    >
+                      <option value="">Select supervising senior doctor…</option>
+                      {doctorCandidates.seniors.map((d) => (
+                        <option key={d.uid} value={d.uid}>
+                          {d.name} ({d.detail})
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown
+                      size={16}
+                      aria-hidden="true"
+                      className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[var(--color-muted)]"
+                    />
+                  </div>
                 </div>
               )}
 
               {portalRole !== 'junior_resident' && (
-                <div>
+                <div className="min-w-0">
                   <label htmlFor="ct-junior" className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-muted)] block mb-1.5">
                     Junior Doctor (Optional)
                   </label>
-                  <select
-                    id="ct-junior"
-                    value={selectedJuniorUid}
-                    onChange={(e) => setSelectedJuniorUid(e.target.value)}
-                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-[var(--color-line)] bg-[var(--color-bg)] text-sm text-[var(--color-ink)]"
-                  >
-                    <option value="">None (Patient + Senior Doctor only)</option>
-                    {doctorCandidates.juniors.map((d) => (
-                      <option key={d.uid} value={d.uid}>
-                        {d.name} ({d.detail})
-                      </option>
-                    ))}
-                  </select>
+                  <div className="relative min-w-0">
+                    <select
+                      id="ct-junior"
+                      value={selectedJuniorUid}
+                      onChange={(e) => setSelectedJuniorUid(e.target.value)}
+                      className="w-full max-w-full min-w-0 appearance-none truncate min-h-[44px] pl-3.5 pr-10 rounded-xl border border-[var(--color-line)] bg-[var(--color-bg)] text-sm text-[var(--color-ink)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]"
+                    >
+                      <option value="">None (Patient + Senior Doctor only)</option>
+                      {doctorCandidates.juniors.map((d) => (
+                        <option key={d.uid} value={d.uid}>
+                          {d.name} ({d.detail})
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown
+                      size={16}
+                      aria-hidden="true"
+                      className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[var(--color-muted)]"
+                    />
+                  </div>
                 </div>
               )}
 
               <div>
                 <label htmlFor="ct-context" className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-muted)] block mb-1.5">
-                  Care Context (Encrypted, Optional)
+                  Care Context (Optional)
                 </label>
                 <textarea
                   id="ct-context"
@@ -1689,10 +1510,11 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
               </div>
 
               <p className="text-[11px] text-[var(--color-muted)]">
-                Signed in as <strong className="text-[var(--color-ink)]">{resolvedDoctor?.fullName && portalRole !== 'patient' ? resolvedDoctor.fullName : currentName}</strong> ({ROLE_LABELS[portalRole]}). Unrelated doctors, patients, and admins cannot access or decrypt this channel.
+                Signed in as <strong className="text-[var(--color-ink)]">{resolvedDoctor?.fullName && portalRole !== 'patient' ? resolvedDoctor.fullName : currentName}</strong> ({ROLE_LABELS[portalRole]}). Only assigned members can access this channel.
               </p>
+              </div>
 
-              <div className="flex gap-3 pt-2">
+              <div className="shrink-0 flex gap-3 px-5 sm:px-6 py-3.5 border-t border-[var(--color-line)] bg-[var(--color-surface)]">
                 <button
                   type="button"
                   onClick={() => setShowNewModal(false)}
@@ -1705,8 +1527,8 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                   disabled={creating}
                   className="btn-primary flex-1 py-2.5 font-semibold min-h-[44px] inline-flex items-center justify-center gap-2 disabled:opacity-60"
                 >
-                  {creating ? <Loader2 size={15} className="animate-spin" /> : <Lock size={15} />}
-                  <span>Create Encrypted Chat</span>
+                  {creating ? <Loader2 size={15} className="animate-spin" /> : <MessageSquare size={15} />}
+                  <span>Create Care Team Chat</span>
                 </button>
               </div>
             </form>
@@ -1720,10 +1542,10 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
           role="dialog"
           aria-modal="true"
           aria-labelledby="add-junior-title"
-          className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4 overflow-y-auto"
+          className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4"
         >
-          <div className="card-olmera w-full max-w-md p-6 sm:p-7 shadow-2xl space-y-4 my-8">
-            <div className="flex items-center justify-between border-b border-[var(--color-line)] pb-3">
+          <div className="card-olmera w-full max-w-md max-h-[calc(100vh-2rem)] flex flex-col overflow-hidden p-0 shadow-2xl min-w-0">
+            <div className="shrink-0 flex items-center justify-between gap-3 px-5 sm:px-6 pt-5 pb-3.5 border-b border-[var(--color-line)] bg-[var(--color-surface)]">
               <div className="min-w-0">
                 <h2 id="add-junior-title" className="text-lg font-display font-semibold text-[var(--color-ink)]">
                   Add Junior Doctor
@@ -1736,19 +1558,19 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                 type="button"
                 onClick={closeJuniorModal}
                 aria-label="Close modal"
-                className="min-w-[40px] min-h-[40px] rounded-xl inline-flex items-center justify-center text-[var(--color-muted)] hover:text-[var(--color-ink)] shrink-0"
+                className="min-w-[44px] min-h-[44px] rounded-xl inline-flex items-center justify-center text-[var(--color-muted)] hover:text-[var(--color-ink)] hover:bg-[var(--color-surface-subtle)] shrink-0 transition-colors"
               >
                 <X size={18} />
               </button>
             </div>
 
-            <form onSubmit={handleInviteJunior} className="space-y-3.5 text-xs">
+            <form onSubmit={handleInviteJunior} className="flex flex-col flex-1 min-h-0 overflow-hidden text-xs">
+              <div className="flex-1 overflow-y-auto px-5 sm:px-6 py-4 space-y-3.5 min-h-0">
               <div className="p-3.5 rounded-2xl bg-[var(--color-primary-subtle)] border border-[var(--color-line)] flex gap-2.5">
                 <ShieldCheck size={16} className="text-[var(--color-primary)] shrink-0 mt-0.5" aria-hidden="true" />
                 <p className="text-[11px] leading-relaxed text-[var(--color-primary)]">
                   The junior doctor will automatically gain access to the full previous conversation — every
-                  message, clinical update, and shared file — so care stays continuous. The room key is re-wrapped
-                  for them only.
+                  message, clinical update, and shared file — so care stays continuous.
                 </p>
               </div>
 
@@ -1815,8 +1637,9 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                   })
                 )}
               </div>
+              </div>
 
-              <div className="flex gap-3 pt-2">
+              <div className="shrink-0 flex gap-3 px-5 sm:px-6 py-3.5 border-t border-[var(--color-line)] bg-[var(--color-surface)]">
                 <button
                   type="button"
                   onClick={closeJuniorModal}
@@ -1837,107 +1660,7 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
           </div>
         </div>
       )}
-      {/* Modal: Zero-Knowledge E2EE Key Backup / Restore */}
-      {showKeyModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="key-backup-modal-title"
-          className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[110] flex items-center justify-center p-4"
-        >
-          <div className="card-olmera w-full max-w-md p-6 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-[var(--color-line)] pb-3">
-              <div>
-                <h2 id="key-backup-modal-title" className="text-lg font-display font-semibold text-[var(--color-ink)]">
-                  Encryption Key Backup
-                </h2>
-                <p className="text-xs text-[var(--color-muted)]">
-                  Zero-knowledge passphrase backup for multi-device access
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowKeyModal(false)}
-                aria-label="Close modal"
-                className="min-w-[40px] min-h-[40px] rounded-xl inline-flex items-center justify-center text-[var(--color-muted)] hover:text-[var(--color-ink)]"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <div className="inline-flex p-1 rounded-xl bg-[var(--color-surface-subtle)] border border-[var(--color-line)] w-full">
-              <button
-                type="button"
-                onClick={() => { setKeyModalMode('backup'); setKeyActionError(null); }}
-                className={`flex-1 py-2 rounded-lg text-xs font-semibold transition-colors ${
-                  keyModalMode === 'backup' ? 'bg-[var(--color-primary)] text-white' : 'text-[var(--color-muted)]'
-                }`}
-              >
-                Save Backup
-              </button>
-              <button
-                type="button"
-                onClick={() => { setKeyModalMode('restore'); setKeyActionError(null); }}
-                className={`flex-1 py-2 rounded-lg text-xs font-semibold transition-colors ${
-                  keyModalMode === 'restore' ? 'bg-[var(--color-primary)] text-white' : 'text-[var(--color-muted)]'
-                }`}
-              >
-                Restore Backup
-              </button>
-            </div>
-
-            <form onSubmit={handleKeyModalSubmit} className="space-y-3 text-xs">
-              <p className="text-[var(--color-muted)] leading-relaxed">
-                {keyModalMode === 'backup'
-                  ? 'Your private key is encrypted with PBKDF2-SHA256 (150k iterations) + AES-256-GCM before storage. Olmera never sees your passphrase or private key.'
-                  : 'Enter your recovery passphrase to restore your original encryption key and unlock rooms created on another browser or device.'}
-              </p>
-
-              <div>
-                <label htmlFor="e2ee-passphrase" className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-muted)] block mb-1.5">
-                  Recovery Passphrase
-                </label>
-                <input
-                  id="e2ee-passphrase"
-                  type="password"
-                  minLength={6}
-                  required
-                  value={keyPassphrase}
-                  onChange={(e) => setKeyPassphrase(e.target.value)}
-                  placeholder="Minimum 6 characters"
-                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-[var(--color-line)] bg-[var(--color-bg)] text-sm text-[var(--color-ink)]"
-                />
-              </div>
-
-              {keyActionError && (
-                <p role="alert" className="text-rose-600 dark:text-rose-400 font-medium">
-                  {keyActionError}
-                </p>
-              )}
-
-              <div className="flex gap-2.5 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setShowKeyModal(false)}
-                  className="btn-outline flex-1 py-2.5 rounded-xl min-h-[44px]"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={keyActionBusy}
-                  className="btn-primary flex-1 py-2.5 font-semibold min-h-[44px] inline-flex items-center justify-center gap-2 disabled:opacity-60"
-                >
-                  {keyActionBusy && <Loader2 size={14} className="animate-spin" />}
-                  <span>{keyModalMode === 'backup' ? 'Save Encrypted Backup' : 'Restore Key'}</span>
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Modal: Decrypted Image Preview */}
+      {/* Modal: Image Preview */}
       {previewAttachment && (
         <div
           role="dialog"
@@ -1951,8 +1674,8 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                 <p className="font-display text-base font-semibold text-[var(--color-ink)] truncate">
                   {previewAttachment.fileName}
                 </p>
-                <p className="text-[11px] text-[var(--color-primary)] inline-flex items-center gap-1">
-                  <ShieldCheck size={12} /> Decrypted in memory · Not cached externally
+                <p className="text-[11px] text-[var(--color-muted)] inline-flex items-center gap-1">
+                  <ImageIcon size={12} /> Care team attachment preview
                 </p>
               </div>
               <button
