@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   ShieldCheck, Lock, Send, Paperclip, Download, Plus, X, Eye,
   Users, Search, AlertTriangle, FileText, Loader2, Stethoscope, User, Image as ImageIcon,
-  Phone, Video, VideoOff, Mic, MicOff, PhoneOff, MessageSquare, UserPlus
+  Phone, Video, VideoOff, Mic, MicOff, PhoneOff, MessageSquare, UserPlus, KeyRound, RefreshCw
 } from 'lucide-react';
 import { collection, getDocs, limit, query, where } from 'firebase/firestore';
 import { db, isFirebaseConfigured } from '../../lib/firebase';
@@ -17,6 +17,7 @@ import {
   DecryptedCareTeamRoom,
   formatAttachmentSize,
   validateAttachmentFile,
+  type IdentityStatus,
 } from '../../services/security/careTeamChatService';
 import {
   listPatientDirectory,
@@ -118,6 +119,14 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
   const meta = PORTAL_META[portalRole];
 
   const [identityReady, setIdentityReady] = useState(false);
+  const [identityStatus, setIdentityStatus] = useState<IdentityStatus | null>(null);
+  const [showKeyModal, setShowKeyModal] = useState(false);
+  const [keyModalMode, setKeyModalMode] = useState<'backup' | 'restore'>('backup');
+  const [keyPassphrase, setKeyPassphrase] = useState('');
+  const [keyActionBusy, setKeyActionBusy] = useState(false);
+  const [keyActionError, setKeyActionError] = useState<string | null>(null);
+  const [resyncingRoom, setResyncingRoom] = useState(false);
+  const [refreshTick, setRefreshTick] = useState(0);
   const [rooms, setRooms] = useState<DecryptedCareTeamRoom[]>([]);
   const [roomsLoading, setRoomsLoading] = useState(true);
   const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
@@ -168,14 +177,16 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  // 1. Initialize non-extractable ECDH identity key pair & publish ONLY public JWK
+  // 1. Initialize ECDH identity key pair & detect cross-origin/device key drift
   useEffect(() => {
     if (!currentUid) return;
     let active = true;
     careTeamChatService
-      .ensureIdentity(currentUid)
-      .then(() => {
-        if (active) setIdentityReady(true);
+      .getIdentityStatus(currentUid)
+      .then((status) => {
+        if (!active) return;
+        setIdentityStatus(status);
+        setIdentityReady(true);
       })
       .catch((err) => {
         if (active) {
@@ -185,7 +196,7 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
     return () => {
       active = false;
     };
-  }, [currentUid]);
+  }, [currentUid, refreshTick]);
 
   // 2. Subscribe strictly to rooms matching (currentUid AND portalRole)
   useEffect(() => {
@@ -207,7 +218,7 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
       }
     );
     return () => unsub();
-  }, [currentUid, portalRole, identityReady]);
+  }, [currentUid, portalRole, identityReady, refreshTick]);
 
   // 3. Subscribe strictly to messages in the active authorized room
   useEffect(() => {
@@ -230,7 +241,7 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
       }
     );
     return () => unsub();
-  }, [selectedRoomId, currentUid, portalRole, identityReady]);
+  }, [selectedRoomId, currentUid, portalRole, identityReady, refreshTick]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -498,6 +509,77 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
     }
   };
 
+  const handleKeyModalSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUid) return;
+    setKeyActionBusy(true);
+    setKeyActionError(null);
+    try {
+      if (keyModalMode === 'backup') {
+        await careTeamChatService.backupIdentityWithPassphrase(currentUid, keyPassphrase);
+        const nextStatus = await careTeamChatService.getIdentityStatus(currentUid);
+        setIdentityStatus(nextStatus);
+        setShowKeyModal(false);
+        setKeyPassphrase('');
+        setStatusBanner('Encrypted key backup saved. Use this passphrase to unlock your chats on any device or browser.');
+      } else {
+        const nextStatus = await careTeamChatService.restoreIdentityWithPassphrase(currentUid, keyPassphrase);
+        setIdentityStatus(nextStatus);
+        setShowKeyModal(false);
+        setKeyPassphrase('');
+        setRefreshTick((t) => t + 1);
+        setStatusBanner('Encryption key restored! Your care team threads are unlocking now.');
+      }
+      setTimeout(() => setStatusBanner(null), 6000);
+    } catch (err) {
+      setKeyActionError(err instanceof Error ? err.message : 'Key action failed.');
+    } finally {
+      setKeyActionBusy(false);
+    }
+  };
+
+  const handleRotateKey = async () => {
+    if (!currentUid) return;
+    const confirmed = window.confirm(
+      'Promote this device’s key as your active Care Team encryption key? Earlier rooms locked on this device can be unlocked when the other member clicks "Re-sync Keys" on their device.'
+    );
+    if (!confirmed) return;
+    setKeyActionBusy(true);
+    setErrorBanner(null);
+    try {
+      const nextStatus = await careTeamChatService.rotateIdentityKeyToThisDevice(currentUid);
+      setIdentityStatus(nextStatus);
+      setRefreshTick((t) => t + 1);
+      setStatusBanner('This device’s key is now active. Ask your care team member to click "Re-sync Keys" to unlock older messages.');
+      setTimeout(() => setStatusBanner(null), 7000);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to rotate device key.');
+    } finally {
+      setKeyActionBusy(false);
+    }
+  };
+
+  const handleResyncRoomKeys = async () => {
+    if (!selectedRoom || !currentUid) return;
+    setResyncingRoom(true);
+    setErrorBanner(null);
+    try {
+      const { resyncedCount } = await careTeamChatService.resyncRoomKeysForMembers({
+        teamId: selectedRoom.id,
+        actorUid: currentUid,
+        actorRole: portalRole,
+      });
+      setStatusBanner(
+        `Re-synced encryption keys for ${resyncedCount} care team member${resyncedCount === 1 ? '' : 's'}. They can now decrypt this thread on their current device.`
+      );
+      setTimeout(() => setStatusBanner(null), 6000);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Could not re-sync room keys.');
+    } finally {
+      setResyncingRoom(false);
+    }
+  };
+
   const callInitials = initialsFrom(callTitle);
   const showCallStage = !!call && callView === 'call';
 
@@ -722,15 +804,74 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowNewModal(true)}
-          className="btn-primary px-4 py-2.5 text-xs font-semibold inline-flex items-center justify-center gap-2 shrink-0 min-h-[44px]"
-        >
-          <Plus size={16} />
-          <span>New Care Team</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setKeyActionError(null);
+              setKeyPassphrase('');
+              setKeyModalMode(identityStatus?.keyDriftDetected && identityStatus?.hasBackup ? 'restore' : 'backup');
+              setShowKeyModal(true);
+            }}
+            className={`btn-outline px-3.5 py-2.5 text-xs font-semibold inline-flex items-center justify-center gap-1.5 min-h-[44px] ${
+              identityStatus?.keyDriftDetected ? 'border-amber-500/60 text-amber-700 dark:text-amber-300' : ''
+            }`}
+          >
+            <KeyRound size={15} />
+            <span>{identityStatus?.hasBackup ? 'Key Backup' : 'Set Up Key Backup'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowNewModal(true)}
+            className="btn-primary px-4 py-2.5 text-xs font-semibold inline-flex items-center justify-center gap-2 shrink-0 min-h-[44px]"
+          >
+            <Plus size={16} />
+            <span>New Care Team</span>
+          </button>
+        </div>
       </section>
+
+      {identityStatus?.keyDriftDetected && (
+        <div
+          role="alert"
+          className="px-4 py-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300/80 dark:border-amber-800 text-xs sm:text-sm text-amber-900 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-2.5">
+            <KeyRound size={17} className="shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold">Different encryption key detected on this browser</p>
+              <p className="text-xs opacity-90 mt-0.5">
+                Your existing rooms were encrypted on another device or origin (for example, localhost or a previous browser). Your messages are safe and have not been tampered with.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2 shrink-0">
+            {identityStatus.hasBackup && (
+              <button
+                type="button"
+                onClick={() => {
+                  setKeyActionError(null);
+                  setKeyPassphrase('');
+                  setKeyModalMode('restore');
+                  setShowKeyModal(true);
+                }}
+                className="btn-primary px-3.5 py-2 text-xs font-semibold min-h-[40px]"
+              >
+                Restore Backup
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={keyActionBusy}
+              onClick={handleRotateKey}
+              className="btn-outline px-3.5 py-2 rounded-xl text-xs font-semibold min-h-[40px] disabled:opacity-60"
+            >
+              Use This Device Key
+            </button>
+          </div>
+        </div>
+      )}
 
       {errorBanner && (
         <div
@@ -830,11 +971,15 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                         </span>
                       ))}
                     </div>
-                    {room.tampered && (
+                    {room.keyMismatch ? (
+                      <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                        Encrypted on another device · Unlock needed
+                      </p>
+                    ) : room.tampered ? (
                       <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
                         Metadata authentication warning
                       </p>
-                    )}
+                    ) : null}
                   </button>
                 );
               })
@@ -887,6 +1032,18 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                   <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--color-primary)] whitespace-nowrap">
                     <ShieldCheck size={14} /> Verified E2EE
                   </span>
+                  {!selectedRoom.keyMismatch && !selectedRoom.tampered && (
+                    <button
+                      type="button"
+                      disabled={resyncingRoom}
+                      onClick={handleResyncRoomKeys}
+                      className="btn-outline min-h-[44px] px-3 inline-flex items-center gap-1.5 text-[11px] font-semibold disabled:opacity-60"
+                      title="Re-wrap this room key for teammates who switched browsers or devices"
+                    >
+                      <RefreshCw size={14} className={resyncingRoom ? 'animate-spin' : ''} />
+                      <span className="hidden sm:inline">{resyncingRoom ? 'Re-syncing…' : 'Re-sync Keys'}</span>
+                    </button>
+                  )}
                   {canAddJunior && (
                     <button
                       type="button"
@@ -1035,6 +1192,41 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
 
               {/* Message Feed */}
               <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3 bg-[var(--color-bg)]/60">
+                {selectedRoom.keyMismatch && (
+                  <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300/80 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 space-y-2">
+                    <p className="font-semibold flex items-center gap-2">
+                      <KeyRound size={15} className="shrink-0" />
+                      This conversation is locked on this browser
+                    </p>
+                    <p className="leading-relaxed opacity-90">
+                      These messages were encrypted with a key stored on a different browser, device, or origin (for example, localhost vs. production). They have <strong>not</strong> been tampered with. To unlock them here: restore your Key Backup, or ask the other member to open this chat on their original device and click <strong>Re-sync Keys</strong>.
+                    </p>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setKeyActionError(null);
+                          setKeyPassphrase('');
+                          setKeyModalMode(identityStatus?.hasBackup ? 'restore' : 'backup');
+                          setShowKeyModal(true);
+                        }}
+                        className="btn-primary px-3.5 py-2 text-xs font-semibold min-h-[38px]"
+                      >
+                        {identityStatus?.hasBackup ? 'Restore Key Backup' : 'Manage Key Backup'}
+                      </button>
+                      {identityStatus?.keyDriftDetected && (
+                        <button
+                          type="button"
+                          disabled={keyActionBusy}
+                          onClick={handleRotateKey}
+                          className="btn-outline px-3.5 py-2 rounded-xl text-xs font-semibold min-h-[38px]"
+                        >
+                          Use This Device Key
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
                 {messagesLoading ? (
                   <div className="flex items-center justify-center py-12 gap-2 text-xs text-[var(--color-muted)]">
                     <Loader2 size={18} className="animate-spin text-[var(--color-primary)]" />
@@ -1052,7 +1244,9 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                       <div key={msg.id} className={`flex ${isSelf ? 'justify-end' : 'justify-start'}`}>
                         <div
                           className={`max-w-[85%] sm:max-w-[72%] rounded-2xl px-4 py-3 text-xs sm:text-sm space-y-1.5 border ${
-                            msg.decryptionError
+                            msg.keyMismatch
+                              ? 'bg-amber-50 dark:bg-amber-950/35 border-amber-300/80 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                              : msg.decryptionError
                               ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200'
                               : isSelf
                               ? 'bg-[var(--color-primary)] text-white border-[var(--color-primary)]'
@@ -1225,15 +1419,19 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                     type="text"
                     value={draftText}
                     onChange={(e) => setDraftText(e.target.value)}
-                    placeholder="Write an encrypted message to your care team..."
+                    placeholder={
+                      selectedRoom.keyMismatch
+                        ? 'Unlock or re-sync encryption key before sending…'
+                        : 'Write an encrypted message to your care team...'
+                    }
                     aria-label="Encrypted message"
-                    disabled={sending}
-                    className="flex-1 min-w-[180px] min-h-[44px] px-4 rounded-xl border border-[var(--color-line)] bg-[var(--color-bg)] text-sm text-[var(--color-ink)] placeholder:text-[var(--color-muted)]/75 focus:outline-none focus:border-[var(--color-primary)]"
+                    disabled={sending || Boolean(selectedRoom.keyMismatch)}
+                    className="flex-1 min-w-[180px] min-h-[44px] px-4 rounded-xl border border-[var(--color-line)] bg-[var(--color-bg)] text-sm text-[var(--color-ink)] placeholder:text-[var(--color-muted)]/75 focus:outline-none focus:border-[var(--color-primary)] disabled:opacity-60"
                   />
 
                   <button
                     type="submit"
-                    disabled={sending || (!draftText.trim() && !draftFile)}
+                    disabled={sending || Boolean(selectedRoom.keyMismatch) || (!draftText.trim() && !draftFile)}
                     aria-label="Send encrypted message"
                     className="btn-primary min-w-[44px] min-h-[44px] px-4 inline-flex items-center justify-center gap-1.5 text-xs font-semibold disabled:opacity-50"
                   >
@@ -1639,6 +1837,106 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
           </div>
         </div>
       )}
+      {/* Modal: Zero-Knowledge E2EE Key Backup / Restore */}
+      {showKeyModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="key-backup-modal-title"
+          className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[110] flex items-center justify-center p-4"
+        >
+          <div className="card-olmera w-full max-w-md p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-[var(--color-line)] pb-3">
+              <div>
+                <h2 id="key-backup-modal-title" className="text-lg font-display font-semibold text-[var(--color-ink)]">
+                  Encryption Key Backup
+                </h2>
+                <p className="text-xs text-[var(--color-muted)]">
+                  Zero-knowledge passphrase backup for multi-device access
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowKeyModal(false)}
+                aria-label="Close modal"
+                className="min-w-[40px] min-h-[40px] rounded-xl inline-flex items-center justify-center text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="inline-flex p-1 rounded-xl bg-[var(--color-surface-subtle)] border border-[var(--color-line)] w-full">
+              <button
+                type="button"
+                onClick={() => { setKeyModalMode('backup'); setKeyActionError(null); }}
+                className={`flex-1 py-2 rounded-lg text-xs font-semibold transition-colors ${
+                  keyModalMode === 'backup' ? 'bg-[var(--color-primary)] text-white' : 'text-[var(--color-muted)]'
+                }`}
+              >
+                Save Backup
+              </button>
+              <button
+                type="button"
+                onClick={() => { setKeyModalMode('restore'); setKeyActionError(null); }}
+                className={`flex-1 py-2 rounded-lg text-xs font-semibold transition-colors ${
+                  keyModalMode === 'restore' ? 'bg-[var(--color-primary)] text-white' : 'text-[var(--color-muted)]'
+                }`}
+              >
+                Restore Backup
+              </button>
+            </div>
+
+            <form onSubmit={handleKeyModalSubmit} className="space-y-3 text-xs">
+              <p className="text-[var(--color-muted)] leading-relaxed">
+                {keyModalMode === 'backup'
+                  ? 'Your private key is encrypted with PBKDF2-SHA256 (150k iterations) + AES-256-GCM before storage. Olmera never sees your passphrase or private key.'
+                  : 'Enter your recovery passphrase to restore your original encryption key and unlock rooms created on another browser or device.'}
+              </p>
+
+              <div>
+                <label htmlFor="e2ee-passphrase" className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-muted)] block mb-1.5">
+                  Recovery Passphrase
+                </label>
+                <input
+                  id="e2ee-passphrase"
+                  type="password"
+                  minLength={6}
+                  required
+                  value={keyPassphrase}
+                  onChange={(e) => setKeyPassphrase(e.target.value)}
+                  placeholder="Minimum 6 characters"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-[var(--color-line)] bg-[var(--color-bg)] text-sm text-[var(--color-ink)]"
+                />
+              </div>
+
+              {keyActionError && (
+                <p role="alert" className="text-rose-600 dark:text-rose-400 font-medium">
+                  {keyActionError}
+                </p>
+              )}
+
+              <div className="flex gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowKeyModal(false)}
+                  className="btn-outline flex-1 py-2.5 rounded-xl min-h-[44px]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={keyActionBusy}
+                  className="btn-primary flex-1 py-2.5 font-semibold min-h-[44px] inline-flex items-center justify-center gap-2 disabled:opacity-60"
+                >
+                  {keyActionBusy && <Loader2 size={14} className="animate-spin" />}
+                  <span>{keyModalMode === 'backup' ? 'Save Encrypted Backup' : 'Restore Key'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Modal: Decrypted Image Preview */}
       {previewAttachment && (
         <div

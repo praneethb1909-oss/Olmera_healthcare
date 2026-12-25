@@ -335,6 +335,51 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Owner-only encrypted private-key backup (PBKDF2-SHA256 + AES-256-GCM; zero server knowledge)
+    function isValidEncryptedKeyBackup(data, userId) {
+      return data.keys().hasOnly([
+          'uid', 'version', 'kdf', 'iterations', 'salt',
+          'iv', 'ciphertext', 'publicKeyJwk', 'fingerprint', 'updatedAt'
+        ]) &&
+        data.keys().hasAll([
+          'uid', 'version', 'kdf', 'iterations', 'salt',
+          'iv', 'ciphertext', 'publicKeyJwk', 'fingerprint', 'updatedAt'
+        ]) &&
+        data.uid == userId &&
+        data.version == '2.0' &&
+        data.kdf == 'PBKDF2-SHA256' &&
+        data.iterations is int &&
+        data.iterations >= 100000 &&
+        data.iterations <= 1000000 &&
+        data.salt is string &&
+        data.salt.size() >= 16 &&
+        data.salt.size() <= 128 &&
+        data.iv is string &&
+        data.iv.size() >= 12 &&
+        data.iv.size() <= 64 &&
+        data.ciphertext is string &&
+        data.ciphertext.size() >= 16 &&
+        data.ciphertext.size() <= 16384 &&
+        data.publicKeyJwk is map &&
+        data.publicKeyJwk.kty == 'EC' &&
+        data.publicKeyJwk.crv == 'P-256' &&
+        data.publicKeyJwk.x is string &&
+        data.publicKeyJwk.y is string &&
+        !('d' in data.publicKeyJwk) &&
+        data.fingerprint is string &&
+        data.fingerprint.matches('^[a-f0-9]{64}$') &&
+        data.updatedAt is string &&
+        data.updatedAt.size() >= 10 &&
+        data.updatedAt.size() <= 64;
+    }
+
+    match /care_team_key_backups/{userId} {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId) &&
+        isValidEncryptedKeyBackup(request.resource.data, userId);
+      allow delete: if false;
+    }
+
     match /care_team_chats/{teamId} {
       allow read: if isSignedIn() && request.auth.uid in resource.data.memberIds;
       allow create: if isSignedIn() &&

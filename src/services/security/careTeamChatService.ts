@@ -109,6 +109,8 @@ export interface DecryptedCareTeamRoom {
   createdAt: string;
   updatedAt: string;
   tampered?: boolean;
+  keyMismatch?: boolean;
+  errorDetail?: string;
 }
 
 export interface CareTeamMessageDoc {
@@ -130,6 +132,7 @@ export interface DecryptedCareTeamMessage {
   senderName: string;
   payload: CareTeamMessagePlain | null;
   decryptionError?: string;
+  keyMismatch?: boolean;
   createdAt: string;
 }
 
@@ -256,8 +259,67 @@ interface StoredIdentity {
   privateKey: CryptoKey;
 }
 
+export class RoomKeyMismatchError extends Error {
+  readonly code = 'KEY_MISMATCH' as const;
+  constructor(message: string) {
+    super(message);
+    this.name = 'RoomKeyMismatchError';
+  }
+}
+
+export interface EncryptedIdentityBackup {
+  uid: string;
+  version: '2.0';
+  kdf: 'PBKDF2-SHA256';
+  iterations: number;
+  salt: string;
+  iv: string;
+  ciphertext: string;
+  publicKeyJwk: JsonWebKey;
+  fingerprint: string;
+  updatedAt: string;
+}
+
+export interface IdentityStatus {
+  uid: string;
+  fingerprint: string;
+  keyDriftDetected: boolean;
+  remoteFingerprint?: string;
+  hasBackup: boolean;
+}
+
+/**
+ * Computes a collision-resistant SHA-256 hex fingerprint (64 chars) of the
+ * canonical public EC JWK fields (RFC 7638 member ordering: crv, kty, x, y).
+ */
+export async function getKeyFingerprint(jwk: JsonWebKey): Promise<string> {
+  const canonical = JSON.stringify({
+    crv: jwk.crv || '',
+    kty: jwk.kty || '',
+    x: jwk.x || '',
+    y: jwk.y || '',
+  });
+  return sha256Hex(new TextEncoder().encode(canonical));
+}
+
+function logE2eeEvent(
+  level: 'warn' | 'error' | 'info',
+  code: string,
+  meta: Record<string, unknown>
+): void {
+  const payload = {
+    code,
+    origin: typeof window !== 'undefined' ? window.location.origin : 'server',
+    ...meta,
+  };
+  if (level === 'error') console.error('[CareTeamE2EE]', payload);
+  else if (level === 'warn') console.warn('[CareTeamE2EE]', payload);
+  else console.info('[CareTeamE2EE]', payload);
+}
+
 const memoryKeyVault = new Map<string, StoredIdentity>();
 const memoryPublicKeys = new Map<string, JsonWebKey>();
+const memoryKeyBackups = new Map<string, EncryptedIdentityBackup>();
 const memoryRooms = new Map<string, CareTeamRoomDoc>();
 const memoryMessages = new Map<string, CareTeamMessageDoc[]>();
 const memoryAttachments = new Map<string, Uint8Array>();
@@ -656,9 +718,15 @@ export class CareTeamChatService {
   }
 
   /**
-   * Ensures the signed-in user has a non-extractable ECDH P-256 identity key pair
-   * and publishes ONLY the public key JWK to `care_team_keys/{uid}`.
+   * Ensures the signed-in user has an ECDH P-256 identity key pair in IndexedDB.
+   *
+   * Key-drift protection: if Firestore already stores a DIFFERENT public key for `uid`
+   * (e.g. the user created rooms on localhost or another device/browser), we DO NOT
+   * silently overwrite the remote key. Instead, `keyDriftDetected` is flagged so the
+   * user can restore their passphrase backup or explicitly rotate to this device.
    */
+  private driftByUid = new Map<string, { remoteFingerprint: string }>();
+
   async ensureIdentity(uid: string): Promise<StoredIdentity> {
     if (!uid) throw new Error('Authenticated user ID is required.');
     const cached = memoryKeyVault.get(uid);
@@ -668,7 +736,7 @@ export class CareTeamChatService {
     if (!identity) {
       const pair = await getSubtle().generateKey(
         { name: 'ECDH', namedCurve: 'P-256' },
-        false,
+        true, // extractable solely to wrap with a user-chosen recovery passphrase
         ['deriveKey']
       );
       const publicKeyJwk = await getSubtle().exportKey('jwk', pair.publicKey);
@@ -677,26 +745,319 @@ export class CareTeamChatService {
     }
 
     memoryKeyVault.set(uid, identity);
-    memoryPublicKeys.set(uid, identity.publicKeyJwk);
+    const localFp = await getKeyFingerprint(identity.publicKeyJwk);
 
     if (this.useRemote()) {
       try {
-        await setDoc(
-          doc(db, 'care_team_keys', uid),
-          {
+        const remoteSnap = await getDoc(doc(db, 'care_team_keys', uid));
+        const remoteJwk = remoteSnap.exists()
+          ? (remoteSnap.data().publicKeyJwk as JsonWebKey | undefined)
+          : undefined;
+        const remoteFp = remoteJwk ? await getKeyFingerprint(remoteJwk) : null;
+
+        if (remoteJwk && remoteFp && remoteFp !== localFp) {
+          // Do NOT overwrite an existing key from another browser/origin silently!
+          this.driftByUid.set(uid, { remoteFingerprint: remoteFp });
+          memoryPublicKeys.set(uid, remoteJwk);
+          logE2eeEvent('warn', 'IDENTITY_KEY_DRIFT', {
             uid,
-            publicKeyJwk: identity.publicKeyJwk,
-            alg: 'ECDH-P256',
-            updatedAt: new Date().toISOString(),
-          },
-          { merge: true }
-        );
+            localFingerprint: localFp,
+            remoteFingerprint: remoteFp,
+          });
+          return identity;
+        }
+
+        this.driftByUid.delete(uid);
+        memoryPublicKeys.set(uid, identity.publicKeyJwk);
+        if (!remoteJwk) {
+          await setDoc(
+            doc(db, 'care_team_keys', uid),
+            {
+              uid,
+              publicKeyJwk: identity.publicKeyJwk,
+              fingerprint: localFp,
+              alg: 'ECDH-P256',
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true }
+          );
+        }
       } catch (err) {
-        console.warn('Could not publish care team public key yet:', err);
+        logE2eeEvent('warn', 'PUBLISH_KEY_FAILED', { uid, error: err instanceof Error ? err.message : String(err) });
       }
+    } else {
+      memoryPublicKeys.set(uid, identity.publicKeyJwk);
     }
 
     return identity;
+  }
+
+  async getIdentityStatus(uid: string): Promise<IdentityStatus> {
+    const identity = await this.ensureIdentity(uid);
+    const drift = this.driftByUid.get(uid);
+    const hasBackup = await this.hasRemoteKeyBackup(uid);
+    return {
+      uid,
+      fingerprint: await getKeyFingerprint(identity.publicKeyJwk),
+      keyDriftDetected: Boolean(drift),
+      remoteFingerprint: drift?.remoteFingerprint,
+      hasBackup,
+    };
+  }
+
+  async hasRemoteKeyBackup(uid: string): Promise<boolean> {
+    if (memoryKeyBackups.has(uid)) return true;
+    if (!this.useRemote()) return false;
+    try {
+      const snap = await getDoc(doc(db, 'care_team_key_backups', uid));
+      return snap.exists();
+    } catch {
+      return false;
+    }
+  }
+
+  private async deriveBackupKey(passphrase: string, salt: Uint8Array, iterations = 150_000): Promise<CryptoKey> {
+    const material = await getSubtle().importKey(
+      'raw',
+      new TextEncoder().encode(passphrase),
+      'PBKDF2',
+      false,
+      ['deriveKey']
+    );
+    return getSubtle().deriveKey(
+      { name: 'PBKDF2', salt: salt as BufferSource, iterations, hash: 'SHA-256' },
+      material,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+  }
+
+  /**
+   * Saves a zero-knowledge passphrase-encrypted backup of the user's private key
+   * so they can restore the exact same identity on any browser, device, or origin.
+   */
+  async backupIdentityWithPassphrase(uid: string, passphrase: string): Promise<EncryptedIdentityBackup> {
+    if (!uid) throw new Error('Sign in before backing up your encryption key.');
+    if (!passphrase || passphrase.trim().length < 6) {
+      throw new Error('Recovery passphrase must be at least 6 characters long.');
+    }
+    const identity = await this.ensureIdentity(uid);
+    let privateKeyJwk: JsonWebKey;
+    try {
+      privateKeyJwk = await getSubtle().exportKey('jwk', identity.privateKey);
+    } catch {
+      throw new Error(
+        'This browser holds an older non-exportable key. Rotate to a new backup-capable key first, then create a recovery backup.'
+      );
+    }
+
+    const salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
+    const iterations = 150_000;
+    const backupKey = await this.deriveBackupKey(passphrase, salt, iterations);
+    const { iv, cipherBytes } = await encryptAeadRawBytes(
+      new TextEncoder().encode(JSON.stringify(privateKeyJwk)),
+      backupKey,
+      { kind: 'identity_backup', uid }
+    );
+
+    const backup: EncryptedIdentityBackup = {
+      uid,
+      version: '2.0',
+      kdf: 'PBKDF2-SHA256',
+      iterations,
+      salt: bytesToBase64(salt),
+      iv,
+      ciphertext: bytesToBase64(cipherBytes),
+      publicKeyJwk: identity.publicKeyJwk,
+      fingerprint: await getKeyFingerprint(identity.publicKeyJwk),
+      updatedAt: new Date().toISOString(),
+    };
+
+    memoryKeyBackups.set(uid, backup);
+    if (this.useRemote()) {
+      await setDoc(doc(db, 'care_team_key_backups', uid), backup);
+    }
+    logE2eeEvent('info', 'IDENTITY_BACKUP_SAVED', { uid, fingerprint: backup.fingerprint });
+    return backup;
+  }
+
+  /**
+   * Restores the user's original ECDH identity key pair using their recovery passphrase.
+   */
+  async restoreIdentityWithPassphrase(uid: string, passphrase: string): Promise<IdentityStatus> {
+    if (!uid) throw new Error('Sign in before restoring your encryption key.');
+    if (!passphrase) throw new Error('Enter your recovery passphrase.');
+
+    let backup = memoryKeyBackups.get(uid) || null;
+    if (!backup && this.useRemote()) {
+      const snap = await getDoc(doc(db, 'care_team_key_backups', uid));
+      if (snap.exists()) backup = snap.data() as EncryptedIdentityBackup;
+    }
+    if (!backup) {
+      throw new Error('No recovery backup was found for your account.');
+    }
+
+    const salt = base64ToBytes(backup.salt);
+    const backupKey = await this.deriveBackupKey(passphrase, salt, backup.iterations || 150_000);
+    let privateKeyJwk: JsonWebKey;
+    try {
+      const plain = await decryptAeadRawBytes(
+        backup.iv,
+        base64ToBytes(backup.ciphertext),
+        backupKey,
+        { kind: 'identity_backup', uid }
+      );
+      privateKeyJwk = JSON.parse(new TextDecoder().decode(plain)) as JsonWebKey;
+    } catch {
+      throw new Error('Incorrect recovery passphrase or corrupted backup.');
+    }
+
+    const restoredPrivate = await getSubtle().importKey(
+      'jwk',
+      privateKeyJwk,
+      { name: 'ECDH', namedCurve: 'P-256' },
+      true,
+      ['deriveKey']
+    );
+    const restored: StoredIdentity = {
+      publicKeyJwk: backup.publicKeyJwk,
+      privateKey: restoredPrivate,
+    };
+
+    memoryKeyVault.set(uid, restored);
+    memoryPublicKeys.set(uid, restored.publicKeyJwk);
+    this.driftByUid.delete(uid);
+    // Clear stale room key cache so every room unlocks fresh with the restored key
+    for (const k of Array.from(this.roomKeyCache.keys())) {
+      if (k.endsWith(`:${uid}`)) this.roomKeyCache.delete(k);
+    }
+    await saveIdentityToIdb(uid, restored);
+    logE2eeEvent('info', 'IDENTITY_RESTORED', { uid, fingerprint: await getKeyFingerprint(restored.publicKeyJwk) });
+    return this.getIdentityStatus(uid);
+  }
+
+  /**
+   * Explicitly promotes THIS device's identity key as the active key in Firestore.
+   * Existing rooms can then be unlocked via a teammate clicking "Re-sync Keys".
+   */
+  async rotateIdentityKeyToThisDevice(uid: string): Promise<IdentityStatus> {
+    if (!uid) throw new Error('Authenticated user ID is required.');
+    const identity = await this.ensureIdentity(uid);
+    const fp = await getKeyFingerprint(identity.publicKeyJwk);
+
+    this.driftByUid.delete(uid);
+    memoryPublicKeys.set(uid, identity.publicKeyJwk);
+    for (const k of Array.from(this.roomKeyCache.keys())) {
+      if (k.endsWith(`:${uid}`)) this.roomKeyCache.delete(k);
+    }
+
+    if (this.useRemote()) {
+      await setDoc(
+        doc(db, 'care_team_keys', uid),
+        {
+          uid,
+          publicKeyJwk: identity.publicKeyJwk,
+          fingerprint: fp,
+          alg: 'ECDH-P256',
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      );
+    }
+    logE2eeEvent('info', 'IDENTITY_KEY_ROTATED', { uid, fingerprint: fp });
+    return this.getIdentityStatus(uid);
+  }
+
+  /**
+   * Re-wraps an existing room's 256-bit key for every member's CURRENT public key in `care_team_keys`.
+   * Instantly restores full message, metadata, and file access for any teammate who switched
+   * browsers, devices, or origins (e.g. localhost -> production).
+   */
+  async resyncRoomKeysForMembers(params: {
+    teamId: string;
+    actorUid: string;
+    actorRole: CareTeamMemberRole;
+  }): Promise<{ resyncedCount: number }> {
+    const room = await this.getRoomDoc(params.teamId);
+    const roomKey = await this.resolveRoomKey(room, params.actorUid, params.actorRole);
+    const actorIdentity = await this.ensureIdentity(params.actorUid);
+
+    const updatedWrapped: Record<string, WrappedRoomKey> = { ...room.wrappedKeys };
+    let resyncedCount = 0;
+
+    for (const memberUid of room.memberIds) {
+      // Bypass cache so we always fetch the latest public key published by that member
+      let pubJwk: JsonWebKey | null = null;
+      if (this.useRemote()) {
+        const snap = await getDoc(doc(db, 'care_team_keys', memberUid));
+        if (snap.exists()) {
+          pubJwk = (snap.data().publicKeyJwk as JsonWebKey) || null;
+          if (pubJwk) memoryPublicKeys.set(memberUid, pubJwk);
+        }
+      } else {
+        pubJwk = memoryPublicKeys.get(memberUid) || null;
+      }
+
+      if (!pubJwk) continue;
+      updatedWrapped[memberUid] = await wrapRoomKeyForMember(
+        roomKey,
+        actorIdentity,
+        memberUid,
+        pubJwk,
+        room.id
+      );
+      resyncedCount++;
+      // Clear cached key for that member in case testing multiple users in one process
+      this.roomKeyCache.delete(`${room.id}:${memberUid}`);
+    }
+
+    const updatedRoom: CareTeamRoomDoc = {
+      ...room,
+      wrappedKeys: updatedWrapped,
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (this.useRemote()) {
+      await setDoc(doc(db, 'care_team_chats', room.id), {
+        wrappedKeys: updatedWrapped,
+        updatedAt: updatedRoom.updatedAt,
+      }, { merge: true });
+    } else {
+      memoryRooms.set(room.id, updatedRoom);
+    }
+
+    this.roomKeyCache.set(`${room.id}:${params.actorUid}`, roomKey);
+    logE2eeEvent('info', 'ROOM_KEYS_RESYNCED', { teamId: room.id, actorUid: params.actorUid, resyncedCount });
+    return { resyncedCount };
+  }
+
+  /**
+   * Simulates opening the app on a brand-new browser/origin (empty IndexedDB) for automated tests.
+   */
+  async __simulateFreshOriginForTest(uid: string): Promise<StoredIdentity> {
+    memoryKeyVault.delete(uid);
+    for (const k of Array.from(this.roomKeyCache.keys())) {
+      if (k.endsWith(`:${uid}`)) this.roomKeyCache.delete(k);
+    }
+    const pair = await getSubtle().generateKey(
+      { name: 'ECDH', namedCurve: 'P-256' },
+      true,
+      ['deriveKey']
+    );
+    const publicKeyJwk = await getSubtle().exportKey('jwk', pair.publicKey);
+    const fresh: StoredIdentity = { publicKeyJwk, privateKey: pair.privateKey };
+    memoryKeyVault.set(uid, fresh);
+    // Simulate key drift check against existing remote public key
+    const existingRemote = memoryPublicKeys.get(uid);
+    if (existingRemote) {
+      const existingFp = await getKeyFingerprint(existingRemote);
+      const freshFp = await getKeyFingerprint(publicKeyJwk);
+      if (existingFp !== freshFp) {
+        this.driftByUid.set(uid, { remoteFingerprint: existingFp });
+      }
+    }
+    return fresh;
   }
 
   async getPublicKey(uid: string): Promise<JsonWebKey | null> {
@@ -740,9 +1101,21 @@ export class CareTeamChatService {
       throw new Error('Access denied: no wrapped encryption key exists for this user.');
     }
     const identity = await this.ensureIdentity(uid);
-    const key = await unwrapRoomKeyForMember(wrapped, identity, room.id, uid);
-    this.roomKeyCache.set(cacheKey, key);
-    return key;
+    try {
+      const key = await unwrapRoomKeyForMember(wrapped, identity, room.id, uid);
+      this.roomKeyCache.set(cacheKey, key);
+      return key;
+    } catch (err) {
+      logE2eeEvent('error', 'ROOM_KEY_UNWRAP_FAILED', {
+        teamId: room.id,
+        uid,
+        localFingerprint: await getKeyFingerprint(identity.publicKeyJwk),
+        error: err instanceof Error ? err.message : String(err),
+      });
+      throw new RoomKeyMismatchError(
+        'This conversation was encrypted with a key from another browser or device. Restore your recovery backup or ask a care team member to click "Re-sync Keys".'
+      );
+    }
   }
 
   /**
@@ -969,7 +1342,15 @@ export class CareTeamChatService {
         createdAt: room.createdAt,
         updatedAt: room.updatedAt,
       };
-    } catch {
+    } catch (err) {
+      const isMismatch = err instanceof RoomKeyMismatchError;
+      if (!isMismatch) {
+        logE2eeEvent('error', 'ROOM_METADATA_DECRYPT_FAILED', {
+          teamId: room.id,
+          uid,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
       return {
         id: room.id,
         memberIds: room.memberIds,
@@ -978,12 +1359,14 @@ export class CareTeamChatService {
         seniorDoctorId: room.seniorDoctorId,
         members: room.members,
         metadata: {
-          subject: 'Unable to decrypt room metadata',
-          department: 'Protected',
+          subject: isMismatch ? 'Locked on this device' : 'Unable to decrypt room metadata',
+          department: isMismatch ? 'Key Recovery Needed' : 'Protected',
         },
         createdAt: room.createdAt,
         updatedAt: room.updatedAt,
-        tampered: true,
+        tampered: !isMismatch,
+        keyMismatch: isMismatch,
+        errorDetail: err instanceof Error ? err.message : undefined,
       };
     }
   }
@@ -1093,7 +1476,15 @@ export class CareTeamChatService {
         payload,
         createdAt: msg.createdAt,
       };
-    } catch {
+    } catch (err) {
+      const isMismatch = err instanceof RoomKeyMismatchError;
+      if (!isMismatch) {
+        logE2eeEvent('error', 'MESSAGE_DECRYPT_FAILED', {
+          teamId: room.id,
+          messageId: msg.id,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
       return {
         id: msg.id,
         teamId: msg.teamId,
@@ -1101,7 +1492,10 @@ export class CareTeamChatService {
         senderRole: msg.senderRole,
         senderName,
         payload: null,
-        decryptionError: 'Message authentication failed (tampered or unauthorized key).',
+        keyMismatch: isMismatch,
+        decryptionError: isMismatch
+          ? 'Locked on this device — encrypted with a previous browser or device key.'
+          : 'Message authentication failed (tampered or unauthorized key).',
         createdAt: msg.createdAt,
       };
     }
