@@ -21,7 +21,7 @@ import {
 } from '../security/securityControls';
 import { validateHospitalPassword } from '../auth/passwordPolicy';
 import { db, isFirebaseConfigured } from '../../lib/firebase';
-import { collection, doc, getDoc, getDocs, setDoc, deleteDoc } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, setDoc, deleteDoc, query, where, limit } from 'firebase/firestore';
 
 export interface MasterAdminActor {
   staffId: string;
@@ -543,35 +543,62 @@ export class MasterAdminService {
 
   /**
    * Synchronizes Master Admin registries (credits, patients, doctors, hospitals) from Firestore.
+   * Each collection is isolated so an admin-only permission-denied (e.g., for signed-in doctors
+   * or patients) never aborts syncing publicly/authenticated-readable collections like `doctors`.
    */
   public async syncFromFirestore(): Promise<void> {
     if (!isFirebaseConfigured) return;
+
     try {
       const summarySnap = await getDoc(doc(db, 'master_credits', 'summary'));
       if (summarySnap.exists()) {
         writeStore(CREDITS_SUMMARY_KEY, summarySnap.data() as CreditSummary);
       }
+    } catch {
+      // Admin-only collection; expected to fail for non-admin sessions.
+    }
+
+    try {
       const historySnap = await getDocs(collection(db, 'master_credits_history'));
       if (!historySnap.empty) {
         writeStore(CREDITS_HISTORY_KEY, historySnap.docs.map(d => ({ id: d.id, ...d.data() })) as CreditTransaction[]);
       }
+    } catch {
+      // Admin-only collection; expected to fail for non-admin sessions.
+    }
+
+    try {
       const ptsSnap = await getDocs(collection(db, 'patients'));
       if (!ptsSnap.empty) {
         writeStore(PATIENTS_KEY, ptsSnap.docs.map(d => ({ id: d.id, ...d.data() })) as MasterPatientRecord[]);
       }
+    } catch {
+      // Restricted collection; ignore when caller lacks list permission.
+    }
+
+    try {
       const drsSnap = await getDocs(collection(db, 'doctors'));
       if (!drsSnap.empty) {
-        const rawDocs = drsSnap.docs.map(d => ({ id: d.id, ...d.data() })) as MasterDoctorRecord[];
+        const rawDocs = drsSnap.docs.map(d => {
+          const data = d.data() as Record<string, any>;
+          return {
+            ...data,
+            id: d.id,
+            fullName: data.fullName || data.full_name || data.name || 'Doctor',
+            email: typeof data.email === 'string' ? data.email : '',
+          } as MasterDoctorRecord;
+        });
         const verifiedDocs = rawDocs.filter(d => {
           const isLegacySeedId = /^doc-\d+$/i.test(d.id || '');
           const hasMasterRole = Boolean(d.hierarchyRole);
+          const hasExplicitStatus = Boolean(d.status);
           const nameLower = (d.fullName || (d as any).name || '').toLowerCase();
           const isBaselineVerified =
             d.id === 'doc-sr-01' ||
             d.id === 'doc-sr-02' ||
             nameLower.includes('suresh') ||
             nameLower.includes('abhilash');
-          return isBaselineVerified || (hasMasterRole && !isLegacySeedId);
+          return isBaselineVerified || (!isLegacySeedId && (hasMasterRole || hasExplicitStatus));
         });
         const mergedDocs = [...verifiedDocs];
         for (const baseDoc of DEFAULT_DOCTORS) {
@@ -590,12 +617,17 @@ export class MasterAdminService {
         }
         writeStore(DOCTORS_KEY, mergedDocs);
       }
+    } catch (e) {
+      console.warn('Firestore doctors sync warning:', e);
+    }
+
+    try {
       const hospSnap = await getDocs(collection(db, 'hospitals'));
       if (!hospSnap.empty) {
         writeStore(HOSPITALS_KEY, hospSnap.docs.map(d => ({ id: d.id, ...d.data() })) as MasterHospitalRecord[]);
       }
     } catch (e) {
-      console.warn('Firestore MasterAdminService sync warning:', e);
+      console.warn('Firestore hospitals sync warning:', e);
     }
   }
 
@@ -1421,7 +1453,9 @@ export class MasterAdminService {
       return { allowed: false, reason: 'Doctor email is required.' };
     }
 
-    const record = this.getDoctors(true).find(d => d.email.toLowerCase() === cleanEmail);
+    const record = this.getDoctors(true).find(
+      d => (d.email || '').trim().toLowerCase() === cleanEmail
+    );
     if (!record) {
       return {
         allowed: false,
@@ -1467,7 +1501,157 @@ export class MasterAdminService {
       };
     }
 
+    if (record.status !== 'active') {
+      return {
+        allowed: false,
+        status: record.status,
+        record,
+        reason: 'No approved doctor account found for this email. Please submit a registration request and wait for Master Admin approval.',
+      };
+    }
+
     return { allowed: true, status: 'active', record };
+  }
+
+  /**
+   * Authoritative async Doctor Portal login gate backed directly by Firestore `doctors`.
+   * Must be called AFTER Firebase Auth sign-in so `isSignedIn()` rules permit reading `doctors`.
+   */
+  public async verifyDoctorLoginAccessRemote(
+    email: string,
+    uid?: string
+  ): Promise<{
+    allowed: boolean;
+    status?: MasterDoctorRecord['status'];
+    reason?: string;
+    record?: MasterDoctorRecord;
+  }> {
+    const cleanEmail = sanitizePlainText(email, 254).toLowerCase();
+    const cleanUid = (uid || '').trim();
+    if (!cleanEmail && !cleanUid) {
+      return { allowed: false, reason: 'Doctor email is required.' };
+    }
+
+    if (isFirebaseConfigured) {
+      try {
+        // Targeted lookups only — never scan the full `doctors` collection.
+        const candidates: MasterDoctorRecord[] = [];
+        const seenIds = new Set<string>();
+        const collectSnapshot = (snap: any) => {
+          if (!snap) return;
+          const docs = snap.docs
+            ? snap.docs
+            : typeof snap.exists === 'function' && snap.exists()
+              ? [snap]
+              : [];
+          for (const d of docs) {
+            if (seenIds.has(d.id)) continue;
+            seenIds.add(d.id);
+            const data = d.data() as Record<string, any>;
+            candidates.push({
+              ...data,
+              id: d.id,
+              fullName: data.fullName || data.full_name || data.name || 'Doctor',
+              email: typeof data.email === 'string' ? data.email : '',
+              status: data.status as MasterDoctorRecord['status'],
+            } as MasterDoctorRecord);
+          }
+        };
+
+        const lookups: Promise<unknown>[] = [];
+        if (cleanEmail) {
+          lookups.push(
+            getDocs(query(collection(db, 'doctors'), where('email', '==', cleanEmail), limit(5)))
+          );
+        }
+        if (cleanUid) {
+          lookups.push(getDoc(doc(db, 'doctors', cleanUid)));
+          lookups.push(
+            getDocs(query(collection(db, 'doctors'), where('user_id', '==', cleanUid), limit(5)))
+          );
+          lookups.push(
+            getDocs(query(collection(db, 'doctors'), where('userId', '==', cleanUid), limit(5)))
+          );
+        }
+
+        const snapshots = await Promise.all(lookups.map((p) => p.catch(() => null)));
+        snapshots.forEach(collectSnapshot);
+
+        const matched = candidates.find((rec) => {
+          const recEmail = (rec.email || '').trim().toLowerCase();
+          const recUserId = String((rec as any).user_id || '').trim();
+          const recUserIdCamel = String((rec as any).userId || '').trim();
+          return (
+            (cleanEmail && recEmail === cleanEmail) ||
+            (cleanUid && (rec.id === cleanUid || recUserId === cleanUid || recUserIdCamel === cleanUid))
+          );
+        });
+
+        if (matched) {
+          // Cache the authoritative record locally so Doctor Portal & Profile see it immediately.
+          const current = this.getDoctors(true);
+          const idx = current.findIndex(
+            (d) =>
+              d.id === matched.id ||
+              (matched.email && (d.email || '').trim().toLowerCase() === matched.email.trim().toLowerCase())
+          );
+          const next = [...current];
+          if (idx >= 0) next[idx] = { ...next[idx], ...matched };
+          else next.push(matched);
+          writeStore(DOCTORS_KEY, next);
+
+          if (matched.status === 'active' && !matched.isDeleted) {
+            try {
+              doctorManagementService.syncDoctorFromMasterAdmin(matched);
+            } catch {
+              // Non-fatal local sync warning
+            }
+          }
+
+          if (matched.isDeleted) {
+            return {
+              allowed: false,
+              status: 'deactivated',
+              record: matched,
+              reason: 'This doctor account has been archived by the Master Admin and can no longer access the Doctor Portal.',
+            };
+          }
+          if (matched.status === 'pending_approval') {
+            return {
+              allowed: false,
+              status: 'pending_approval',
+              record: matched,
+              reason: 'Your doctor registration is pending Master Admin approval. You cannot access the Doctor Portal until approved.',
+            };
+          }
+          if (matched.status === 'rejected') {
+            return {
+              allowed: false,
+              status: 'rejected',
+              record: matched,
+              reason: matched.rejectionReason
+                ? `Your doctor registration was rejected: ${matched.rejectionReason}`
+                : 'Your doctor registration request was rejected by the Master Admin.',
+            };
+          }
+          if (matched.status === 'deactivated') {
+            return {
+              allowed: false,
+              status: 'deactivated',
+              record: matched,
+              reason: 'Your doctor account has been deactivated by the Master Admin.',
+            };
+          }
+          if (matched.status === 'active') {
+            return { allowed: true, status: 'active', record: matched };
+          }
+        }
+      } catch (err) {
+        console.warn('Remote doctor access verification failed; falling back to local cache:', err);
+      }
+    }
+
+    return this.checkDoctorLoginAccess(cleanEmail);
   }
 
   /**

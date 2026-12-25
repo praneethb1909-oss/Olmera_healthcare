@@ -292,10 +292,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // Check doctors collection by user_id
           const docQuery = await getDocs(query(collection(db, 'doctors'), where('user_id', '==', userId), limit(1)));
           if (!docQuery.empty) {
-            dynamicName = docQuery.docs[0].data().name || null;
+            const dData = docQuery.docs[0].data();
+            dynamicName = dData.name || dData.fullName || dData.full_name || null;
           } else {
             const byDocId = await getDoc(doc(db, 'doctors', userId));
-            if (byDocId.exists()) dynamicName = byDocId.data().name || null;
+            if (byDocId.exists()) {
+              const dData = byDocId.data();
+              dynamicName = dData.name || dData.fullName || dData.full_name || null;
+            }
           }
         } else {
           // Check patients collection by id

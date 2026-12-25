@@ -244,6 +244,46 @@ function AppContent() {
     setViewState({ current: 'departments', selectedHospital: hospitalId });
   };
 
+  const isDevelopmentSkipLogin = false;
+
+  const [doctorGate, setDoctorGate] = useState<{
+    status: 'idle' | 'checking' | 'allowed' | 'denied';
+    reason?: string;
+    key?: string;
+  }>({ status: 'idle' });
+
+  useEffect(() => {
+    if (isDevelopmentSkipLogin || role !== 'doctor' || !user) {
+      setDoctorGate({ status: 'idle' });
+      return;
+    }
+    const key = `${user.uid}:${user.email || ''}`;
+    let cancelled = false;
+    setDoctorGate({ status: 'checking', key });
+    masterAdminService
+      .verifyDoctorLoginAccessRemote(user.email || '', user.uid)
+      .then((res) => {
+        if (cancelled) return;
+        setDoctorGate({
+          status: res.allowed ? 'allowed' : 'denied',
+          reason: res.reason,
+          key,
+        });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        const fallback = masterAdminService.checkDoctorLoginAccess(user.email || '');
+        setDoctorGate({
+          status: fallback.allowed ? 'allowed' : 'denied',
+          reason: fallback.reason,
+          key,
+        });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [role, user, isDevelopmentSkipLogin]);
+
   if (loading) {
     return (
       <MedicareWaveLoader 
@@ -254,7 +294,6 @@ function AppContent() {
     );
   }
 
-  const isDevelopmentSkipLogin = false;
   if (!user && !isDevelopmentSkipLogin) {
     if (publicView === 'auth') {
       if (authRole === 'admin') {
@@ -407,15 +446,22 @@ function AppContent() {
     // Role-Based Routing
     if (currentRole === 'doctor') {
       if (!isDevelopmentSkipLogin) {
-        const docAccess = masterAdminService.checkDoctorLoginAccess(currentUser?.email || '');
-        if (!docAccess.allowed) {
+        const expectedKey = `${currentUser?.uid || ''}:${currentUser?.email || ''}`;
+        if (doctorGate.key !== expectedKey || doctorGate.status === 'checking' || doctorGate.status === 'idle') {
+          return (
+            <div className="flex items-center justify-center min-h-[320px]">
+              <MedicareWaveLoader variant="inline" text="Verifying doctor credentials..." />
+            </div>
+          );
+        }
+        if (doctorGate.status === 'denied') {
           return (
             <div className="card p-8 max-w-lg mx-auto my-12 text-center space-y-4">
               <h2 className="font-display text-2xl font-semibold text-[var(--color-ink)]">
                 Doctor Portal Access Pending
               </h2>
               <p className="text-sm text-[var(--color-muted)]">
-                {docAccess.reason || 'Your doctor registration requires Master Admin approval before accessing the Doctor Portal.'}
+                {doctorGate.reason || 'Your doctor registration requires Master Admin approval before accessing the Doctor Portal.'}
               </p>
               <button
                 onClick={() => signOut()}

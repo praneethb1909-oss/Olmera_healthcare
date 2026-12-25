@@ -425,8 +425,10 @@ export function Auth({ onBack, initialRole = 'patient', onSwitchToHospitalAdmin 
         }
       }
 
-      // Doctor Login Gate: Block unapproved, pending, rejected, or deactivated doctors
-      if (isLogin && role === 'doctor') {
+      // Doctor Login Gate (local-only pre-check when Firebase is not configured).
+      // When Firebase IS configured, `doctors` requires an authenticated session per
+      // Firestore rules, so the authoritative gate runs immediately after signIn below.
+      if (isLogin && role === 'doctor' && !isFirebaseConfigured) {
         const access = masterAdminService.checkDoctorLoginAccess(email);
         if (!access.allowed) {
           await auditLogger.logEvent({
@@ -506,6 +508,27 @@ export function Auth({ onBack, initialRole = 'patient', onSwitchToHospitalAdmin 
       if (isLogin) {
         const { error } = await signIn(email, password);
         if (error) throw error;
+
+        if (role === 'doctor') {
+          const access = await masterAdminService.verifyDoctorLoginAccessRemote(
+            email,
+            auth.currentUser?.uid
+          );
+          if (!access.allowed) {
+            await auditLogger.logEvent({
+              eventType: 'ACCESS_DENIED',
+              status: 'blocked',
+              email: email.trim().toLowerCase(),
+              role: 'doctor',
+              details: `Doctor login blocked: ${access.reason}`,
+            });
+            await signOut();
+            setError(access.reason || 'Doctor account is awaiting Master Admin approval.');
+            setAuthStep('initial');
+            setLoading(false);
+            return;
+          }
+        }
       } else {
         const { error } = await signUp(email, password, fullName, role, hospitalId || undefined);
         if (error) throw error;
