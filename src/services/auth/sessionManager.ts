@@ -31,6 +31,7 @@ export class HospitalSessionManager {
   private warningListeners: Set<SessionWarningCallback> = new Set();
   private expiredListeners: Set<SessionExpiredCallback> = new Set();
   private isWarningActive = false;
+  private isTerminating = false;
   private boundActivityHandler: (() => void) | null = null;
   private readonly activityEvents = ['mousedown', 'keydown', 'scroll', 'touchstart', 'click'];
 
@@ -141,8 +142,17 @@ export class HospitalSessionManager {
    * Terminates the active session
    */
   public async terminateSession(reason = 'User logged out.'): Promise<void> {
+    // Re-entrancy guard: notifying expired listeners can re-enter this method
+    // (listener -> signOut() -> terminateSession()). Without this the mutual
+    // recursion overflows the stack (RangeError: Maximum call stack size exceeded).
+    if (this.isTerminating) return;
+
     const session = this.currentSession;
-    if (session) {
+    // Idempotent: nothing active to terminate, so avoid re-notifying listeners.
+    if (!session) return;
+
+    this.isTerminating = true;
+    try {
       await auditLogger.logEvent({
         eventType: reason.includes('inactivity') ? 'SESSION_TIMEOUT' : 'LOGOUT',
         status: reason.includes('inactivity') ? 'warning' : 'success',
@@ -153,16 +163,19 @@ export class HospitalSessionManager {
         role: session.user.role,
         details: reason
       });
+
+      this.currentSession = null;
+      this.isWarningActive = false;
+      this.stopHeartbeat();
+      this.cleanupActivityListeners();
+      this.persistSession();
+
+      // Notify listeners (iterate a snapshot so handlers that unsubscribe or
+      // re-enter cannot disturb the in-flight notification pass).
+      [...this.expiredListeners].forEach(cb => cb(reason));
+    } finally {
+      this.isTerminating = false;
     }
-
-    this.currentSession = null;
-    this.isWarningActive = false;
-    this.stopHeartbeat();
-    this.cleanupActivityListeners();
-    this.persistSession();
-
-    // Notify listeners
-    this.expiredListeners.forEach(cb => cb(reason));
   }
 
   /**

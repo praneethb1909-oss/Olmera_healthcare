@@ -1,4 +1,5 @@
-import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
+import { useEffect, useState, ReactNode } from 'react';
+import { AuthContext } from './authContextInstance';
 import { 
   User, 
   onAuthStateChanged, 
@@ -80,7 +81,7 @@ function readLocalPartnerStaff(email?: string | null, uid?: string | null): { st
   }
 }
 
-interface AuthContextType {
+export interface AuthContextType {
   user: User | null;
   loading: boolean;
   role: string | null;
@@ -95,8 +96,6 @@ interface AuthContextType {
   establishAuthenticatedSession: (authRole: AppUserRole, email: string, fullName?: string, hospitalId?: string) => void;
   signInHospitalAdmin: (adminProfile: HospitalStaffProfile, sessionToken: string) => void;
 }
-
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
@@ -540,11 +539,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 }
 
+// Re-exported so existing consumers keep importing useAuth from this module.
 // eslint-disable-next-line react-refresh/only-export-components
-export function useAuth() {
-  const context = useContext(AuthContext);
-  if (context === undefined) {
-    throw new Error('useAuth must be used within an AuthProvider');
-  }
-  return context;
-}
+export { useAuth } from './authContextInstance';
