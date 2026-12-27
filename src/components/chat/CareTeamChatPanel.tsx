@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   ShieldCheck, Send, Paperclip, Download, Plus, X, Eye, ArrowLeft,
   Users, Search, AlertTriangle, FileText, Loader2, Stethoscope, User, Image as ImageIcon,
@@ -108,6 +108,12 @@ function initialsFrom(name: string): string {
   const parts = name.split(/[\s·]+/).filter(Boolean);
   const chars = parts.slice(0, 2).map((part) => part[0]?.toUpperCase() ?? '');
   return chars.join('') || 'O';
+}
+
+function isPlaceholderMemberName(name?: string): boolean {
+  const clean = String(name || '').trim();
+  if (!clean) return true;
+  return /^(Doctor|Senior|Junior|Patient)\s+[A-Za-z0-9_-]{4,12}$/i.test(clean);
 }
 
 export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
@@ -321,6 +327,7 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
     seniors: ParticipantCandidate[];
     juniors: ParticipantCandidate[];
   }>(() => (isFirebaseConfigured ? { seniors: [], juniors: [] } : buildLocalDoctorCandidates()));
+  const [doctorNamesById, setDoctorNamesById] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (!isFirebaseConfigured) return;
@@ -330,20 +337,33 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
         const snap = await getDocs(collection(db, 'doctors'));
         const seniors: ParticipantCandidate[] = [];
         const juniors: ParticipantCandidate[] = [];
+        const namesMap: Record<string, string> = {};
         snap.docs.forEach((docSnap) => {
           const data = docSnap.data() as Record<string, unknown>;
           const uid = String(data.user_id || docSnap.id || '').trim();
           if (!uid || data.status === 'deactivated') return;
+          const resolvedName = [
+            data.fullName,
+            data.full_name,
+            data.name,
+            data.displayName,
+          ].find((v): v is string => typeof v === 'string' && v.trim().length > 0);
+          const cleanName = resolvedName ? resolvedName.trim() : '';
+          if (cleanName) {
+            namesMap[uid] = cleanName;
+            namesMap[docSnap.id] = cleanName;
+          }
           const isJunior = String(data.hierarchyRole || '').toLowerCase() === 'junior_resident';
           const candidate: ParticipantCandidate = {
             uid,
-            name: String(data.name || data.fullName || data.full_name || `Doctor ${uid.slice(0, 6)}`),
+            name: cleanName || (isJunior ? 'Junior Doctor' : 'Senior Doctor'),
             role: isJunior ? 'junior_resident' : 'senior_consultant',
             detail: String(data.specialization || data.department || 'Care Team'),
           };
           (isJunior ? juniors : seniors).push(candidate);
         });
         if (cancelled) return;
+        setDoctorNamesById(namesMap);
         setDoctorCandidates(
           seniors.length || juniors.length ? { seniors, juniors } : buildLocalDoctorCandidates()
         );
@@ -357,6 +377,47 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
     };
   }, []);
 
+  const resolvedDoctor = useMemo(
+    () =>
+      portalRole === 'patient'
+        ? null
+        : doctorManagementService.resolveActiveDoctor(user?.email, user?.uid, {
+            displayName: user?.displayName,
+            hospitalId,
+          }),
+    [portalRole, user?.email, user?.uid, user?.displayName, hospitalId]
+  );
+
+  const resolveMemberName = useCallback(
+    (uid: string, storedName: string | undefined, role: CareTeamMemberRole): string => {
+      const trimmed = String(storedName || '').trim();
+      if (trimmed && !isPlaceholderMemberName(trimmed)) {
+        return trimmed;
+      }
+      if (role !== 'patient' && doctorNamesById[uid]) {
+        return doctorNamesById[uid];
+      }
+      const fromDoctors = [...doctorCandidates.seniors, ...doctorCandidates.juniors].find(
+        (d) => d.uid === uid
+      );
+      if (fromDoctors && !isPlaceholderMemberName(fromDoctors.name)) {
+        return fromDoctors.name;
+      }
+      const fromPatients = patients.find((p) => p.uid === uid);
+      if (fromPatients && !isPlaceholderMemberName(fromPatients.name)) {
+        return fromPatients.name;
+      }
+      if (uid === currentUid) {
+        const selfName = portalRole !== 'patient' && resolvedDoctor?.fullName
+          ? resolvedDoctor.fullName
+          : currentName;
+        if (selfName && !isPlaceholderMemberName(selfName)) return selfName;
+      }
+      return ROLE_LABELS[role];
+    },
+    [doctorNamesById, doctorCandidates, patients, currentUid, portalRole, resolvedDoctor?.fullName, currentName]
+  );
+
   const filteredRooms = useMemo(() => {
     const q = roomSearch.trim().toLowerCase();
     if (!q) return rooms;
@@ -364,9 +425,11 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
       (r) =>
         r.metadata.subject.toLowerCase().includes(q) ||
         r.metadata.department.toLowerCase().includes(q) ||
-        Object.values(r.members).some((m) => m.displayName.toLowerCase().includes(q))
+        Object.values(r.members).some((m) =>
+          resolveMemberName(m.uid, m.displayName, m.role).toLowerCase().includes(q)
+        )
     );
-  }, [rooms, roomSearch]);
+  }, [rooms, roomSearch, resolveMemberName]);
 
   const selectedRoom = useMemo(
     () => rooms.find((r) => r.id === selectedRoomId) || null,
@@ -395,7 +458,10 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
     () => (selectedRoom ? Object.values(selectedRoom.members).filter((m) => m.uid !== currentUid) : []),
     [selectedRoom, currentUid]
   );
-  const callTitle = callParticipants.map((m) => m.displayName).join(' · ') || 'Care Team';
+  const callTitle =
+    callParticipants
+      .map((m) => resolveMemberName(m.uid, m.displayName, m.role))
+      .join(' · ') || 'Care Team';
 
   // Advance the call lifecycle: connecting → ringing → active
   useEffect(() => {
@@ -621,22 +687,24 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
         displayName:
           (patientInputMode === 'manual_id' && manualLookup?.patient?.fullName) ||
           patients.find((p) => p.uid === resolvedPatientUid)?.name ||
-          (resolvedPatientUid === currentUid ? currentName : `Patient ${resolvedPatientUid.slice(0, 6)}`),
+          (resolvedPatientUid === currentUid ? currentName : 'Patient'),
       };
       const seniorObj: CareTeamMember = {
         uid: resolvedSeniorUid,
         role: 'senior_consultant',
         displayName:
+          doctorNamesById[resolvedSeniorUid] ||
           doctorCandidates.seniors.find((d) => d.uid === resolvedSeniorUid)?.name ||
-          (resolvedSeniorUid === currentUid ? currentName : `Senior ${resolvedSeniorUid.slice(0, 6)}`),
+          (resolvedSeniorUid === currentUid ? (resolvedDoctor?.fullName || currentName) : 'Senior Doctor'),
       };
       const juniorObj: CareTeamMember | null = resolvedJuniorUid
         ? {
             uid: resolvedJuniorUid,
             role: 'junior_resident',
             displayName:
+              doctorNamesById[resolvedJuniorUid] ||
               doctorCandidates.juniors.find((d) => d.uid === resolvedJuniorUid)?.name ||
-              (resolvedJuniorUid === currentUid ? currentName : `Junior ${resolvedJuniorUid.slice(0, 6)}`),
+              (resolvedJuniorUid === currentUid ? (resolvedDoctor?.fullName || currentName) : 'Junior Doctor'),
           }
         : null;
 
@@ -670,17 +738,6 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
       setCreating(false);
     }
   };
-
-  const resolvedDoctor = useMemo(
-    () =>
-      portalRole === 'patient'
-        ? null
-        : doctorManagementService.resolveActiveDoctor(user?.email, user?.uid, {
-            displayName: user?.displayName,
-            hospitalId,
-          }),
-    [portalRole, user?.email, user?.uid, user?.displayName, hospitalId]
-  );
 
   return (
     <div className="space-y-5 font-ui text-[var(--color-ink)] max-w-[1400px] mx-auto pb-12">
@@ -815,7 +872,7 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                           key={m.uid}
                           className="px-2 py-0.5 rounded-md bg-[var(--color-surface)] border border-[var(--color-line)] text-[10px] text-[var(--color-muted)]"
                         >
-                          {m.displayName} · {ROLE_LABELS[m.role]}
+                          {resolveMemberName(m.uid, m.displayName, m.role)} · {ROLE_LABELS[m.role]}
                         </span>
                       ))}
                     </div>
@@ -874,7 +931,9 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                           ) : (
                             <Stethoscope size={12} className="text-[var(--color-primary)]" />
                           )}
-                          <strong className="font-medium text-[var(--color-ink)]">{m.displayName}</strong>
+                          <strong className="font-medium text-[var(--color-ink)]">
+                            {resolveMemberName(m.uid, m.displayName, m.role)}
+                          </strong>
                           <span className="hidden sm:inline">({ROLE_LABELS[m.role]})</span>
                         </span>
                       ))}
@@ -1056,7 +1115,7 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
                         >
                           <div className="flex items-center justify-between gap-3 text-[10px] opacity-80">
                             <span className="font-semibold not-italic">
-                              {isSelf ? 'You' : msg.senderName} · {ROLE_LABELS[msg.senderRole]}
+                              {isSelf ? 'You' : resolveMemberName(msg.senderId, msg.senderName, msg.senderRole)} · {ROLE_LABELS[msg.senderRole]}
                             </span>
                             <span className="tabular-nums not-italic">
                               {new Date(msg.createdAt).toLocaleTimeString([], {

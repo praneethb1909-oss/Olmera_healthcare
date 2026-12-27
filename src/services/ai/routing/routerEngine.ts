@@ -13,6 +13,7 @@ import {
 import { KeySlidingWindow } from './slidingWindow.js';
 import { KNOWN_MODEL_BENCHMARKS, calculateTokenCost } from './pricing.js';
 import { executeProviderCall, ProviderAPIError } from './providerClients.js';
+import { langsmithService } from '../observability/langsmithService.js';
 
 const STORAGE_KEYS_CONFIG = 'olmera_llm_router_keys_v2';
 const STORAGE_ROUTER_METRICS = 'olmera_llm_router_metrics_v2';
@@ -529,6 +530,22 @@ export class SmartLLMRouter {
 
       const { key, metric } = selected;
       const window = this.windows.get(key.id)!;
+      const llmRun = langsmithService.startRun({
+        name: `llm:${key.provider}:${key.model}`,
+        runType: 'llm',
+        tags: ['llm', key.provider, request.taskType || 'chat'],
+        inputs: {
+          prompt: request.prompt.slice(0, 2000),
+          systemInstruction: request.systemInstruction ? request.systemInstruction.slice(0, 1000) : undefined,
+        },
+        metadata: {
+          keyId: key.id,
+          provider: key.provider,
+          model: key.model,
+          attempt,
+          strategy: this.activeStrategy,
+        },
+      });
 
       try {
         const result = await executeProviderCall(
@@ -550,6 +567,17 @@ export class SmartLLMRouter {
           key.quotas.costPer1kPromptTokens,
           key.quotas.costPer1kCompletionTokens
         );
+
+        langsmithService.endRun(llmRun.id, {
+          outputs: { content: result.text.slice(0, 2000) },
+          tokens: {
+            prompt: result.promptTokens,
+            completion: result.completionTokens,
+            total: totalTokens,
+          },
+          estimatedCostUsd: cost,
+          metadata: { latencyMs: result.latencyMs, failovers: failovers.length },
+        });
 
         metric.totalRequests += 1;
         metric.successfulRequests += 1;
@@ -605,6 +633,10 @@ export class SmartLLMRouter {
         };
 
       } catch (err: any) {
+        langsmithService.endRun(llmRun.id, {
+          error: err instanceof Error ? err : String(err?.message || err),
+          metadata: { statusCode: err?.statusCode },
+        });
         metric.totalRequests += 1;
         metric.failedRequests += 1;
         metric.consecutiveErrors += 1;

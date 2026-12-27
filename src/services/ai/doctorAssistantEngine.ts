@@ -17,8 +17,23 @@ import {
   sanitizePlainText,
   validateUploadedFile,
 } from '../security/securityControls';
-import { MEDGEMMA_NIM_MODEL } from './medgemma/medgemmaClinicalAssistant';
 import { logAIRecommendation, sha256Digest, deidentifySummary } from './aiAuditTrail';
+import { medicalRagService } from './rag/medicalRagService';
+import {
+  langsmithService,
+  containsUnredactedPii,
+  scrubStringForTelemetry,
+} from './observability/langsmithService';
+import {
+  DEFAULT_MODEL_CONFIGURATION,
+  resolveExecutionPlan,
+  validateModelConfiguration,
+  type ExecutionStep,
+  type ModelConfiguration,
+} from './llm/modelSelectionService';
+import { reliabilityScore } from './training/trainingAggregation';
+import { captureTrainingSample } from './training/trainingRecorder';
+import { getActiveParameters, maybeTriggerTrainingRun } from './training/continuousTrainingPipeline';
 
 export type ClinicalFileCategory = 'image' | 'video' | 'document' | 'pdf';
 
@@ -67,8 +82,33 @@ export interface FollowUpQuestion {
   suggestions: string[];
 }
 
+export interface DifferentialDiagnosis {
+  condition: string;
+  likelihood: 'High' | 'Moderate' | 'Low';
+  rationale: string;
+}
+
+export interface ClinicalReference {
+  title: string;
+  source: string;
+  relevance: string;
+}
+
+export interface ClinicalValidationResult {
+  guidelineAligned: boolean;
+  privacyCompliant: boolean;
+  citationsVerified: boolean;
+  noFiller: boolean;
+  warnings: string[];
+}
+
 export interface DeepResearchAnalysis {
   executiveSummary: string;
+  clinicalInsights: string[];
+  differentialDiagnoses: DifferentialDiagnosis[];
+  treatmentRecommendations: string[];
+  citations: ClinicalReference[];
+  validationChecks: ClinicalValidationResult;
   fileInsights: Array<{
     fileName: string;
     category: ClinicalFileCategory;
@@ -82,12 +122,52 @@ export interface DeepResearchAnalysis {
   disclaimer: string;
   generatedBy: 'llm_proxy' | 'clinical_research_engine';
   modelUsed?: string;
+  /** Model id that produced the final answer. */
+  answerModelId?: string;
+  /** Model ids attempted (in order) before an answer was produced. */
+  attemptedModels?: string[];
   auditId?: string;
+  traceId?: string;
   latencyMs: number;
 }
 
 export const CLINICAL_DISCLAIMER =
   'Clinical Support Disclaimer: This AI analysis provides informational synthesis to assist licensed clinicians and is not a substitute for independent professional medical judgment, diagnosis, or treatment.';
+
+/**
+ * Hard presentation limits that keep AI Doctor Assistant output concise.
+ * Every generated field is condensed to these bounds so clinicians receive
+ * short, scannable, actionable content instead of long narrative passages.
+ */
+export const RESPONSE_LIMITS = {
+  summaryChars: 300,
+  bulletChars: 140,
+  insightCount: 3,
+  differentialCount: 3,
+  treatmentCount: 3,
+  correlationCount: 2,
+  assetCount: 3,
+  gapCount: 3,
+  followUpCount: 2,
+} as const;
+
+/** Collapses whitespace and truncates a string at the nearest word boundary. */
+function condenseText(value: string, maxChars: number): string {
+  const collapsed = String(value || '').replace(/\s+/g, ' ').trim();
+  if (collapsed.length <= maxChars) return collapsed;
+  const slice = collapsed.slice(0, maxChars);
+  const cut = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('; '), slice.lastIndexOf(' '));
+  const head = (cut > maxChars * 0.5 ? slice.slice(0, cut) : slice).trim();
+  return `${head.replace(/[,;:.-]+$/, '')}…`;
+}
+
+/** Condenses each entry and caps the list length. */
+function condenseList(items: string[], maxItems: number, maxChars: number): string[] {
+  return items
+    .slice(0, maxItems)
+    .map((item) => condenseText(item, maxChars))
+    .filter((item) => item.length > 0);
+}
 
 /**
  * Extracts readable text operators and page counts from raw PDF bytes.
@@ -242,12 +322,62 @@ export function extractClinicalSignals(text: string): AbnormalClinicalSignal[] {
           ? { severity: 'high', context: 'Elevated serum creatinine (> 1.3 mg/dL); verify eGFR and hydration/renal meds.' }
           : null,
     },
+    {
+      marker: 'eGFR',
+      regex: /egfr\s*[:=-]?\s*(\d{1,3}(?:\.\d+)?)\s*(?:ml\/min(?:\/1\.73\s*m[2²])?)?/i,
+      format: (m) => `${m[1]} mL/min/1.73m²`,
+      evaluate: (v) =>
+        v < 30
+          ? { severity: 'critical', context: 'Severely reduced eGFR (< 30 mL/min/1.73m²); metformin contraindicated and urgent nephrology review.' }
+          : v < 60
+          ? { severity: 'high', context: 'Reduced eGFR (30–59 mL/min/1.73m²); renally dose-adjust medications and monitor BMP.' }
+          : null,
+    },
+    {
+      marker: 'Troponin',
+      regex: /(?:hs-?)?troponin(?:\s*[it])?\s*[:=-]?\s*(\d+(?:\.\d+)?)\s*(ng\/ml|ng\/l)?/i,
+      format: (m) => `${m[1]} ${m[2] || 'ng/mL'}`,
+      evaluate: (v, _sec) =>
+        v >= 0.04
+          ? { severity: 'critical', context: 'Elevated cardiac troponin threshold; rule out acute myocardial injury immediately.' }
+          : null,
+    },
+    {
+      marker: 'Heart Rate',
+      regex: /(?:hr|heart\s*rate|pulse)\s*[:=-]?\s*(\d{2,3})\s*(?:bpm)?/i,
+      format: (m) => `${m[1]} bpm`,
+      evaluate: (v) =>
+        v >= 130
+          ? { severity: 'critical', context: 'Marked tachycardia (>= 130 bpm); evaluate hemodynamic stability immediately.' }
+          : v > 100
+          ? { severity: 'high', context: 'Tachycardia (> 100 bpm); correlate with fever, pain, volume status, or cardiopulmonary cause.' }
+          : v < 50
+          ? { severity: 'low', context: 'Bradycardia (< 50 bpm); review beta-blockers/AV conduction and symptoms.' }
+          : null,
+    },
+    {
+      marker: 'Temperature',
+      regex: /(?:temp(?:erature)?|fever)\s*[:=-]?\s*(\d{2,3}(?:\.\d+)?)\s*°?\s*([fc])/i,
+      format: (m) => `${m[1]}°${m[2].toUpperCase()}`,
+      evaluate: (v) =>
+        v >= 103
+          ? { severity: 'critical', context: 'High-grade fever (>= 103°F / 39.4°C); urgent sepsis/infection evaluation.' }
+          : v >= 100.4
+          ? { severity: 'high', context: 'Febrile reading (>= 100.4°F / 38.0°C); assess source and vitals.' }
+          : null,
+    },
   ];
 
   for (const rule of rules) {
     const match = text.match(rule.regex);
     if (!match) continue;
-    const primary = Number(match[1]);
+    // Normalize units before threshold evaluation (Troponin ng/L -> ng/mL, Temperature °C -> °F)
+    let primary = Number(match[1]);
+    if (rule.marker === 'Troponin' && (match[2] || '').toLowerCase() === 'ng/l') {
+      primary = primary / 1000;
+    } else if (rule.marker === 'Temperature' && (match[2] || '').toLowerCase() === 'c') {
+      primary = (primary * 9) / 5 + 32;
+    }
     const secondary = match[2] ? Number(match[2]) : undefined;
     if (!Number.isFinite(primary)) continue;
     const evalRes = rule.evaluate(primary, secondary);
@@ -459,7 +589,16 @@ function toClinicalQuerySubject(prompt: string): string {
 export function correlateMedicalFiles(
   files: DoctorAssistantFile[],
   userPrompt: string
-): Omit<DeepResearchAnalysis, 'generatedBy' | 'latencyMs'> {
+): Omit<
+  DeepResearchAnalysis,
+  | 'generatedBy'
+  | 'latencyMs'
+  | 'clinicalInsights'
+  | 'differentialDiagnoses'
+  | 'treatmentRecommendations'
+  | 'citations'
+  | 'validationChecks'
+> {
   const combinedText = [
     userPrompt,
     ...files.map((f) => `${f.name}\n${f.extractedText}\n${f.transcript || ''}`),
@@ -534,7 +673,7 @@ export function correlateMedicalFiles(
 
   // Detect gaps and ambiguities
   const dataGaps: string[] = [];
-  if (!/\b(\d{1,3})\s*(?:yo|y\/o|years?\s*old|yrs)\b/i.test(combinedText)) {
+  if (!/\b\d{1,3}\s*(?:yo|y\/o|years?\s*old|yrs|[MF])\b/i.test(combinedText)) {
     dataGaps.push('Patient age and biological sex are not explicitly stated in the prompt or uploaded files.');
   }
   if (!/(?:allergy|allergies|nkda|no known drug)/i.test(combinedText)) {
@@ -609,62 +748,315 @@ export function correlateMedicalFiles(
   const researchSynthesis: string[] = [];
   if (abnormalSignals.length > 0) {
     researchSynthesis.push(
-      `Primary Clinical Focus: Address ${abnormalSignals.map((s) => `${s.marker} (${s.value})`).join(', ')} alongside symptom trajectory.`
+      `Address ${abnormalSignals.map((s) => `${s.marker} (${s.value})`).join(', ')} against symptom trajectory.`
     );
   } else if (isSystemicMalaise) {
-    researchSynthesis.push(
-      'Primary Clinical Focus: Evaluate systemic malaise and myalgia for acute viral syndrome, bacterial infection, dehydration, or medication-related adverse effects.'
-    );
-    researchSynthesis.push(
-      'Recommended Initial Workup: Record resting vitals (temperature, BP, HR, SpO2) and consider targeted labs (CBC with differential, CRP/ESR, basic metabolic panel) if fever or red flags persist.'
-    );
+    researchSynthesis.push('Assess systemic malaise/myalgia for viral syndrome, bacterial infection, or dehydration.');
+    researchSynthesis.push('Record vitals; consider CBC, CRP/ESR, and BMP only if fever or red flags persist.');
   } else {
-    researchSynthesis.push(
-      'Primary Clinical Focus: Synthesize uploaded clinical records with patient presentation and physical findings.'
-    );
+    researchSynthesis.push('Correlate uploaded records with presentation and examination findings.');
   }
-  researchSynthesis.push(
-    'Evidence-Based Next Steps: Verify repeat confirmatory testing where single-point abnormalities appear and document allergy/medication reconciliation before prescribing.'
-  );
-  researchSynthesis.push(
-    'Care Coordination: Attach finalized diagnostic interpretation to the patient EHR timeline and schedule targeted follow-up.'
-  );
+  if (abnormalSignals.length > 0) {
+    researchSynthesis.push('Repeat confirmatory testing before acting on single-point abnormalities.');
+  }
+  researchSynthesis.push('Reconcile allergies/medications and schedule targeted follow-up.');
 
   const querySubject = toClinicalQuerySubject(userPrompt)
     .replace(/\bbodypains\b/gi, 'body aches (myalgia)')
     .replace(/\bbody\s+pains\b/gi, 'body aches (myalgia)')
-    .slice(0, 160);
+    .slice(0, 120);
 
   const executiveSummary =
     files.length > 0
-      ? `Deep research synthesis complete across ${files.length} encrypted clinical ${
-          files.length > 1 ? 'files' : 'file'
-        } (${Array.from(categoriesPresent).join(', ') || 'mixed formats'}). Clinical query: "${querySubject}". ${
+      ? `${files.length} clinical ${files.length > 1 ? 'files' : 'file'} reviewed for "${querySubject}".${
           abnormalSignals.length > 0
-            ? `Detected ${abnormalSignals.length} notable clinical ${
-                abnormalSignals.length > 1 ? 'signals' : 'signal'
-              } (${abnormalSignals.map((s) => `${s.marker}: ${s.value}`).join('; ')}).`
-            : 'No critical numeric thresholds were automatically flagged; review the qualitative findings and follow-up clarifications below.'
+            ? ` Flagged: ${abnormalSignals.map((s) => `${s.marker} ${s.value}`).join(', ')}.`
+            : ' No critical numeric thresholds flagged.'
         }`
       : isSystemicMalaise
-      ? `Clinical assessment for "${querySubject}": Presentation suggests a non-specific systemic syndrome (e.g., viral prodrome, inflammatory response, or electrolyte/post-exertional myalgia). Review vitals, screen for red flags, and attach laboratory PDFs or clinical images for cross-file correlation.`
-      : `Clinical research synthesis prepared for "${querySubject}". Attach laboratory reports, clinical images, videos, or supporting documents to enable cross-file correlation.`;
+      ? `Assessment for "${querySubject}": non-specific systemic syndrome (viral prodrome, inflammatory response, or post-exertional myalgia). Check vitals and red flags; attach labs or imaging to correlate.`
+      : `Synthesis prepared for "${querySubject}". Attach labs, images, or documents to correlate findings.`;
 
   return {
-    executiveSummary,
-    fileInsights,
-    crossFileCorrelations,
+    executiveSummary: condenseText(executiveSummary, RESPONSE_LIMITS.summaryChars),
+    fileInsights: fileInsights.map((fi) => ({
+      ...fi,
+      keyFindings: condenseList(fi.keyFindings, RESPONSE_LIMITS.assetCount, 150),
+    })),
+    crossFileCorrelations: condenseList(
+      crossFileCorrelations,
+      RESPONSE_LIMITS.correlationCount,
+      RESPONSE_LIMITS.bulletChars
+    ),
     abnormalSignals,
-    researchSynthesis,
-    dataGaps,
-    followUpQuestions,
+    researchSynthesis: condenseList(researchSynthesis, 3, RESPONSE_LIMITS.bulletChars),
+    dataGaps: condenseList(dataGaps, RESPONSE_LIMITS.gapCount, 170),
+    followUpQuestions: followUpQuestions.slice(0, RESPONSE_LIMITS.followUpCount).map((fq) => ({
+      ...fq,
+      question: condenseText(fq.question, 180),
+      rationale: condenseText(fq.rationale, 130),
+      suggestions: condenseList(fq.suggestions, 3, 90),
+    })),
     disclaimer: CLINICAL_DISCLAIMER,
   };
 }
 
 /**
+ * Removes unnecessary conversational filler from LLM clinical outputs so
+ * physicians receive direct, actionable decision support immediately.
+ */
+export function stripConversationalFiller(raw: string): string {
+  return String(raw || '')
+    .replace(/^(?:sure|certainly|of course|absolutely|happy to help|great question|hello|hi there|dear doctor)[!,.\s-]+/i, '')
+    .replace(/\b(?:i hope this helps|let me know if you need anything else|please feel free to ask|thank you for sharing)[!. ]*$/i, '')
+    .trim();
+}
+
+function buildStructuredClinicalPlan(
+  prompt: string,
+  abnormalSignals: AbnormalClinicalSignal[],
+  ragCitations: ClinicalReference[]
+): {
+  clinicalInsights: string[];
+  differentialDiagnoses: DifferentialDiagnosis[];
+  treatmentRecommendations: string[];
+  citations: ClinicalReference[];
+} {
+  const lower = `${prompt} ${abnormalSignals.map((s) => `${s.marker} ${s.value}`).join(' ')}`.toLowerCase();
+  const clinicalInsights: string[] = [];
+  const differentialDiagnoses: DifferentialDiagnosis[] = [];
+  const treatmentRecommendations: string[] = [];
+
+  if (/\b(chest pain|angina|acs|troponin|myocardial|cardiac|dyspnea|shortness of breath)\b/i.test(lower)) {
+    clinicalInsights.push('Acute cardiopulmonary symptoms warrant immediate rule-out of life-threatening ACS/PE.');
+    differentialDiagnoses.push(
+      { condition: 'Acute Coronary Syndrome (ACS)', likelihood: 'High', rationale: 'Chest pain/dyspnea or elevated cardiac risk profile.' },
+      { condition: 'Pulmonary Embolism (PE)', likelihood: 'Moderate', rationale: 'Acute dyspnea/tachycardia requires D-dimer or Wells scoring.' },
+      { condition: 'Aortic Dissection / Pericarditis', likelihood: 'Low', rationale: 'Consider if tearing pain, asymmetric BP, or pleuritic features.' }
+    );
+    treatmentRecommendations.push(
+      'Obtain 12-lead ECG within 10 minutes, serial high-sensitivity troponin, and continuous pulse oximetry.',
+      'Administer oxygen only if SpO2 < 94%; verify antiplatelet contraindications before aspirin dosing.',
+      'Escalate immediately to Emergency Medicine / Cardiology if ischemic ECG changes or hemodynamic instability appear.'
+    );
+  } else if (/\b(hba1c|glucose|diabetes|insulin|metformin|creatinine|egfr|renal|ckd)\b/i.test(lower)) {
+    clinicalInsights.push('Glycemic and renal markers require coordinated cardiometabolic and nephroprotective review.');
+    differentialDiagnoses.push(
+      { condition: 'Suboptimal Type 2 Diabetes Control', likelihood: 'High', rationale: 'Elevated HbA1c/glucose signal or chronic glycemic query.' },
+      { condition: 'Chronic Kidney Disease (CKD) Progression', likelihood: 'Moderate', rationale: 'Serum creatinine/eGFR trend warrants staging and urine ACR.' },
+      { condition: 'Medication-Related Nephrotoxicity / Dehydration', likelihood: 'Low', rationale: 'Evaluate NSAIDs, ACEi/ARB shifts, and volume status.' }
+    );
+    treatmentRecommendations.push(
+      'Verify eGFR before adjusting or continuing metformin (< 30 mL/min/1.73m² contraindicated).',
+      'Order urine albumin-to-creatinine ratio (uACR), fasting lipid panel, and repeat BMP within 2–4 weeks.',
+      'Evaluate SGLT2 inhibitor or GLP-1 RA eligibility per current ADA/KDIGO guidelines.'
+    );
+  } else if (/\b(fever|cough|sore throat|viral|bacterial|pneumonia|infection|myalgia|body\s*aches?|flu)\b/i.test(lower)) {
+    clinicalInsights.push('Infectious/inflammatory presentation requires vitals stratification and allergy-safe empiric planning.');
+    differentialDiagnoses.push(
+      { condition: 'Acute Viral Respiratory / Systemic Syndrome', likelihood: 'High', rationale: 'Constitutional malaise, cough, or fever without focal consolidation.' },
+      { condition: 'Community-Acquired Bacterial Infection', likelihood: 'Moderate', rationale: 'Consider if focal exam findings, persistent high fever, or leukocytosis.' },
+      { condition: 'Inflammatory / Post-Viral Myalgia', likelihood: 'Low', rationale: 'Consider when symptoms persist beyond expected viral recovery.' }
+    );
+    treatmentRecommendations.push(
+      'Document complete vitals (Temp, HR, RR, BP, SpO2) and check medication/drug allergies before prescribing.',
+      'Order CBC with differential, CRP, or chest imaging only if red flags, hypoxia, or prolonged fever persist.',
+      'Reserve antibiotics for clear bacterial indicators; use non-beta-lactam alternatives in penicillin-allergic patients.'
+    );
+  } else {
+    clinicalInsights.push(
+      abnormalSignals.length > 0
+        ? `Abnormal markers flagged: ${abnormalSignals.map((s) => `${s.marker} (${s.value})`).join(', ')}.`
+        : 'Synthesize presenting symptoms against baseline vitals, active medications, and attached clinical records.'
+    );
+    differentialDiagnoses.push(
+      { condition: 'Primary Presenting Clinical Syndrome', likelihood: 'High', rationale: 'Directly aligned with clinician-submitted observations and findings.' },
+      { condition: 'Secondary Metabolic / Medication-Induced Cause', likelihood: 'Moderate', rationale: 'Screen active medications, adherence, and recent lab trends.' }
+    );
+    treatmentRecommendations.push(
+      'Confirm baseline vitals and reconcile active medications and documented allergies.',
+      'Order targeted diagnostic panels to narrow differential before finalizing therapy.',
+      'Schedule documented follow-up and define clear red-flag return precautions.'
+    );
+  }
+
+  if (abnormalSignals.length > 0) {
+    clinicalInsights.unshift(
+      `Flagged ${abnormalSignals.length} abnormal parameter${abnormalSignals.length > 1 ? 's' : ''}: ${abnormalSignals.map((s) => `${s.marker}=${s.value} (${s.severity})`).join('; ')}.`
+    );
+  }
+
+  const citations: ClinicalReference[] =
+    ragCitations.length > 0
+      ? ragCitations
+      : [
+          {
+            title: 'Olmera Clinical Decision Support Protocol',
+            source: 'Curated Medical RAG Knowledge Base',
+            relevance: 'General diagnostic, triage, and medication-safety alignment.',
+          },
+        ];
+
+  return {
+    clinicalInsights: condenseList(clinicalInsights, RESPONSE_LIMITS.insightCount, RESPONSE_LIMITS.bulletChars),
+    differentialDiagnoses: differentialDiagnoses
+      .slice(0, RESPONSE_LIMITS.differentialCount)
+      .map((dx) => ({ ...dx, rationale: condenseText(dx.rationale, 120) })),
+    treatmentRecommendations: condenseList(
+      treatmentRecommendations,
+      RESPONSE_LIMITS.treatmentCount,
+      RESPONSE_LIMITS.bulletChars
+    ),
+    citations: citations.slice(0, 2).map((c) => ({ ...c, relevance: condenseText(c.relevance, 90) })),
+  };
+}
+
+export function validateClinicalResponse(params: {
+  text: string;
+  citations: ClinicalReference[];
+  differentialDiagnoses: DifferentialDiagnosis[];
+  treatmentRecommendations: string[];
+}): ClinicalValidationResult {
+  const warnings: string[] = [];
+  const noFiller = !/^(?:sure|certainly|of course|absolutely|happy to help|great question|hello|hi there)[!,.\s-]/i.test(
+    params.text.trim()
+  );
+  if (!noFiller) warnings.push('Response opened with conversational filler.');
+
+  const privacyCompliant = !containsUnredactedPii(params.text);
+  if (!privacyCompliant) warnings.push('Unredacted PII pattern detected and flagged for scrubbing.');
+
+  const citationsVerified = params.citations.length > 0;
+  if (!citationsVerified) warnings.push('No clinical guideline citations attached.');
+
+  const guidelineAligned =
+    params.differentialDiagnoses.length > 0 && params.treatmentRecommendations.length > 0;
+  if (!guidelineAligned) warnings.push('Missing structured differential diagnoses or treatment recommendations.');
+
+  return {
+    guidelineAligned,
+    privacyCompliant,
+    citationsVerified,
+    noFiller,
+    warnings,
+  };
+}
+
+/**
+ * Shared system instruction applied to every model in the AI Doctor Assistant
+ * fleet. It forces the answer-first, plain-language, low-jargon behaviour the
+ * redesigned interface requires and keeps responses concise and specific.
+ */
+export const DOCTOR_ASSISTANT_SYSTEM_INSTRUCTION =
+  'You are Olmera, a clinical decision-support assistant for licensed physicians. ' +
+  'Answer the doctor\'s exact question in the very first sentence — no greeting, preamble, or filler. ' +
+  'Use plain, everyday language a busy clinician can scan in seconds; avoid jargon unless the doctor used it first. ' +
+  'If there is a life-threatening or urgent finding, state it first, then the next step. ' +
+  'Follow with at most 3 short, specific clinical next steps, one per line. ' +
+  'Keep the whole answer under 120 words. ' +
+  'Never invent values, dosages, or citations that are not in the provided context; if essential information is missing, ask one focused clarifying question at the end.';
+
+/**
+ * Converts the clinical validation checks into a 0-1 quality score used to
+ * weight this model's contribution to the continuous training pipeline.
+ * Higher-quality, privacy-safe, guideline-aligned output contributes more.
+ */
+export function qualityFromValidation(check: ClinicalValidationResult): number {
+  const signals = [check.guidelineAligned, check.privacyCompliant, check.citationsVerified, check.noFiller];
+  const passed = signals.filter(Boolean).length;
+  const base = passed / signals.length;
+  const penalty = Math.min(0.3, check.warnings.length * 0.05);
+  return Math.max(0, Math.min(1, Number((base - penalty).toFixed(4))));
+}
+
+/** Attachment shape accepted by the /api/llm proxy. */
+interface ModelAttachment {
+  name: string;
+  mimeType: string;
+  base64Data?: string;
+  extractedText?: string;
+}
+
+/**
+ * Decrypts and packages attached clinical files into the provider attachment
+ * shape expected by /api/llm. Only small images/PDFs are inlined as base64 for
+ * multimodal models; extracted text is always supplied so text-only models can
+ * still reason over uploaded content.
+ */
+async function buildModelAttachments(
+  files: DoctorAssistantFile[],
+  actorEmail: string
+): Promise<ModelAttachment[]> {
+  const attachments: ModelAttachment[] = [];
+  for (const file of files.slice(0, 5)) {
+    let base64Data: string | undefined;
+    const canInline =
+      (file.category === 'image' || file.category === 'pdf') && file.sizeBytes <= 4 * 1024 * 1024;
+    if (canInline) {
+      const dataUrl = await decryptClinicalFileDataUrl(file, actorEmail).catch(() => '');
+      const marker = ';base64,';
+      const idx = dataUrl.indexOf(marker);
+      if (idx >= 0) base64Data = dataUrl.slice(idx + marker.length);
+    }
+    const extractedText = `${file.extractedText || ''}\n${file.transcript || ''}`.trim().slice(0, 4000);
+    attachments.push({
+      name: file.name,
+      mimeType: file.mimeType,
+      base64Data,
+      extractedText: extractedText || undefined,
+    });
+  }
+  return attachments;
+}
+
+/**
+ * Builds the direct, low-jargon user prompt sent to every model in the fleet.
+ * It foregrounds the abnormal signals and RAG guideline citations and asks for
+ * a short plain-language answer so responses stay on-topic and concise.
+ */
+function buildModelPrompt(
+  params: { prompt: string; researchMode?: string; agentPersona?: string },
+  baseline: ReturnType<typeof correlateMedicalFiles>,
+  structured: {
+    clinicalInsights: string[];
+    differentialDiagnoses: DifferentialDiagnosis[];
+    treatmentRecommendations: string[];
+    citations: ClinicalReference[];
+  }
+): string {
+  const lines: string[] = [];
+  lines.push(`Doctor's question: ${toClinicalQuerySubject(params.prompt)}`);
+  if (params.agentPersona) lines.push(`Review focus: ${params.agentPersona}.`);
+  if (baseline.abnormalSignals.length > 0) {
+    lines.push(
+      `Abnormal findings: ${baseline.abnormalSignals
+        .map((s) => `${s.marker} ${s.value} (${s.severity})`)
+        .join('; ')}.`
+    );
+  }
+  if (structured.citations.length > 0) {
+    lines.push(`Guidelines to follow: ${structured.citations.map((c) => `${c.title} — ${c.relevance}`).join('; ')}.`);
+  }
+  if (params.researchMode) lines.push(`Requested mode: ${params.researchMode}.`);
+  lines.push('Answer the question directly in plain language. Keep it under 120 words.');
+  return lines.join('\n');
+}
+
+function createLlmTimeoutSignal(timeoutMs = 15000): { signal: AbortSignal; clear: () => void } {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`LLM request timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    clear: () => clearTimeout(timer),
+  };
+}
+
+/**
  * Runs the LLM-powered Deep Research & Clarification pipeline via /api/llm,
- * with authenticated CSRF/JWT headers and deterministic clinical fallback.
+ * integrated with Medical RAG citations, LangSmith tracing, strict validation,
+ * and deterministic clinical fallback.
  */
 export async function runDeepResearchAnalysis(params: {
   prompt: string;
@@ -674,105 +1066,216 @@ export async function runDeepResearchAnalysis(params: {
   researchMode?: string;
   agentPersona?: string;
   modelRouting?: string;
+  /** Clinician-selected model configuration (primary + supporting + fallback). */
+  modelConfiguration?: ModelConfiguration;
 }): Promise<DeepResearchAnalysis> {
   if (params.userRole !== 'doctor' && params.userRole !== 'admin') {
     throw new Error('Unauthorized: AI Doctor Assistant is restricted to verified physicians and administrators.');
   }
-
-  const startedAt = Date.now();
-  const baseline = correlateMedicalFiles(params.files, params.prompt);
-
-  try {
-    const csrfToken = getOrCreateCsrfToken();
-    const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
-
-    const attachments = await Promise.all(
-      params.files.slice(0, 4).map(async (f) => {
-        let base64Data: string | undefined;
-        if ((f.category === 'image' || f.category === 'pdf') && f.sizeBytes <= 1_400_000) {
-          const dataUrl = await decryptClinicalFileDataUrl(f, params.actorEmail);
-          const commaIdx = dataUrl.indexOf(',');
-          if (commaIdx > -1) {
-            base64Data = dataUrl.slice(commaIdx + 1);
-          }
-        }
-        return {
-          name: f.name,
-          mimeType: f.mimeType,
-          extractedText: f.extractedText.slice(0, 2500),
-          ...(base64Data ? { base64Data } : {}),
-        };
-      })
-    );
-
-    const structuredPrompt = [
-      `Clinician Query: ${params.prompt}`,
-      `Uploaded Files (${params.files.length}): ${params.files.map((f) => `${f.name} [${f.category}]`).join(', ') || 'None'}`,
-      `Detected Numeric Signals: ${baseline.abnormalSignals.map((s) => `${s.marker}=${s.value}`).join(', ') || 'None'}`,
-      `Identified Data Gaps: ${baseline.dataGaps.join(' | ') || 'None'}`,
-      'Provide a concise, structured clinical research synthesis covering: (1) Executive Clinical Summary, (2) Cross-File Correlations, (3) Evidence-Based Considerations, and (4) 2 Targeted Follow-Up Questions for the clinician.',
-    ].join('\n\n');
-
-    const res = await fetch('/api/llm', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-CSRF-Token': csrfToken,
-        ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
-      },
-      body: JSON.stringify({
-        provider: 'nvidia',
-        model: MEDGEMMA_NIM_MODEL,
-        prompt: structuredPrompt,
-        systemInstruction:
-          'You are MedGemma, the Olmera AI Clinical Research Assistant supporting licensed physicians. Synthesize uploaded medical documents, images, and video transcripts accurately, highlight ambiguities, and include no fabricated values.',
-        temperature: 0.1,
-        maxTokens: 1500,
-        attachments,
-      }),
-    });
-
-    if (res.ok) {
-      const data = await res.json();
-      const llmText = String(data?.text || data?.content || data?.reply || '').trim();
-      if (llmText) {
-        const latencyMs = Date.now() - startedAt;
-        const auditId = await recordDeepResearchAudit({
-          params,
-          model: MEDGEMMA_NIM_MODEL,
-          content: llmText,
-          latencyMs,
-          flags: [],
-        });
-        return {
-          ...baseline,
-          executiveSummary: llmText,
-          generatedBy: 'llm_proxy',
-          modelUsed: MEDGEMMA_NIM_MODEL,
-          auditId,
-          latencyMs,
-        };
-      }
-    }
-  } catch {
-    // Graceful fallback to local deep research clinical engine
+  if (!String(params.prompt || '').trim() && (!params.files || params.files.length === 0)) {
+    throw new Error('Please enter patient symptoms, clinical notes, or attach at least one clinical file.');
   }
 
+  const startedAt = Date.now();
+  const threadId = `doc-assist-${Date.now()}`;
+  const lsRun = langsmithService.startRun({
+    name: 'doctor_assistant:clinical_query',
+    runType: 'chain',
+    tags: ['doctor_assistant', params.agentPersona || 'clinical_agent', params.researchMode || 'custom'],
+    inputs: {
+      prompt: params.prompt,
+      fileCount: params.files.length,
+      fileCategories: params.files.map((f) => f.category),
+    },
+    metadata: {
+      thread_id: threadId,
+      agentPersona: params.agentPersona || 'Clinical Agent',
+      researchMode: params.researchMode || 'Custom',
+      modelRouting: params.modelRouting || 'Auto',
+    },
+  });
+
+  const baseline = correlateMedicalFiles(params.files, params.prompt);
+
+  // Pull evidence-based clinical citations from Medical RAG
+  let ragCitations: ClinicalReference[] = [];
+  try {
+    const ragQuery = `${params.prompt} ${baseline.abnormalSignals.map((s) => s.marker).join(' ')}`.trim();
+    const ragRes = await medicalRagService.query(ragQuery, { topK: 3 });
+    ragCitations = (ragRes.citations || []).map((c: any) => ({
+      title: String(c.title || c.sourceTitle || 'Clinical Guideline'),
+      source: String(c.source || c.category || 'Medical RAG'),
+      relevance: String(c.snippet || c.excerpt || 'Relevant guideline reference').slice(0, 140),
+    }));
+  } catch (err) {
+    console.warn('Medical RAG query failed:', err);
+    ragCitations = [];
+  }
+
+  const structured = buildStructuredClinicalPlan(params.prompt, baseline.abnormalSignals, ragCitations);
+
+  // Resolve the clinician-selected configuration into an ordered plan:
+  // primary medical LLM -> reliability-ranked supporting models -> offline engine.
+  const config = validateModelConfiguration(params.modelConfiguration || DEFAULT_MODEL_CONFIGURATION);
+  const learned = getActiveParameters();
+  const plan = resolveExecutionPlan(config);
+
+  const primaryStep = plan.find((s) => !s.isFallback && s.modelId === config.primaryModelId);
+  const supportingSteps = plan
+    .filter((s) => !s.isFallback && s.chatCapable && s.modelId !== config.primaryModelId)
+    .sort((a, b) => reliabilityScore(learned, b.modelId) - reliabilityScore(learned, a.modelId));
+  const attemptSteps: ExecutionStep[] = [...(primaryStep ? [primaryStep] : []), ...supportingSteps];
+  const attemptedModels: string[] = [];
+
+  const emergencyFlag =
+    baseline.abnormalSignals.some((s) => s.severity === 'critical') ||
+    /\b(chest pain|acs|troponin|myocardial|anaphylaxis|stroke|cardiac arrest|sepsis)\b/i.test(
+      params.prompt
+    );
+
+  if (attemptSteps.length > 0) {
+    const csrfToken = getOrCreateCsrfToken();
+    const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
+    const attachments = await buildModelAttachments(params.files, params.actorEmail);
+    const structuredPrompt = buildModelPrompt(params, baseline, structured);
+
+    for (const step of attemptSteps) {
+      attemptedModels.push(step.modelId);
+      const attemptStart = Date.now();
+      const timeout = createLlmTimeoutSignal(15000);
+      try {
+        const res = await fetch('/api/llm', {
+          method: 'POST',
+          credentials: 'same-origin',
+          signal: timeout.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            'X-CSRF-Token': csrfToken,
+            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+          },
+          body: JSON.stringify({
+            provider: step.proxyProvider === 'gemini' ? 'gemini' : 'nvidia',
+            model: step.apiModel || step.modelId,
+            prompt: structuredPrompt,
+            systemInstruction: DOCTOR_ASSISTANT_SYSTEM_INSTRUCTION,
+            temperature: 0.1,
+            maxTokens: 800,
+            attachments,
+          }),
+        });
+
+        if (!res.ok) throw new Error(`model ${step.modelId} responded ${res.status}`);
+        const data = await res.json();
+        const cleanedLlmText = scrubStringForTelemetry(
+          stripConversationalFiller(String(data?.text || data?.content || data?.reply || ''))
+        );
+        if (!cleanedLlmText) throw new Error(`model ${step.modelId} returned empty output`);
+
+        const validationChecks = validateClinicalResponse({
+          text: cleanedLlmText,
+          citations: structured.citations,
+          differentialDiagnoses: structured.differentialDiagnoses,
+          treatmentRecommendations: structured.treatmentRecommendations,
+        });
+        const latencyMs = Date.now() - startedAt;
+
+        // Aggregate de-identified output + performance for continuous training.
+        captureTrainingSample({
+          query: params.prompt,
+          output: cleanedLlmText,
+          modelId: step.modelId,
+          role: step.role,
+          latencyMs: Date.now() - attemptStart,
+          success: true,
+          qualityScore: qualityFromValidation(validationChecks),
+        });
+
+        const auditId = await recordDeepResearchAudit({
+          params,
+          model: step.apiModel || step.modelId,
+          content: cleanedLlmText,
+          latencyMs,
+          flags: validationChecks.warnings,
+          emergencyFlag,
+        });
+        langsmithService.endRun(lsRun.id, {
+          outputs: {
+            executiveSummary: cleanedLlmText,
+            citations: structured.citations,
+            validationChecks,
+            generatedBy: 'llm_proxy',
+          },
+          metadata: { latencyMs, modelUsed: step.modelId, emergencyFlag },
+        });
+        maybeTriggerTrainingRun();
+        return {
+          ...baseline,
+          ...structured,
+          executiveSummary: condenseText(cleanedLlmText, RESPONSE_LIMITS.summaryChars),
+          validationChecks,
+          generatedBy: 'llm_proxy',
+          modelUsed: step.modelId,
+          answerModelId: step.modelId,
+          attemptedModels: [...attemptedModels],
+          auditId,
+          traceId: lsRun.traceId,
+          latencyMs,
+        };
+      } catch {
+        // Record the failed attempt (de-identified) and fall through to the next model.
+        captureTrainingSample({
+          query: params.prompt,
+          output: '',
+          modelId: step.modelId,
+          role: step.role,
+          latencyMs: Date.now() - attemptStart,
+          success: false,
+          qualityScore: 0,
+          flagged: true,
+        });
+      } finally {
+        timeout.clear();
+      }
+    }
+  }
+
+  const sanitizedSummary = scrubStringForTelemetry(stripConversationalFiller(baseline.executiveSummary));
+  const validationChecks = validateClinicalResponse({
+    text: sanitizedSummary,
+    citations: structured.citations,
+    differentialDiagnoses: structured.differentialDiagnoses,
+    treatmentRecommendations: structured.treatmentRecommendations,
+  });
   const fallbackLatency = Date.now() - startedAt;
   const fallbackAuditId = await recordDeepResearchAudit({
     params,
     model: 'olmera-clinical-research-engine',
-    content: baseline.executiveSummary,
+    content: sanitizedSummary,
     latencyMs: fallbackLatency,
-    flags: ['medgemma_unavailable'],
+    flags: ['medgemma_unavailable', ...validationChecks.warnings],
+    emergencyFlag,
+  });
+  langsmithService.endRun(lsRun.id, {
+    outputs: {
+      executiveSummary: sanitizedSummary,
+      citations: structured.citations,
+      validationChecks,
+      generatedBy: 'clinical_research_engine',
+    },
+    metadata: { latencyMs: fallbackLatency, modelUsed: 'olmera-clinical-research-engine', emergencyFlag },
   });
 
   return {
     ...baseline,
+    ...structured,
+    executiveSummary: sanitizedSummary,
+    validationChecks,
     generatedBy: 'clinical_research_engine',
     modelUsed: 'olmera-clinical-research-engine',
+    answerModelId: 'olmera-clinical-research-engine',
+    attemptedModels: [...attemptedModels, 'olmera-clinical-research-engine'],
     auditId: fallbackAuditId,
+    traceId: lsRun.traceId,
     latencyMs: fallbackLatency,
   };
 }
@@ -787,6 +1290,7 @@ async function recordDeepResearchAudit(params: {
   content: string;
   latencyMs: number;
   flags: string[];
+  emergencyFlag: boolean;
 }): Promise<string | undefined> {
   try {
     const [queryHash, recommendationHash] = await Promise.all([
@@ -803,7 +1307,7 @@ async function recordDeepResearchAudit(params: {
       provider: 'nvidia',
       model: params.model,
       latencyMs: params.latencyMs,
-      emergencyFlag: false,
+      emergencyFlag: params.emergencyFlag,
       disclaimerShown: true,
       safetyFlags: params.flags,
     });

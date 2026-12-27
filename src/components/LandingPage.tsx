@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   OlmeraPulseIcon, OlmeraCalendarIcon, OlmeraConsultIcon, OlmeraSearchIcon,
   OlmeraHospitalIcon, OlmeraShieldIcon, OlmeraArrowRightIcon, OlmeraChevronRightIcon,
@@ -8,10 +8,8 @@ import {
   OlmeraCareRingIcon, OlmeraLabIcon, OlmeraPharmacyIcon
 } from './icons/OlmeraIcons';
 import { OlmeraWordmark } from './brand/OlmeraWordmark';
-import { TrustFallback } from './3d/SceneFallbacks';
+import ClinicalTrustScene from './3d/ClinicalTrustScene';
 import { masterAdminService, SpecialityCount, MasterDoctorRecord } from '../services/admin/masterAdminService';
-
-const ClinicalTrustScene = lazy(() => import('./3d/ClinicalTrustScene'));
 
 interface LandingPageProps {
   onOpenAuth: (role?: 'patient' | 'doctor' | 'admin' | 'lab_technician' | 'pharmacist') => void;
@@ -835,9 +833,7 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
               <div className="card p-8 bg-[var(--color-surface)] text-[var(--color-ink)] rounded-3xl border border-[var(--color-line)] shadow-sm space-y-6 relative overflow-hidden">
                 <div className="flex flex-col sm:flex-row items-center gap-6">
                   <div className="w-full sm:w-1/2 h-56 relative rounded-2xl overflow-hidden bg-[var(--color-bg)] border border-[var(--color-line)]">
-                    <Suspense fallback={<TrustFallback className="w-full h-full" />}>
-                      <ClinicalTrustScene className="w-full h-full" />
-                    </Suspense>
+                    <ClinicalTrustScene className="w-full h-full" />
                   </div>
 
                   <div className="w-full sm:w-1/2 space-y-3">

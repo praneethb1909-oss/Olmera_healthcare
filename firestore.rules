@@ -33,8 +33,14 @@ service cloud.firestore {
     function sameHospital(targetHospitalId) {
       return isDoctor() && (
         ('hospital_id' in request.auth.token && request.auth.token.hospital_id == targetHospitalId) ||
-        (!('hospital_id' in request.auth.token) &&
-          get(/databases/$(database)/documents/doctors/$(request.auth.uid)).data.hospital_id == targetHospitalId)
+        (
+          exists(/databases/$(database)/documents/user_roles/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/user_roles/$(request.auth.uid)).data.hospital_id == targetHospitalId
+        ) ||
+        (
+          exists(/databases/$(database)/documents/doctors/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/doctors/$(request.auth.uid)).data.hospital_id == targetHospitalId
+        )
       );
     }
 
@@ -183,9 +189,16 @@ service cloud.firestore {
 
     // Appointments - role-based lifecycle transitions & doctor_id / doctor_user_id support
     match /appointments/{appointmentId} {
+      // Doctors may list their own schedule by filtering on doctor_user_id (the doctor's
+      // auth uid) or doctor_id (legacy where the doctor document id equals the auth uid).
+      // These branches are intentionally not wrapped in isDoctor(): reading an appointment
+      // that is explicitly assigned to request.auth.uid is inherently authorised, and only
+      // a provable equality (not the exists()/get() lookup in isAppointmentDoctor(), which
+      // is rejected for list queries) lets Firestore accept the schedule query.
       allow read: if isSignedIn() && (
         resource.data.patient_id == request.auth.uid ||
-        (isDoctor() && resource.data.doctor_id == request.auth.uid) ||
+        resource.data.doctor_id == request.auth.uid ||
+        resource.data.doctor_user_id == request.auth.uid ||
         isAppointmentDoctor() ||
         isAdmin()
       );
@@ -557,6 +570,25 @@ service cloud.firestore {
     match /hospital_ai_config/{hospitalId} {
       allow read: if isAdmin() || sameHospital(hospitalId);
       allow write: if isAdmin();
+    }
+
+    // Per-clinician AI Doctor Assistant model preferences (owner-only read/write)
+    match /user_ai_preferences/{uid} {
+      allow read, write: if isOwner(uid);
+    }
+
+    // Continuous-training samples - de-identified only, ingested via the Admin SDK
+    // training endpoint. Clinicians may never read or write raw samples from the client.
+    match /ai_training_samples/{sampleId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // Continuous-training model version registry - clinicians read for provenance,
+    // every write (activation, rollback, version bump) happens through the Admin SDK.
+    match /ai_model_versions/{versionId} {
+      allow read: if isAdmin() || isDoctor();
+      allow write: if false;
     }
 
     // Isolated Telephony KMS & Encrypted Phone Vault (Backend Admin SDK ONLY)

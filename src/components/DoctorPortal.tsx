@@ -44,6 +44,13 @@ interface Appointment {
   };
 }
 
+function isPermissionDenied(error: any): boolean {
+  return (
+    error?.code === 'permission-denied' ||
+    /insufficient permission/i.test(String(error?.message || ''))
+  );
+}
+
 export function DoctorPortal() {
   const { user, hospitalId } = useAuth();
   const [appointments, setAppointments] = useState<Appointment[]>([]);
@@ -52,6 +59,7 @@ export function DoctorPortal() {
   const [selectedAppointment, setSelectedAppointment] = useState<string | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [permissionError, setPermissionError] = useState(false);
   const [phoneVerified, setPhoneVerified] = useState<boolean>(true);
   const [maskedDoctorPhone, setMaskedDoctorPhone] = useState<string | null>(null);
   const [showPhoneModal, setShowPhoneModal] = useState(false);
@@ -146,10 +154,10 @@ export function DoctorPortal() {
     try {
       setLoading(true);
       setError(null);
+      setPermissionError(false);
       
-      // Resolve the doctor document
+      // Resolve the doctor document (used for display metadata only).
       let doctorId: string | null = null;
-      let doctorNameFromDb: string | null = null;
       
       const byUserId = await getDocs(query(
         collection(db, 'doctors'),
@@ -160,7 +168,6 @@ export function DoctorPortal() {
       if (!byUserId.empty) {
         const docData = byUserId.docs[0].data();
         doctorId = byUserId.docs[0].id;
-        doctorNameFromDb = docData.name;
         setDoctorInfo({ ...docData, id: doctorId });
       } else if (user.email) {
         const byEmail = await getDocs(query(
@@ -171,45 +178,38 @@ export function DoctorPortal() {
         if (!byEmail.empty) {
           const docData = byEmail.docs[0].data();
           doctorId = byEmail.docs[0].id;
-          doctorNameFromDb = docData.name;
           setDoctorInfo({ ...docData, id: doctorId });
         }
       }
 
-      if (!doctorId && !doctorNameFromDb) {
-        setAppointments([]);
-        setLoading(false);
-        return;
-      }
-
-      const appointmentsData: Appointment[] = [];
+      // Fetch the schedule using fields that are statically provable against the
+      // appointments read rule: doctor_user_id (canonical auth uid) and doctor_id
+      // (legacy case where the doctor document id equals the auth uid). Filtering by
+      // the doctor document id (doctorId) is NOT provable for Firestore list queries
+      // and is rejected with "Missing or insufficient permissions", so it is avoided.
       const allDocs: any[] = [];
+      const appointmentsData: Appointment[] = [];
+      const seenIds = new Set<string>();
+      const scheduleQueries = [
+        query(collection(db, 'appointments'), where('doctor_user_id', '==', user.uid)),
+        query(collection(db, 'appointments'), where('doctor_id', '==', user.uid)),
+      ];
 
-      if (doctorId) {
-        console.log('Fetching appointments by doctorId:', doctorId);
-        // Temporarily remove orderBy to check if it's an index issue
-        const qById = query(
-          collection(db, 'appointments'),
-          where('doctor_id', '==', doctorId)
-        );
-        const snapById = await getDocs(qById);
-        console.log('Found by ID:', snapById.size);
-        allDocs.push(...snapById.docs);
-      }
-
-      if (doctorNameFromDb) {
-        console.log('Fetching appointments by doctorName:', doctorNameFromDb);
-        const qByName = query(
-          collection(db, 'appointments'),
-          where('doctor_name', '==', doctorNameFromDb)
-        );
-        const snapByName = await getDocs(qByName);
-        console.log('Found by Name:', snapByName.size);
-        snapByName.docs.forEach(d => {
-          if (!allDocs.find(ad => ad.id === d.id)) {
-            allDocs.push(d);
-          }
-        });
+      for (const scheduleQuery of scheduleQueries) {
+        try {
+          const snap = await getDocs(scheduleQuery);
+          snap.docs.forEach((d) => {
+            if (!seenIds.has(d.id)) {
+              seenIds.add(d.id);
+              allDocs.push(d);
+            }
+          });
+        } catch (queryError: any) {
+          // A permission failure on the primary schedule query is fatal and surfaced;
+          // any other per-query failure is logged and skipped.
+          if (isPermissionDenied(queryError)) throw queryError;
+          console.warn('Appointment sub-query failed:', queryError);
+        }
       }
 
       // Sort combined results
@@ -223,9 +223,15 @@ export function DoctorPortal() {
         const aptData = appointmentDoc.data();
         let patientData = { full_name: 'Unknown Patient', phone: '' };
         if (aptData.patient_id) {
-          const patientDoc = await getDoc(doc(db, 'patients', aptData.patient_id));
-          if (patientDoc.exists()) {
-            patientData = patientDoc.data() as any;
+          try {
+            const patientDoc = await getDoc(doc(db, 'patients', aptData.patient_id));
+            if (patientDoc.exists()) {
+              patientData = patientDoc.data() as any;
+            }
+          } catch (patientError) {
+            // A patient record outside the doctor's scope must not take down the whole
+            // schedule; fall back to a neutral placeholder for that row only.
+            console.warn('Unable to load patient record for appointment:', appointmentDoc.id, patientError);
           }
         }
 
@@ -257,7 +263,12 @@ export function DoctorPortal() {
       });
     } catch (error: any) {
       console.error('Error loading appointments:', error);
-      setError(`Failed to load clinical schedule: ${error.message || 'Unknown error'}`);
+      if (isPermissionDenied(error)) {
+        setPermissionError(true);
+        setError('Your account does not have permission to view this clinical schedule.');
+      } else {
+        setError(`Failed to load clinical schedule: ${error.message || 'Unknown error'}`);
+      }
     } finally {
       setLoading(false);
     }
@@ -333,9 +344,19 @@ export function DoctorPortal() {
         <div className="bg-red-50 w-16 h-16 rounded-full flex items-center justify-center mx-auto mb-4">
           <AlertCircle className="text-red-600 w-8 h-8" />
         </div>
-        <h3 className="text-xl font-bold text-slate-800 mb-2">Access Error</h3>
+        <h3 className="text-xl font-bold text-slate-800 mb-2">
+          {permissionError ? 'Access Restricted' : 'Access Error'}
+        </h3>
         <p className="text-slate-500 mb-6">{error}</p>
-        <button onClick={() => window.location.reload()} className="btn-primary">Retry Connection</button>
+        {permissionError && (
+          <p className="text-slate-500 mb-6 text-sm">
+            If you are a doctor, make sure your account is approved and linked to a hospital.
+            Contact your hospital administrator to verify your role and access.
+          </p>
+        )}
+        <button onClick={() => window.location.reload()} className="btn-primary">
+          {permissionError ? 'Retry' : 'Retry Connection'}
+        </button>
       </div>
     );
   }

@@ -13,6 +13,7 @@ import { evaluateEmergency } from '../emergencyTriage.js';
 import { medicalRagService } from '../rag/medicalRagService.js';
 import { fhirService } from '../../clinical/fhirService.js';
 import { consentService } from '../../clinical/consentService.js';
+import { safeStartRun, safeEndRun } from '../observability/langsmithService.js';
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26';
 
@@ -289,6 +290,7 @@ export class MCPHealthcareBridge {
         case 'tools/call': {
           const toolName = String(req.params?.name || '');
           const args = (req.params?.arguments as Record<string, unknown>) || {};
+          const traceMeta = (req.params?._meta as Record<string, unknown>) || {};
           const tool = this.tools.get(toolName);
           if (!tool) {
             return {
@@ -306,16 +308,38 @@ export class MCPHealthcareBridge {
               };
             }
           }
-          const output = await tool.handler(args);
-          return {
-            jsonrpc: '2.0',
-            id: req.id,
-            result: {
-              content: [{ type: 'text', text: JSON.stringify(output) }],
-              structuredContent: output,
-              isError: false,
-            },
-          };
+          const toolRun = safeStartRun({
+            name: `mcp:${toolName}`,
+            runType: 'tool',
+            traceId: typeof traceMeta.traceId === 'string' ? traceMeta.traceId : undefined,
+            parentRunId: typeof traceMeta.parentRunId === 'string' ? traceMeta.parentRunId : undefined,
+            tags: ['mcp', tool.def.category, toolName],
+            inputs: args,
+            metadata: { protocolVersion: MCP_PROTOCOL_VERSION, toolCategory: tool.def.category },
+          });
+          try {
+            const output = await tool.handler(args);
+            safeEndRun(toolRun, { outputs: output });
+            return {
+              jsonrpc: '2.0',
+              id: req.id,
+              result: {
+                content: [{ type: 'text', text: JSON.stringify(output) }],
+                structuredContent: output,
+                isError: false,
+                // Trace correlation is attached to the MCP result's reserved `_meta`
+                // field (Result._meta, inherited by CallToolResult). The MCP schema
+                // defines `_meta` inside `result`; JSON-RPC 2.0 top-level responses
+                // may only carry `jsonrpc`, `id`, and `result`/`error`.
+                _meta: (toolRun?.traceId ? { traceId: toolRun.traceId } : undefined),
+              },
+            };
+          } catch (toolErr) {
+            safeEndRun(toolRun, {
+              error: toolErr instanceof Error ? toolErr : String(toolErr),
+            });
+            throw toolErr;
+          }
         }
 
         case 'context/save': {

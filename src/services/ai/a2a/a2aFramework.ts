@@ -14,6 +14,12 @@
 import { e2eeService, EncryptedHealthEnvelope } from '../../security/e2eeService';
 import { evaluateEmergency } from '../emergencyTriage';
 import { medicalRagService } from '../rag/medicalRagService';
+import {
+  safeStartRun,
+  safeEndRun,
+  safeGetPrompt,
+  makeFallbackTraceId,
+} from '../observability/langsmithService';
 import { db, isFirebaseConfigured } from '../../../lib/firebase';
 import { collection, addDoc } from 'firebase/firestore';
 
@@ -401,75 +407,117 @@ export class A2ACommunicationFramework {
   public async sendSync(
     params: Omit<A2AMessage, 'messageId' | 'correlationId' | 'schemaVersion' | 'mode' | 'timestamp' | 'encryptedEnvelope'> & {
       correlationId?: string;
+      traceId?: string;
+      parentRunId?: string;
     }
   ): Promise<A2AAgentResponse> {
     const start = Date.now();
     const messageId = `msg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const correlationId = params.correlationId || messageId;
-    const encryptedEnvelope = await this.encryptPayload(params.payload);
+    const promptMeta = safeGetPrompt(`olmera.agent.${params.toAgent}`);
+    const lsRun = safeStartRun({
+      name: `a2a:${params.fromAgent}->${params.toAgent}`,
+      runType: 'agent',
+      traceId: params.traceId,
+      parentRunId: params.parentRunId,
+      tags: ['a2a', params.toAgent, params.priority],
+      promptRef: promptMeta
+        ? { name: promptMeta.name, version: promptMeta.version, sha256: promptMeta.sha256 }
+        : undefined,
+      inputs: {
+        workflowId: params.workflowId,
+        intent: params.intent,
+        priority: params.priority,
+        payload: params.payload,
+      },
+      metadata: { messageId, correlationId, fromAgent: params.fromAgent, toAgent: params.toAgent },
+    });
+    // Once the run is started, every exit path (success, handler failure, or a
+    // failure in encryption / integrity verification / handler lookup) must close
+    // it exactly once, otherwise the run stays 'running' forever.
+    let runClosed = false;
+    try {
+      const encryptedEnvelope = await this.encryptPayload(params.payload);
 
-    const msg: A2AMessage = {
-      messageId,
-      correlationId,
-      workflowId: params.workflowId,
-      schemaVersion: 'olmera.a2a.v1',
-      fromAgent: params.fromAgent,
-      toAgent: params.toAgent,
-      mode: 'sync',
-      priority: params.priority,
-      intent: params.intent,
-      timestamp: new Date().toISOString(),
-      encryptedEnvelope,
-      payload: params.payload,
-    };
+      const msg: A2AMessage = {
+        messageId,
+        correlationId,
+        workflowId: params.workflowId,
+        schemaVersion: 'olmera.a2a.v1',
+        fromAgent: params.fromAgent,
+        toAgent: params.toAgent,
+        mode: 'sync',
+        priority: params.priority,
+        intent: params.intent,
+        timestamp: new Date().toISOString(),
+        encryptedEnvelope,
+        payload: params.payload,
+      };
 
-    // Verify E2EE roundtrip integrity when envelope was generated
-    if (msg.encryptedEnvelope) {
-      const verified = await this.decryptEnvelope(msg.encryptedEnvelope);
-      if (!verified) {
-        throw new Error(`E2EE integrity check failed for A2A message ${messageId}`);
+      // Verify E2EE roundtrip integrity when envelope was generated
+      if (msg.encryptedEnvelope) {
+        const verified = await this.decryptEnvelope(msg.encryptedEnvelope);
+        if (!verified) {
+          throw new Error(`E2EE integrity check failed for A2A message ${messageId}`);
+        }
       }
-    }
 
-    const handler = this.handlers.get(msg.toAgent);
-    if (!handler) {
-      throw new Error(`No registered handler for A2A agent role: ${msg.toAgent}`);
-    }
+      const handler = this.handlers.get(msg.toAgent);
+      if (!handler) {
+        throw new Error(`No registered handler for A2A agent role: ${msg.toAgent}`);
+      }
 
-    const ctx =
-      this.sharedContexts.get(msg.workflowId) ||
-      this.createOrUpdateContext(msg.workflowId, {
-        patientId: String(msg.payload.patientId || 'unknown'),
-        chiefComplaint: String(msg.payload.chiefComplaint || ''),
-        symptoms: [],
-        activeMedications: [],
-        allergies: [],
+      const ctx =
+        this.sharedContexts.get(msg.workflowId) ||
+        this.createOrUpdateContext(msg.workflowId, {
+          patientId: String(msg.payload.patientId || 'unknown'),
+          chiefComplaint: String(msg.payload.chiefComplaint || ''),
+          symptoms: [],
+          activeMedications: [],
+          allergies: [],
+        });
+
+      const rawRes = await handler(msg, ctx);
+      const latencyMs = Date.now() - start;
+
+      ctx.agentOutputs[msg.toAgent] = rawRes.result;
+      ctx.updatedAt = new Date().toISOString();
+
+      safeEndRun(lsRun, {
+        outputs: {
+          status: rawRes.status,
+          confidence: rawRes.confidence,
+          safetyFlags: rawRes.safetyFlags,
+          result: rawRes.result,
+        },
+        metadata: { latencyMs },
+      });
+      runClosed = true;
+
+      await this.recordAuditEntry({
+        workflowId: msg.workflowId,
+        messageId: msg.messageId,
+        fromAgent: msg.fromAgent,
+        toAgent: msg.toAgent,
+        mode: 'sync',
+        priority: msg.priority,
+        encrypted: Boolean(msg.encryptedEnvelope),
+        deliveryStatus: 'acknowledged',
+        latencyMs,
       });
 
-    const rawRes = await handler(msg, ctx);
-    const latencyMs = Date.now() - start;
-
-    ctx.agentOutputs[msg.toAgent] = rawRes.result;
-    ctx.updatedAt = new Date().toISOString();
-
-    await this.recordAuditEntry({
-      workflowId: msg.workflowId,
-      messageId: msg.messageId,
-      fromAgent: msg.fromAgent,
-      toAgent: msg.toAgent,
-      mode: 'sync',
-      priority: msg.priority,
-      encrypted: Boolean(msg.encryptedEnvelope),
-      deliveryStatus: 'acknowledged',
-      latencyMs,
-    });
-
-    return {
-      ...rawRes,
-      messageId: msg.messageId,
-      correlationId: msg.correlationId,
-      latencyMs,
-    };
+      return {
+        ...rawRes,
+        messageId: msg.messageId,
+        correlationId: msg.correlationId,
+        latencyMs,
+      };
+    } catch (err) {
+      if (!runClosed) {
+        safeEndRun(lsRun, { error: err instanceof Error ? err : String(err) });
+      }
+      throw err;
+    }
   }
 
   /**
@@ -574,8 +622,11 @@ export class A2ACommunicationFramework {
     allergies: string[];
     proposedMedication?: string;
     vitals?: SharedCareContext['vitals'];
+    traceId?: string;
+    parentRunId?: string;
   }): Promise<{
     workflowId: string;
+    traceId: string;
     context: SharedCareContext;
     agentResponses: Record<AgentDomainRole, A2AAgentResponse>;
     consensus: ConsensusOutcome;
@@ -586,6 +637,25 @@ export class A2ACommunicationFramework {
   }> {
     const start = Date.now();
     const workflowId = `wf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const wfRun = safeStartRun({
+      name: 'a2a:patient_care_workflow',
+      runType: 'chain',
+      traceId: input.traceId,
+      parentRunId: input.parentRunId,
+      tags: ['a2a', 'workflow', '5-agent'],
+      inputs: {
+        workflowId,
+        chiefComplaint: input.chiefComplaint,
+        symptoms: input.symptoms,
+        activeMedications: input.activeMedications,
+        allergies: input.allergies,
+        proposedMedication: input.proposedMedication,
+      },
+      metadata: { workflowId },
+    });
+    // Always expose a non-empty trace id, even when observability is unavailable.
+    const activeTraceId = wfRun?.traceId || input.traceId || makeFallbackTraceId('a2a-wf');
+    const rootRunId = wfRun?.id;
     const ctx = this.createOrUpdateContext(workflowId, {
       patientId: input.patientId,
       chiefComplaint: input.chiefComplaint,
@@ -598,6 +668,8 @@ export class A2ACommunicationFramework {
     // 1. Triage Agent
     const triageRes = await this.sendSync({
       workflowId,
+      traceId: activeTraceId,
+      parentRunId: rootRunId,
       fromAgent: 'administrative_coordination',
       toAgent: 'triage',
       priority: 'critical',
@@ -614,6 +686,8 @@ export class A2ACommunicationFramework {
     const dxPriority: MessagePriority = triageRes.status === 'escalated' ? 'critical' : 'high';
     const dxRes = await this.sendSync({
       workflowId,
+      traceId: activeTraceId,
+      parentRunId: rootRunId,
       fromAgent: 'triage',
       toAgent: 'diagnosis_support',
       priority: dxPriority,
@@ -628,6 +702,8 @@ export class A2ACommunicationFramework {
     // 3. Treatment Planning Agent
     const txRes = await this.sendSync({
       workflowId,
+      traceId: activeTraceId,
+      parentRunId: rootRunId,
       fromAgent: 'diagnosis_support',
       toAgent: 'treatment_planning',
       priority: 'high',
@@ -641,6 +717,8 @@ export class A2ACommunicationFramework {
     // 4. Medication Reconciliation Agent
     const rxRes = await this.sendSync({
       workflowId,
+      traceId: activeTraceId,
+      parentRunId: rootRunId,
       fromAgent: 'treatment_planning',
       toAgent: 'medication_reconciliation',
       priority: 'high',
@@ -685,6 +763,8 @@ export class A2ACommunicationFramework {
     // 5. Administrative Coordination Agent
     const adminRes = await this.sendSync({
       workflowId,
+      traceId: activeTraceId,
+      parentRunId: rootRunId,
       fromAgent: 'medication_reconciliation',
       toAgent: 'administrative_coordination',
       priority: triageRes.status === 'escalated' ? 'critical' : 'normal',
@@ -703,8 +783,25 @@ export class A2ACommunicationFramework {
     ctx.approvalStatus = approvalStatus;
     ctx.updatedAt = new Date().toISOString();
 
+    const totalLatencyMs = Date.now() - start;
+    const auditTrailCount = this.getAuditLogs(workflowId).length;
+
+    safeEndRun(wfRun, {
+      outputs: {
+        workflowId,
+        humanApprovalRequired,
+        approvalStatus,
+        consensusDecision: consensus.finalDecision,
+        vetoTriggered: consensus.vetoTriggered,
+        acuityLevel: triageRes.result.acuityLevel,
+        citations: dxRes.result.citations || dxRes.result.guidelines || [],
+      },
+      metadata: { totalLatencyMs, auditTrailCount },
+    });
+
     return {
       workflowId,
+      traceId: activeTraceId,
       context: ctx,
       agentResponses: {
         triage: triageRes,
@@ -716,8 +813,8 @@ export class A2ACommunicationFramework {
       consensus,
       humanApprovalRequired,
       approvalStatus,
-      totalLatencyMs: Date.now() - start,
-      auditTrailCount: this.getAuditLogs(workflowId).length,
+      totalLatencyMs,
+      auditTrailCount,
     };
   }
 
