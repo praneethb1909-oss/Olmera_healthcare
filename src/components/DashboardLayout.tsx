@@ -76,6 +76,8 @@ export function DashboardLayout({ children, currentView, setView, role, user }: 
           isFloating={true}
           isOpen={isAIOpen}
           onClose={() => setIsAIOpen(false)}
+          setView={setView}
+          role={role}
         />
       )}
 

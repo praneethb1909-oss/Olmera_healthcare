@@ -1,11 +1,18 @@
 import React, { useState, useEffect } from 'react';
-import { Bell, Search, Settings, Menu, Sun, Moon, Compass, User as UserIcon } from 'lucide-react';
+import { Bell, Search, Settings, Menu, Sun, Moon, Compass } from 'lucide-react';
+import { doc, getDoc, collection, getDocs, query, where, limit } from 'firebase/firestore';
+import { db, isFirebaseConfigured } from '../lib/firebase';
 import { OlmeraWordmark } from './brand/OlmeraWordmark';
 import {
   THEME_CHANGE_EVENT,
   applyThemeMode,
   getInitialDarkMode,
 } from '../utils/theme';
+import {
+  PROFILE_UPDATED_EVENT,
+  ProfileUpdatedDetail,
+  resolveUserPhotoUrl,
+} from '../services/storage/avatarUpload';
 
 interface HeaderProps {
   role: 'admin' | 'doctor' | 'patient';
@@ -16,8 +23,77 @@ interface HeaderProps {
 
 export function Header({ role, user, onToggleSidebar, setView }: HeaderProps) {
   const [isDarkMode, setIsDarkMode] = useState<boolean>(() => getInitialDarkMode());
-
   const [searchQuery, setSearchQuery] = useState('');
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(() =>
+    resolveUserPhotoUrl({ userId: user?.uid, authPhotoUrl: user?.photoURL })
+  );
+  const [avatarFailed, setAvatarFailed] = useState(false);
+  const [displayNameOverride, setDisplayNameOverride] = useState<string | null>(null);
+
+  useEffect(() => {
+    setAvatarFailed(false);
+    setDisplayNameOverride(null);
+    const initial = resolveUserPhotoUrl({ userId: user?.uid, authPhotoUrl: user?.photoURL });
+    setAvatarUrl(initial);
+
+    if (!user?.uid || !isFirebaseConfigured) return;
+    let cancelled = false;
+
+    // Doctor documents use their own IDs and are linked to the auth account via
+    // `user_id`, so they must be queried rather than fetched by auth UID.
+    const loadProfileDoc = async (): Promise<Record<string, any> | null> => {
+      if (role === 'doctor') {
+        const q = query(collection(db, 'doctors'), where('user_id', '==', user.uid), limit(1));
+        const snap = await getDocs(q);
+        return snap.empty ? null : snap.docs[0].data();
+      }
+      const collectionName = role === 'admin' ? 'admins' : 'patients';
+      const snap = await getDoc(doc(db, collectionName, user.uid));
+      return snap.exists() ? snap.data() : null;
+    };
+
+    loadProfileDoc()
+      .then((data) => {
+        if (cancelled || !data) return;
+        const remotePhoto = typeof data?.photo_url === 'string' && data.photo_url ? data.photo_url : null;
+        if (remotePhoto) {
+          setAvatarUrl(remotePhoto);
+          setAvatarFailed(false);
+          try {
+            localStorage.setItem(`olmera_avatar_${user.uid}`, remotePhoto);
+          } catch {
+            // ignore storage quota errors
+          }
+        }
+        const remoteName = data?.full_name || data?.name;
+        if (typeof remoteName === 'string' && remoteName.trim()) {
+          setDisplayNameOverride(remoteName.trim());
+        }
+      })
+      .catch(() => {
+        // non-fatal: keep cached/auth fallback
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.uid, user?.photoURL, role]);
+
+  useEffect(() => {
+    const onProfileUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<ProfileUpdatedDetail>).detail;
+      if (!detail || !user?.uid || detail.userId !== user.uid) return;
+      if (detail.photoUrl !== undefined) {
+        setAvatarUrl(detail.photoUrl || null);
+        setAvatarFailed(false);
+      }
+      if (detail.fullName) {
+        setDisplayNameOverride(detail.fullName);
+      }
+    };
+    window.addEventListener(PROFILE_UPDATED_EVENT, onProfileUpdated);
+    return () => window.removeEventListener(PROFILE_UPDATED_EVENT, onProfileUpdated);
+  }, [user?.uid]);
 
   useEffect(() => {
     applyThemeMode(getInitialDarkMode());
@@ -205,14 +281,23 @@ export function Header({ role, user, onToggleSidebar, setView }: HeaderProps) {
         >
           <div className="hidden sm:block text-right">
             <p className="text-xs font-semibold text-[var(--color-ink)] leading-none capitalize truncate max-w-[120px]">
-              {user?.displayName || user?.email?.split('@')[0] || 'Patient'}
+              {displayNameOverride || user?.displayName || user?.email?.split('@')[0] || 'Patient'}
             </p>
             <p className="text-[10px] text-[var(--color-muted)] uppercase tracking-wider mt-1 font-medium">
               Verified {role}
             </p>
           </div>
-          <div className="w-9 h-9 bg-[var(--color-mist)] text-[var(--color-primary)] rounded-xl flex items-center justify-center font-bold text-xs border border-[var(--color-line)] shadow-inner">
-            {(user?.displayName?.[0] || user?.email?.[0] || 'O').toUpperCase()}
+          <div className="w-9 h-9 bg-[var(--color-mist)] text-[var(--color-primary)] rounded-xl flex items-center justify-center font-bold text-xs border border-[var(--color-line)] shadow-inner overflow-hidden shrink-0">
+            {avatarUrl && !avatarFailed ? (
+              <img
+                src={avatarUrl}
+                alt={displayNameOverride || user?.displayName || 'Profile'}
+                className="w-full h-full object-cover"
+                onError={() => setAvatarFailed(true)}
+              />
+            ) : (
+              (displayNameOverride?.[0] || user?.displayName?.[0] || user?.email?.[0] || 'O').toUpperCase()
+            )}
           </div>
         </button>
       </div>

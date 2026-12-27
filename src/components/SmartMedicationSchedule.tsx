@@ -1,14 +1,14 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
-import { collection, getDocs, query, where } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { db, isFirebaseConfigured } from '../lib/firebase';
 import {
   Pill, Clock, Calendar, CheckCircle2, XCircle, AlertTriangle,
-  Upload, Camera, RefreshCw, Plus, Shield, Search, ArrowRight, User,
-  FileText, Trash2, Check, AlertCircle, FileUp
+  Camera, Plus, Shield,
+  FileText, Trash2, AlertCircle, FileUp, Award, Bell, Lock, Unlock, Settings, RotateCcw
 } from 'lucide-react';
 import {
   parsePrescriptionText, checkDrugInteractions,
-  ParsedMedication, DrugInteraction
+  ParsedMedication
 } from '../services/ai/prescriptionParser';
 import {
   processPrescriptionDocument,
@@ -19,6 +19,25 @@ import { useAuth } from '../contexts/AuthContext';
 import { MedicareWaveLoader } from './common/MedicareWaveLoader';
 import { PharmacyOrderModal } from './clinical/PharmacyOrderModal';
 import { pharmacyOrderService, PharmacyOrder } from '../services/clinical/pharmacyOrderService';
+import {
+  DoseSlot,
+  DoseTimeWindows,
+  IntakeStatus,
+  MedicationIntakeLog,
+  computePeriodCompletion,
+  countScheduledDoses,
+  evaluateDoseWindow,
+  evaluateDualReminders,
+  getApprovedPrescriptionsForPatient,
+  getDailyPointsHistory,
+  getDoseTimeWindows,
+  getIntakeLogs,
+  getLocalDateKey,
+  recordMedicationIntake,
+  resetDoseTimeWindows,
+  saveDoseTimeWindows,
+  subscribeMedicationSync,
+} from '../services/clinical/medicationRewardsService';
 
 export function SmartMedicationSchedule() {
   const { user } = useAuth();
@@ -37,21 +56,34 @@ export function SmartMedicationSchedule() {
   }, [user?.uid]);
 
   useEffect(() => {
-    if (!user?.uid) return;
-    let cancelled = false;
+    const pid = user?.uid;
+    const loadLocalApproved = () => {
+      const localApproved = getApprovedPrescriptionsForPatient(pid).flatMap((r) => r.medications);
+      if (localApproved.length > 0) {
+        setMedications(localApproved);
+      }
+    };
+    loadLocalApproved();
+    const unsubLocal = subscribeMedicationSync(() => {
+      loadLocalApproved();
+      setSyncTick((t) => t + 1);
+    });
 
-    const loadPatientPrescriptions = async () => {
-      try {
-        const snap = await getDocs(
-          query(collection(db, 'prescriptions'), where('patient_id', '==', user.uid))
-        );
-        if (cancelled || snap.empty) return;
+    if (!pid || !isFirebaseConfigured) {
+      return unsubLocal;
+    }
 
+    const q = query(collection(db, 'prescriptions'), where('patient_id', '==', pid));
+    const unsubSnap = onSnapshot(
+      q,
+      (snap) => {
+        if (snap.empty) return;
         const mapped: ParsedMedication[] = [];
         snap.docs.forEach((docSnap) => {
           const data = docSnap.data();
           if (data.status === 'cancelled') return;
-          const drName = data.doctor_name || 'Attending Physician';
+          if (data.doctor_approved === false) return;
+          const drName = data.doctor_name || data.approved_by || 'Attending Physician';
           const createdDate = data.created_at ? String(data.created_at).slice(0, 10) : undefined;
           const items = Array.isArray(data.items) ? data.items : [];
 
@@ -68,14 +100,14 @@ export function SmartMedicationSchedule() {
               if (lowerFreq.includes('twice') || lowerFreq.includes('1-0-1') || lowerFreq.includes('bd')) {
                 if (!slots.includes('morning')) { slots.push('morning'); times.push('08:00'); }
                 slots.push('night');
-                times.push('20:00');
+                times.push('20:30');
               }
               if (lowerFreq.includes('thrice') || lowerFreq.includes('1-1-1') || lowerFreq.includes('tds')) {
                 slots.splice(0, slots.length, 'morning', 'afternoon', 'night');
-                times.splice(0, times.length, '08:00', '14:00', '20:00');
+                times.splice(0, times.length, '08:00', '13:00', '20:30');
               }
               if (lowerFreq.includes('night') || lowerFreq.includes('bedtime') || lowerFreq.includes('0-0-1')) {
-                if (!slots.includes('night')) { slots.push('night'); times.push('21:00'); }
+                if (!slots.includes('night')) { slots.push('night'); times.push('20:30'); }
               }
               if (slots.length === 0) {
                 slots.push('morning');
@@ -120,24 +152,101 @@ export function SmartMedicationSchedule() {
           }
         });
 
-        if (!cancelled && mapped.length > 0) {
-          setMedications(mapped);
+        const localApproved = getApprovedPrescriptionsForPatient(pid).flatMap((r) => r.medications);
+        const merged = [...localApproved];
+        for (const m of mapped) {
+          const idx = merged.findIndex((x) => x.id === m.id);
+          if (idx === -1) {
+            merged.push(m);
+          } else {
+            // Firestore is authoritative: apply doctor-updated content over the
+            // stale local cache entry instead of keeping the old values.
+            merged[idx] = m;
+          }
         }
-      } catch (err) {
-        console.warn('[SmartMedicationSchedule] Firestore prescriptions load fallback:', err);
+        if (merged.length > 0) setMedications(merged);
+      },
+      (err) => {
+        console.warn('[SmartMedicationSchedule] Firestore prescriptions listener fallback:', err);
       }
-    };
+    );
 
-    loadPatientPrescriptions();
     return () => {
-      cancelled = true;
+      unsubLocal();
+      unsubSnap();
     };
   }, [user?.uid]);
 
+  const patientId = user?.uid || 'guest';
+  const [sectionView, setSectionView] = useState<'schedule' | 'points'>('schedule');
   const [activeSlot, setActiveSlot] = useState<'all' | 'morning' | 'afternoon' | 'night'>('all');
-  const [takenStatus, setTakenStatus] = useState<Record<string, 'taken' | 'missed'>>({});
+  const [syncTick, setSyncTick] = useState(0);
+  const [clockNow, setClockNow] = useState(() => new Date());
+  const [doseWindows, setDoseWindows] = useState<DoseTimeWindows>(() => getDoseTimeWindows());
+  const [windowDraft, setWindowDraft] = useState<DoseTimeWindows>(() => getDoseTimeWindows());
+  const [showWindowConfig, setShowWindowConfig] = useState(false);
+  const [windowError, setWindowError] = useState<string | null>(null);
   const [showScannerModal, setShowScannerModal] = useState(false);
   const [showPharmacyModal, setShowPharmacyModal] = useState(false);
+
+  // Refresh reminder & lock window every 30 seconds
+  useEffect(() => {
+    const timer = setInterval(() => setClockNow(new Date()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Keep windows synchronized when updated from another tab/session
+  useEffect(() => {
+    const next = getDoseTimeWindows();
+    setDoseWindows(next);
+    setWindowDraft(next);
+  }, [syncTick]);
+
+  const todayKey = getLocalDateKey(clockNow);
+  const intakeLogs = useMemo(() => {
+    void syncTick;
+    return getIntakeLogs(patientId);
+  }, [patientId, syncTick]);
+
+  const dualReminders = useMemo(
+    () => evaluateDualReminders(medications, intakeLogs, clockNow, doseWindows),
+    [medications, intakeLogs, clockNow, doseWindows]
+  );
+
+  const slotWindowStatus = useMemo(
+    () => ({
+      morning: evaluateDoseWindow('morning', doseWindows, clockNow),
+      afternoon: evaluateDoseWindow('afternoon', doseWindows, clockNow),
+      night: evaluateDoseWindow('night', doseWindows, clockNow),
+    }),
+    [doseWindows, clockNow]
+  );
+
+  const scheduledDoseCount = useMemo(
+    () => countScheduledDoses(medications, 'all'),
+    [medications]
+  );
+
+  const pointsHistory = useMemo(() => {
+    void syncTick;
+    return getDailyPointsHistory(patientId, scheduledDoseCount);
+  }, [patientId, scheduledDoseCount, syncTick]);
+
+  const periodCompletion = useMemo(
+    () => computePeriodCompletion(medications, intakeLogs, activeSlot, todayKey),
+    [medications, intakeLogs, activeSlot, todayKey]
+  );
+
+  const logForMedSlot = (medId: string, slot: DoseSlot): MedicationIntakeLog | undefined =>
+    intakeLogs.find((l) => l.dateKey === todayKey && l.medicationId === medId && l.slot === slot);
+
+  const resolveCardSlot = (med: ParsedMedication): DoseSlot => {
+    if (activeSlot !== 'all' && med.scheduleSlots.includes(activeSlot)) return activeSlot;
+    const firstValid = (med.scheduleSlots || []).find(
+      (s): s is DoseSlot => s === 'morning' || s === 'afternoon' || s === 'night'
+    );
+    return firstValid || 'morning';
+  };
 
   // Real OCR Upload & Review States
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -166,21 +275,65 @@ export function SmartMedicationSchedule() {
     return checkDrugInteractions(medNames);
   }, [medications, reviewItems]);
 
-  // Calculate adherence percentage
+  // Calculate adherence percentage from live timestamped intake logs
   const adherenceStats = useMemo(() => {
-    const totalScheduled = medications.length;
-    if (totalScheduled === 0) return { taken: 0, total: 0, pct: 100 };
+    const today = pointsHistory.todayRecord;
+    const total = today.totalScheduled || 0;
+    const taken = today.takenCount;
+    const pct = total === 0 ? 100 : Math.min(100, Math.round((taken / total) * 100));
+    return { taken, total, pct };
+  }, [pointsHistory]);
 
-    const takenCount = Object.values(takenStatus).filter(s => s === 'taken').length;
-    const pct = Math.round((takenCount / totalScheduled) * 100);
-    return { taken: takenCount, total: totalScheduled, pct };
-  }, [medications, takenStatus]);
+  const handleLogIntake = (
+    med: ParsedMedication,
+    slot: DoseSlot,
+    status: IntakeStatus
+  ) => {
+    setWindowError(null);
+    try {
+      recordMedicationIntake({
+        patientId,
+        medicationId: med.id,
+        medicationName: med.name,
+        prescribedDosage: med.dosage,
+        slot,
+        status,
+        dateKey: todayKey,
+        now: new Date(),
+        windows: doseWindows,
+        enforceTimeWindow: true,
+      });
+      setSyncTick((t) => t + 1);
+      setApprovalNotice(
+        status === 'taken'
+          ? `Logged ${med.name} (${med.dosage}) for ${slot} • +1.0 point earned.`
+          : `Marked ${med.name} (${slot}) as missed • 0 points.`
+      );
+    } catch (err) {
+      setWindowError(err instanceof Error ? err.message : 'This dose window is currently locked.');
+    }
+  };
 
-  const handleMarkDose = (id: string, status: 'taken' | 'missed') => {
-    setTakenStatus(prev => ({
-      ...prev,
-      [id]: prev[id] === status ? undefined as any : status
-    }));
+  const handleSaveTimeWindows = (e: React.FormEvent) => {
+    e.preventDefault();
+    setWindowError(null);
+    try {
+      const saved = saveDoseTimeWindows(windowDraft);
+      setDoseWindows(saved);
+      setWindowDraft(saved);
+      setShowWindowConfig(false);
+      setApprovalNotice('Medication dose time windows updated across your sessions.');
+    } catch (err) {
+      setWindowError(err instanceof Error ? err.message : 'Failed to save time windows.');
+    }
+  };
+
+  const handleResetTimeWindows = () => {
+    setWindowError(null);
+    const defaults = resetDoseTimeWindows();
+    setDoseWindows(defaults);
+    setWindowDraft(defaults);
+    setApprovalNotice('Medication dose time windows reset to defaults.');
   };
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -377,15 +530,19 @@ export function SmartMedicationSchedule() {
           </p>
         </div>
 
-        {/* Adherence Ring Card */}
+        {/* Adherence Ring & Points Summary Card */}
         <div className="flex items-center gap-4 p-4 bg-[var(--color-surface-subtle)] border border-[var(--color-line)] rounded-2xl">
-          <div className="w-14 h-14 rounded-full border-4 border-[var(--color-primary)] flex items-center justify-center font-display font-semibold text-lg text-[var(--color-primary)]">
+          <div className="w-14 h-14 rounded-full border-4 border-[var(--color-primary)] flex items-center justify-center font-display font-semibold text-lg text-[var(--color-primary)] shrink-0">
             {adherenceStats.pct}%
           </div>
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-[var(--color-muted)]">Today's Adherence</p>
             <p className="text-sm font-semibold text-[var(--color-ink)]">
               {adherenceStats.taken} of {adherenceStats.total} Doses Confirmed
+            </p>
+            <p className="text-xs font-semibold text-[var(--color-primary)] mt-0.5 tabular-nums inline-flex items-center gap-1">
+              <Award size={13} />
+              {pointsHistory.todayRecord.totalPoints} pts today • {pointsHistory.totalLifetimePoints} total pts
             </p>
             <div className="mt-2 flex flex-wrap gap-2">
               <button
@@ -481,25 +638,347 @@ export function SmartMedicationSchedule() {
         </div>
       )}
 
-      {/* Action Strip: Tabs & Scanner Button */}
+      {/* Section Toggle: Schedule vs Points History Dashboard */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex p-1 bg-[var(--color-surface-subtle)] rounded-xl border border-[var(--color-line)] text-xs font-semibold" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sectionView === 'schedule'}
+            onClick={() => setSectionView('schedule')}
+            className={`px-4 py-2 rounded-lg min-h-[40px] transition-all inline-flex items-center gap-1.5 ${
+              sectionView === 'schedule'
+                ? 'bg-[var(--color-surface)] text-[var(--color-primary)] shadow-sm'
+                : 'text-[var(--color-muted)] hover:text-[var(--color-ink)]'
+            }`}
+          >
+            <Pill size={14} /> Daily Schedule
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sectionView === 'points'}
+            onClick={() => setSectionView('points')}
+            className={`px-4 py-2 rounded-lg min-h-[40px] transition-all inline-flex items-center gap-1.5 ${
+              sectionView === 'points'
+                ? 'bg-[var(--color-surface)] text-[var(--color-primary)] shadow-sm'
+                : 'text-[var(--color-muted)] hover:text-[var(--color-ink)]'
+            }`}
+          >
+            <Award size={14} /> Points History ({pointsHistory.totalLifetimePoints} pts)
+          </button>
+        </div>
+
+        {/* Period Completion Indicator & Time Config Toggle */}
+        <div className="flex flex-wrap items-center gap-2">
+          {periodCompletion.complete && (
+            <div
+              role="status"
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 text-xs font-semibold"
+            >
+              <CheckCircle2 size={15} />
+              <span>
+                {activeSlot === 'all' ? 'All prescribed medications taken today (+2 bonus!)' : `All ${activeSlot} doses taken`}
+              </span>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setWindowDraft(doseWindows);
+              setWindowError(null);
+              setShowWindowConfig((v) => !v);
+            }}
+            aria-expanded={showWindowConfig}
+            className="btn-outline px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 min-h-[40px]"
+          >
+            <Settings size={14} />
+            <span>{showWindowConfig ? 'Hide Time Windows' : 'Time Windows'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Time Window Lock Error */}
+      {windowError && (
+        <div
+          role="alert"
+          className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/35 border border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs flex items-center justify-between gap-3"
+        >
+          <span className="flex items-center gap-2">
+            <Lock size={15} className="shrink-0" />
+            {windowError}
+          </span>
+          <button
+            type="button"
+            onClick={() => setWindowError(null)}
+            className="text-xs font-semibold px-2 py-1 rounded-lg hover:bg-rose-200/40"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Configurable Dose Time Windows Panel */}
+      {showWindowConfig && (
+        <form
+          onSubmit={handleSaveTimeWindows}
+          className="card p-5 bg-[var(--color-surface)] border border-[var(--color-line)] rounded-2xl space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--color-line)]">
+            <div>
+              <h3 className="font-display font-semibold text-base text-[var(--color-ink)]">
+                Dose Time Windows Configuration
+              </h3>
+              <p className="text-xs text-[var(--color-muted)]">
+                Each medication section is only interactive inside its configured start–end window and stays locked outside it.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleResetTimeWindows}
+              className="text-xs font-semibold text-[var(--color-primary)] hover:underline inline-flex items-center gap-1 min-h-[36px]"
+            >
+              <RotateCcw size={13} /> Reset Defaults
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {(['morning', 'afternoon', 'night'] as DoseSlot[]).map((slot) => {
+              const live = slotWindowStatus[slot];
+              return (
+                <div
+                  key={slot}
+                  className="p-4 rounded-2xl bg-[var(--color-surface-subtle)] border border-[var(--color-line)] space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-sm capitalize text-[var(--color-ink)]">{slot}</span>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                        live.open
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-[var(--color-surface)] border border-[var(--color-line)] text-[var(--color-muted)]'
+                      }`}
+                    >
+                      {live.open ? <Unlock size={10} /> : <Lock size={10} />}
+                      {live.open ? 'Open' : 'Locked'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-muted)] space-y-1">
+                      <span>Start</span>
+                      <input
+                        type="time"
+                        required
+                        value={windowDraft[slot].start}
+                        onChange={(e) =>
+                          setWindowDraft((prev) => ({
+                            ...prev,
+                            [slot]: { ...prev[slot], start: e.target.value },
+                          }))
+                        }
+                        className="w-full px-2.5 py-2 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] text-xs text-[var(--color-ink)]"
+                      />
+                    </label>
+                    <label className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-muted)] space-y-1">
+                      <span>End</span>
+                      <input
+                        type="time"
+                        required
+                        value={windowDraft[slot].end}
+                        onChange={(e) =>
+                          setWindowDraft((prev) => ({
+                            ...prev,
+                            [slot]: { ...prev[slot], end: e.target.value },
+                          }))
+                        }
+                        className="w-full px-2.5 py-2 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] text-xs text-[var(--color-ink)]"
+                      />
+                    </label>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setShowWindowConfig(false)}
+              className="btn-outline px-4 py-2 rounded-xl text-xs font-semibold min-h-[40px]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="btn-primary px-5 py-2 rounded-xl text-xs font-semibold min-h-[40px]"
+            >
+              Save Time Windows
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Dual Reminder System: Pre-dose Alerts & Post-dose Follow-up Prompts */}
+      {sectionView === 'schedule' && dualReminders.length > 0 && (
+        <div className="card p-4 bg-[var(--color-surface)] border border-[var(--color-line)] rounded-2xl space-y-2.5">
+          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[var(--color-primary)]">
+            <Bell size={14} /> Active Medication Reminders ({dualReminders.length})
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {dualReminders.slice(0, 4).map((rem) => {
+              const med = medications.find((m) => m.id === rem.medicationId);
+              const winOpen = slotWindowStatus[rem.slot].open;
+              return (
+                <div
+                  key={rem.id}
+                  className="p-3 rounded-xl bg-[var(--color-surface-subtle)] border border-[var(--color-line)] flex flex-col gap-2 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[var(--color-ink)]">{rem.title}</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase shrink-0 ${
+                        rem.type === 'pre_dose'
+                          ? 'bg-[var(--color-primary-subtle)] text-[var(--color-primary)]'
+                          : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      }`}
+                    >
+                      {rem.type === 'pre_dose' ? 'Before Window' : 'Open Now'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[var(--color-muted)]">{rem.message}</p>
+                  {med && winOpen && (
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleLogIntake(med, rem.slot, 'taken')}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold"
+                      >
+                        Taken (+1 pt)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleLogIntake(med, rem.slot, 'missed')}
+                        className="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-[11px] font-semibold"
+                      >
+                        Missed
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {sectionView === 'points' ? (
+        <div className="space-y-5">
+          {/* Points Summary Cards */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            {[
+              { label: 'Total Points', value: pointsHistory.totalLifetimePoints, sub: 'All-time earned' },
+              { label: "Today's Points", value: pointsHistory.todayRecord.totalPoints, sub: `Base ${pointsHistory.todayRecord.basePoints} + Bonus ${pointsHistory.todayRecord.bonusPoints}` },
+              { label: 'Daily Bonus Rule', value: '+2', sub: 'All scheduled doses taken' },
+              { label: 'Confirmed Today', value: `${adherenceStats.taken}/${adherenceStats.total}`, sub: `${pointsHistory.todayRecord.missedCount} missed` },
+            ].map((stat) => (
+              <div key={stat.label} className="card p-4 bg-[var(--color-surface)] border border-[var(--color-line)] rounded-2xl">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--color-muted)]">{stat.label}</p>
+                <p className="text-2xl font-display font-semibold text-[var(--color-primary)] mt-1 tabular-nums">{stat.value}</p>
+                <p className="text-[11px] text-[var(--color-muted)] mt-0.5">{stat.sub}</p>
+              </div>
+            ))}
+          </div>
+
+          {/* Day-wise Breakdown */}
+          <div className="space-y-3">
+            <h3 className="text-sm font-display font-semibold text-[var(--color-ink)]">
+              Day-Wise Points History
+            </h3>
+            {pointsHistory.days.map((day) => (
+              <div key={day.dateKey} className="card p-5 bg-[var(--color-surface)] border border-[var(--color-line)] rounded-2xl space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--color-line)]">
+                  <div className="flex items-center gap-2">
+                    <Calendar size={15} className="text-[var(--color-primary)]" />
+                    <span className="font-semibold text-sm text-[var(--color-ink)]">{day.dateKey}</span>
+                    {day.allTaken && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                        All Taken • +2 Bonus
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-right text-xs">
+                    <span className="font-display text-lg font-semibold text-[var(--color-primary)] tabular-nums">
+                      {day.totalPoints} pts
+                    </span>
+                    <span className="text-[var(--color-muted)] ml-2">
+                      (base {day.basePoints} + bonus {day.bonusPoints})
+                    </span>
+                  </div>
+                </div>
+
+                {day.entries.length === 0 ? (
+                  <p className="text-xs text-[var(--color-muted)]">No medication intake events logged on this date yet.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {day.entries.map((entry) => (
+                      <div
+                        key={entry.id}
+                        className="p-3 rounded-xl bg-[var(--color-surface-subtle)] border border-[var(--color-line)] flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <div>
+                          <p className="font-semibold text-[var(--color-ink)]">
+                            {entry.medicationName} <span className="text-[var(--color-muted)] font-normal capitalize">({entry.slot})</span>
+                          </p>
+                          <p className="text-[11px] text-[var(--color-muted)] mt-0.5">
+                            Prescribed: <strong>{entry.prescribedDosage}</strong> •{' '}
+                            {new Date(entry.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                              entry.status === 'taken'
+                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                            }`}
+                          >
+                            {entry.status === 'taken' ? 'Taken' : 'Missed'}
+                          </span>
+                          <span className="font-mono font-semibold text-[var(--color-primary)]">
+                            +{entry.pointsEarned} pt
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : (
+      <>
+      {/* Action Strip: Time-Locked Tabs & Scanner Button */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         {/* Time-of-Day Filter Tabs */}
-        <div className="inline-flex p-1 bg-[var(--color-surface-subtle)] rounded-xl border border-[var(--color-line)] text-xs font-medium">
+        <div className="inline-flex flex-wrap p-1 bg-[var(--color-surface-subtle)] rounded-xl border border-[var(--color-line)] text-xs font-medium gap-1">
           {[
-            { id: 'all', label: 'All Doses' },
-            { id: 'morning', label: 'Morning (08:00)' },
-            { id: 'afternoon', label: 'Afternoon (13:00)' },
-            { id: 'night', label: 'Night (20:30)' }
+            { id: 'all', label: 'All Doses', open: true },
+            { id: 'morning', label: `Morning (${doseWindows.morning.start}–${doseWindows.morning.end})`, open: slotWindowStatus.morning.open },
+            { id: 'afternoon', label: `Afternoon (${doseWindows.afternoon.start}–${doseWindows.afternoon.end})`, open: slotWindowStatus.afternoon.open },
+            { id: 'night', label: `Night (${doseWindows.night.start}–${doseWindows.night.end})`, open: slotWindowStatus.night.open }
           ].map((tab) => (
             <button
               key={tab.id}
               onClick={() => setActiveSlot(tab.id as any)}
-              className={`px-3.5 py-1.5 rounded-lg transition-all ${activeSlot === tab.id
+              className={`px-3 py-1.5 rounded-lg transition-all inline-flex items-center gap-1.5 ${activeSlot === tab.id
                 ? 'bg-[var(--color-surface)] text-[var(--color-primary)] shadow-sm font-semibold'
                 : 'text-[var(--color-muted)] hover:text-[var(--color-ink)]'
                 }`}
             >
-              {tab.label}
+              {tab.id !== 'all' && (tab.open ? <Unlock size={11} className="text-emerald-600" /> : <Lock size={11} />)}
+              <span>{tab.label}</span>
             </button>
           ))}
         </div>
@@ -519,29 +998,45 @@ export function SmartMedicationSchedule() {
       {/* Medication Cards Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {filteredMeds.map((med) => {
-          const status = takenStatus[med.id];
+          const cardSlot = resolveCardSlot(med);
+          const log = logForMedSlot(med.id, cardSlot);
+          const status = log?.status;
+          const windowEval = slotWindowStatus[cardSlot];
           return (
             <div
               key={med.id}
-              className={`card p-5 bg-[var(--color-surface)] border rounded-2xl transition-all shadow-sm ${status === 'taken'
-                ? 'border-emerald-500/40 bg-emerald-50/20 dark:bg-emerald-950/10'
-                : status === 'missed'
-                  ? 'border-rose-500/40 bg-rose-50/20 dark:bg-rose-950/10'
-                  : 'border-[var(--color-line)]'
-                }`}
+              className={`card p-5 bg-[var(--color-surface)] border rounded-2xl transition-all shadow-sm ${
+                !windowEval.open
+                  ? 'opacity-75 border-[var(--color-line)]'
+                  : status === 'taken'
+                    ? 'border-emerald-500/40 bg-emerald-50/20 dark:bg-emerald-950/10'
+                    : status === 'missed'
+                      ? 'border-rose-500/40 bg-rose-50/20 dark:bg-rose-950/10'
+                      : 'border-[var(--color-line)]'
+              }`}
             >
               <div className="flex items-start justify-between gap-4">
                 <div className="space-y-1">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="font-display font-semibold text-base text-[var(--color-ink)]">
                       {med.name}
                     </span>
                     <span className="text-[10px] px-2 py-0.5 rounded-full bg-[var(--color-surface-subtle)] text-[var(--color-muted)] border border-[var(--color-line)] uppercase font-semibold">
                       {med.dosage}
                     </span>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                        windowEval.open
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-[var(--color-surface-subtle)] text-[var(--color-muted)] border border-[var(--color-line)]'
+                      }`}
+                    >
+                      {windowEval.open ? <Unlock size={10} /> : <Lock size={10} />}
+                      {windowEval.statusMessage}
+                    </span>
                   </div>
                   <p className="text-xs text-[var(--color-muted)]">
-                    {med.frequency} • {(med.timing || 'scheduled').replace(/_/g, ' ')}
+                    {med.frequency} • {(med.timing || 'scheduled').replace(/_/g, ' ')} • <span className="capitalize">{cardSlot}</span>
                   </p>
                   <p className="text-xs text-[var(--color-ink)]/80 pt-1">
                     {med.instructions}
@@ -550,7 +1045,7 @@ export function SmartMedicationSchedule() {
 
                 <div className="text-right shrink-0">
                   <span className="text-[11px] font-mono text-[var(--color-primary)] font-semibold flex items-center gap-1 justify-end">
-                    <Clock size={12} /> {med.defaultTimes.join(', ')}
+                    <Clock size={12} /> {windowEval.label}
                   </span>
                   <span className="text-[10px] text-[var(--color-muted)] block mt-0.5">
                     {med.durationDays} Days Course
@@ -558,31 +1053,49 @@ export function SmartMedicationSchedule() {
                 </div>
               </div>
 
-              {/* Action Buttons: Taken / Missed */}
-              <div className="flex items-center gap-2 mt-4 pt-3 border-t border-[var(--color-line)] text-xs">
+              {log && (
+                <div className="mt-3 px-3 py-2 rounded-xl bg-[var(--color-surface-subtle)] border border-[var(--color-line)] text-[11px] flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[var(--color-muted)]">
+                    Logged <strong className="text-[var(--color-ink)]">{log.status === 'taken' ? 'Taken' : 'Missed'}</strong> at{' '}
+                    {new Date(log.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  </span>
+                  <span className="font-semibold text-[var(--color-primary)]">+{log.pointsEarned} pt</span>
+                </div>
+              )}
+
+              {/* Time-Bound Action Buttons: Taken (+1 pt) / Missed */}
+              <div className="grid grid-cols-2 gap-2 mt-4 pt-3 border-t border-[var(--color-line)] text-xs">
                 <button
-                  onClick={() => handleMarkDose(med.id, 'taken')}
-                  className={`flex-1 py-2 rounded-xl font-semibold flex items-center justify-center gap-1.5 transition-all min-h-[44px] ${status === 'taken'
+                  type="button"
+                  disabled={!windowEval.open}
+                  onClick={() => handleLogIntake(med, cardSlot, 'taken')}
+                  className={`py-2 px-3 rounded-xl font-semibold flex items-center justify-center gap-1.5 transition-all min-h-[44px] disabled:opacity-45 disabled:cursor-not-allowed ${status === 'taken'
                     ? 'bg-emerald-600 text-white shadow-sm'
                     : 'border border-[var(--color-line)] hover:bg-[var(--color-surface-subtle)] text-[var(--color-ink)]'
                     }`}
                 >
-                  <CheckCircle2 size={15} /> Taken
+                  {windowEval.open ? <CheckCircle2 size={15} /> : <Lock size={14} />}
+                  <span>Taken (+1 pt)</span>
                 </button>
                 <button
-                  onClick={() => handleMarkDose(med.id, 'missed')}
-                  className={`flex-1 py-2 rounded-xl font-semibold flex items-center justify-center gap-1.5 transition-all min-h-[44px] ${status === 'missed'
+                  type="button"
+                  disabled={!windowEval.open}
+                  onClick={() => handleLogIntake(med, cardSlot, 'missed')}
+                  className={`py-2 px-3 rounded-xl font-semibold flex items-center justify-center gap-1.5 transition-all min-h-[44px] disabled:opacity-45 disabled:cursor-not-allowed ${status === 'missed'
                     ? 'bg-rose-600 text-white shadow-sm'
                     : 'border border-[var(--color-line)] hover:bg-[var(--color-surface-subtle)] text-[var(--color-ink)]'
                     }`}
                 >
-                  <XCircle size={15} /> Missed
+                  {windowEval.open ? <XCircle size={15} /> : <Lock size={14} />}
+                  <span>Missed</span>
                 </button>
               </div>
             </div>
           );
         })}
       </div>
+      </>
+      )}
 
       {/* REAL OCR PRESCRIPTION MODAL */}
       {showScannerModal && (

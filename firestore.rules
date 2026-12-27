@@ -65,6 +65,13 @@ service cloud.firestore {
       return hasRole('pharmacist');
     }
 
+    // Only a principal holding an authorized (active, non-revoked) doctor role or
+    // an active admin may approve clinical artifacts. Used to gate privileged
+    // fields such as a prescription's `doctor_approved` flag server-side.
+    function isAuthorizedDoctorApprover() {
+      return isAdmin() || hasRole('doctor');
+    }
+
     function isAppointmentDoctor() {
       return isDoctor() && (
         resource.data.doctor_id == request.auth.uid ||
@@ -253,7 +260,15 @@ service cloud.firestore {
         isPharmacist() ||
         isAdmin()
       );
-      allow create, update: if isDoctor() || isAdmin();
+      // Writes require a doctor or admin. Additionally, a prescription may only be
+      // marked approved (`doctor_approved == true`) by an authorized doctor role
+      // or admin — enforced server-side so the client-side approval checkbox can
+      // never be bypassed to submit an approved prescription.
+      allow create, update: if (isDoctor() || isAdmin()) && (
+        !('doctor_approved' in request.resource.data) ||
+        request.resource.data.doctor_approved != true ||
+        isAuthorizedDoctorApprover()
+      );
       allow delete: if isAdmin();
     }
 

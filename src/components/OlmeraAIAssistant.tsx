@@ -3,26 +3,41 @@ import {
   Bot, Send, Mic, MicOff, Volume2, VolumeX, X, AlertTriangle, 
   Sparkles, Globe, Shield, Phone, ChevronRight, User, CheckCircle2, ShieldAlert 
 } from 'lucide-react';
-import { processAssistantQuery, AssistantMessage, AssistantLanguage } from '../services/ai/assistantService';
+import {
+  processAssistantQuery,
+  triggerPlatformAction,
+  AssistantMessage,
+  AssistantLanguage,
+} from '../services/ai/assistantService';
+import { applyThemeMode } from '../utils/theme';
 import { useAuth } from '../contexts/AuthContext';
 
 interface OlmeraAIAssistantProps {
   isOpen?: boolean;
   onClose?: () => void;
   isFloating?: boolean;
+  setView?: (view: any) => void;
+  role?: string;
 }
 
-export function OlmeraAIAssistant({ isOpen = true, onClose, isFloating = false }: OlmeraAIAssistantProps) {
-  const { user } = useAuth();
+export function OlmeraAIAssistant({
+  isOpen = true,
+  onClose,
+  isFloating = false,
+  setView,
+  role,
+}: OlmeraAIAssistantProps) {
+  const { user, role: authRole } = useAuth();
+  const activeRole = role || authRole || 'patient';
   const [language, setLanguage] = useState<AssistantLanguage>('en');
   const [messages, setMessages] = useState<AssistantMessage[]>([
     {
       id: 'welcome',
       sender: 'assistant',
-      text: 'Hello, I am your Olmera Health Companion. How can I assist with your symptoms, medication schedule, or lab reports today?',
+      text: 'Hello! I am your Olmera Platform Assistant. Ask me about Olmera features or type short commands like "edit my profile", "book appointment", "lab reports", or "open settings".',
       timestamp: 'Just now',
       language: 'en',
-      suggestedActions: ['Explain my latest lab reports', 'Check medication schedule', 'Cardiology specialist advice']
+      suggestedActions: ['Edit my profile', 'Book an appointment', 'My prescriptions', 'Open settings']
     }
   ]);
   const [inputText, setInputText] = useState('');
@@ -109,15 +124,29 @@ export function OlmeraAIAssistant({ isOpen = true, onClose, isFloating = false }
     setMessages(prev => [...prev, userMsg]);
     setInputText('');
 
-    // Query AI service with patient context
-    const aiResponse = await processAssistantQuery(textToSend, language, {
-      patientName: user?.displayName || 'Valued Patient',
-      restingBloodPressure: '128/82 mmHg',
-      bloodGlucose: '118 mg/dL',
-      activeConditions: ['Type 2 Diabetes', 'Mild Hypertension']
-    });
+    // Query AI service with strict platform-only scope & NLP action detection
+    const aiResponse = await processAssistantQuery(
+      textToSend,
+      language,
+      {
+        patientName: user?.displayName || 'Valued Patient',
+        restingBloodPressure: '128/82 mmHg',
+        bloodGlucose: '118 mg/dL',
+        activeConditions: ['Type 2 Diabetes', 'Mild Hypertension']
+      },
+      [],
+      activeRole
+    );
 
     setMessages(prev => [...prev, aiResponse]);
+
+    // Automatically execute matched platform action (navigate / edit profile / toggle theme)
+    if (aiResponse.action) {
+      triggerPlatformAction(aiResponse.action, setView, () => {
+        const nextDark = !document.documentElement.classList.contains('dark');
+        applyThemeMode(nextDark);
+      });
+    }
   };
 
   return (
@@ -226,6 +255,23 @@ export function OlmeraAIAssistant({ isOpen = true, onClose, isFloating = false }
                     <ShieldAlert size={14} /> Open Clinical Emergency Triage
                   </button>
                 </div>
+              )}
+
+              {/* Executable Platform Action Pill */}
+              {msg.action && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    triggerPlatformAction(msg.action!, setView, () => {
+                      const nextDark = !document.documentElement.classList.contains('dark');
+                      applyThemeMode(nextDark);
+                    })
+                  }
+                  className="mt-2.5 px-3 py-1.5 rounded-xl bg-[var(--color-primary)] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-90 transition-opacity"
+                >
+                  <ChevronRight size={13} />
+                  <span>{msg.action.label}</span>
+                </button>
               )}
 
               {/* Audio Playback Button */}

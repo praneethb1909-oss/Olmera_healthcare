@@ -1,15 +1,88 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { db } from '../lib/firebase';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { auth, db, isFirebaseConfigured } from '../lib/firebase';
+import { sendPasswordResetEmail } from 'firebase/auth';
+import { doc, getDoc, setDoc, collection, getDocs, query, where, limit } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
-import { User, Mail, Phone, MapPin, Building2, Save, UserCircle, Edit3, Camera, AlertCircle, CheckCircle2, Trash2 } from 'lucide-react';
+import {
+  User,
+  Mail,
+  Phone,
+  MapPin,
+  Building2,
+  Save,
+  UserCircle,
+  Edit3,
+  Camera,
+  AlertCircle,
+  CheckCircle2,
+  Trash2,
+  Calendar,
+  HeartPulse,
+  Copy,
+  Check,
+  ShieldCheck,
+} from 'lucide-react';
 import { MedicareWaveLoader } from './common/MedicareWaveLoader';
-import { ALLOWED_AVATAR_TYPES, uploadAndPersistAvatar, validateAvatarFile } from '../services/storage/avatarUpload';
+import {
+  ALLOWED_AVATAR_TYPES,
+  OPEN_PROFILE_EDIT_FLAG,
+  emitProfileUpdated,
+  resolveUserPhotoUrl,
+  uploadAndPersistAvatar,
+  validateAvatarFile,
+} from '../services/storage/avatarUpload';
 import { PatientIdBadge } from './common/PatientIdBadge';
 import { getOrAssignPersistentPatientId } from '../services/clinical/patientIdService';
 
+function calculateAgeFromDob(dob: string): string {
+  if (!dob) return '';
+  const birth = new Date(dob);
+  if (Number.isNaN(birth.getTime())) return '';
+  const today = new Date();
+  let years = today.getFullYear() - birth.getFullYear();
+  const monthDiff = today.getMonth() - birth.getMonth();
+  if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < birth.getDate())) {
+    years -= 1;
+  }
+  return years >= 0 && years <= 130 ? String(years) : '';
+}
+
+function readLocalProfile(uid: string): Record<string, any> | null {
+  try {
+    const raw = localStorage.getItem(`olmera_profile_${uid}`);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalProfile(uid: string, payload: Record<string, unknown>): void {
+  try {
+    const existing = readLocalProfile(uid) || {};
+    localStorage.setItem(`olmera_profile_${uid}`, JSON.stringify({ ...existing, ...payload }));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+/**
+ * Doctor documents are stored with their own document IDs and linked to the auth
+ * account via `user_id`, so they must be located by query rather than by auth UID.
+ */
+async function resolveDoctorDocId(uid: string): Promise<string | null> {
+  try {
+    const snap = await getDocs(query(collection(db, 'doctors'), where('user_id', '==', uid), limit(1)));
+    return snap.empty ? null : snap.docs[0].id;
+  } catch {
+    return null;
+  }
+}
+
 export function ProfilePage() {
   const { user, role } = useAuth();
+  // Resolved Firestore document id for doctor profiles (doctors are keyed by
+  // user_id, not by auth UID). Captured during load and reused on save.
+  const profileDocIdRef = useRef<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saveStageText, setSaveStageText] = useState('Saving...');
@@ -18,6 +91,8 @@ export function ProfilePage() {
   const [pendingAvatarFile, setPendingAvatarFile] = useState<File | null>(null);
   const [pendingAvatarPreview, setPendingAvatarPreview] = useState<string | null>(null);
   const [patientCode, setPatientCode] = useState<string>('');
+  const [copiedUid, setCopiedUid] = useState(false);
+  const [resettingPw, setResettingPw] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'info' | 'success' | 'error'; text: string } | null>(null);
   const [formData, setFormData] = useState({
     full_name: '',
@@ -25,60 +100,135 @@ export function ProfilePage() {
     phone: '',
     address: '',
     specialization: '', // for doctors
+    date_of_birth: '',
+    age: '',
+    gender: '',
+    blood_group: '',
+    emergency_contact_name: '',
+    emergency_contact_phone: '',
+    allergies: '',
+    chronic_conditions: '',
   });
+
+  // Open straight in edit mode when redirected from System Configurations or Ask Olmera AI
+  useEffect(() => {
+    try {
+      if (sessionStorage.getItem(OPEN_PROFILE_EDIT_FLAG) === '1') {
+        sessionStorage.removeItem(OPEN_PROFILE_EDIT_FLAG);
+        setIsEditing(true);
+      }
+    } catch {
+      // ignore storage access issues
+    }
+  }, []);
+
+  const populateForm = useCallback((data: any, fallbackEmail?: string | null) => {
+    const dob = String(data?.date_of_birth || '');
+    const storedAge = data?.age !== undefined && data?.age !== null && String(data.age).trim() !== ''
+      ? String(data.age)
+      : calculateAgeFromDob(dob);
+    setFormData({
+      full_name: data?.full_name || data?.name || '',
+      email: data?.email || fallbackEmail || '',
+      phone: data?.phone || '',
+      address: data?.address || '',
+      specialization: data?.specialization || '',
+      date_of_birth: dob,
+      age: storedAge,
+      gender: String(data?.gender || ''),
+      blood_group: String(data?.blood_group || ''),
+      emergency_contact_name: String(data?.emergency_contact_name || ''),
+      emergency_contact_phone: String(data?.emergency_contact_phone || ''),
+      allergies: String(data?.allergies || ''),
+      chronic_conditions: String(data?.chronic_conditions || ''),
+    });
+  }, []);
 
   const loadProfile = useCallback(async () => {
     if (!user) {
       setLoading(false);
       return;
     }
-    
+
     try {
       setLoading(true);
+      const localCache = readLocalProfile(user.uid);
       if (role === 'admin') {
-        const cachedAvatar = localStorage.getItem(`olmera_avatar_${user.uid}`);
-        setProfileData({ full_name: user.email?.split('@')[0], email: user.email, photo_url: cachedAvatar || user.photoURL });
-        setFormData(prev => ({ ...prev, full_name: user.email?.split('@')[0] || '', email: user.email || '' }));
+        const photoUrl = resolveUserPhotoUrl({
+          userId: user.uid,
+          profilePhotoUrl: localCache?.photo_url,
+          authPhotoUrl: user.photoURL,
+        });
+        const merged = {
+          ...(localCache || {}),
+          full_name: localCache?.full_name || user.displayName || user.email?.split('@')[0] || '',
+          email: user.email || '',
+          photo_url: photoUrl,
+        };
+        setProfileData(merged);
+        populateForm(merged, user.email);
         return;
       }
 
       const collectionName = role === 'doctor' ? 'doctors' : 'patients';
-      const docRef = doc(db, collectionName, user.uid);
-      const docSnap = await getDoc(docRef);
-
-      const cachedAvatar = localStorage.getItem(`olmera_avatar_${user.uid}`);
-      if (docSnap.exists()) {
-        const data = docSnap.data();
-        setProfileData({ ...data, photo_url: data.photo_url || cachedAvatar || user.photoURL });
-        setFormData({
-          full_name: data.full_name || data.name || '',
-          email: data.email || user.email || '',
-          phone: data.phone || '',
-          address: data.address || '',
-          specialization: data.specialization || '',
-        });
-        if (role !== 'doctor' && user.email) {
-          if (data.patient_code) {
-            setPatientCode(String(data.patient_code));
-          } else {
-            getOrAssignPersistentPatientId({
-              uid: user.uid,
-              email: user.email,
-              fullName: data.full_name || data.name || user.displayName || user.email.split('@')[0],
-            })
-              .then((rec) => setPatientCode(rec.patientId))
-              .catch(() => {});
+      let remoteData: any = null;
+      if (isFirebaseConfigured) {
+        if (role === 'doctor') {
+          // Doctor documents use their own IDs and are linked via `user_id`.
+          const snap = await getDocs(query(collection(db, 'doctors'), where('user_id', '==', user.uid), limit(1)));
+          if (!snap.empty) {
+            profileDocIdRef.current = snap.docs[0].id;
+            remoteData = snap.docs[0].data();
           }
+        } else {
+          const docSnap = await getDoc(doc(db, collectionName, user.uid));
+          if (docSnap.exists()) remoteData = docSnap.data();
         }
-      } else if (cachedAvatar) {
-        setProfileData({ photo_url: cachedAvatar });
+      }
+
+      const mergedData = { ...(localCache || {}), ...(remoteData || {}) };
+      const photoUrl = resolveUserPhotoUrl({
+        userId: user.uid,
+        profilePhotoUrl: remoteData?.photo_url || localCache?.photo_url,
+        authPhotoUrl: user.photoURL,
+      });
+
+      const finalProfile = {
+        ...mergedData,
+        full_name: mergedData.full_name || mergedData.name || user.displayName || user.email?.split('@')[0] || '',
+        email: mergedData.email || user.email || '',
+        photo_url: photoUrl,
+      };
+      setProfileData(finalProfile);
+      populateForm(finalProfile, user.email);
+
+      if (photoUrl) {
+        try {
+          localStorage.setItem(`olmera_avatar_${user.uid}`, photoUrl);
+        } catch {
+          // ignore
+        }
+      }
+
+      if (role !== 'doctor' && user.email) {
+        if (finalProfile.patient_code) {
+          setPatientCode(String(finalProfile.patient_code));
+        } else {
+          getOrAssignPersistentPatientId({
+            uid: user.uid,
+            email: user.email,
+            fullName: finalProfile.full_name || user.email.split('@')[0],
+          })
+            .then((rec) => setPatientCode(rec.patientId))
+            .catch(() => {});
+        }
       }
     } catch (err) {
       console.error('Error loading profile:', err);
     } finally {
       setLoading(false);
     }
-  }, [user, role]);
+  }, [user, role, populateForm]);
 
   useEffect(() => {
     loadProfile();
@@ -134,13 +284,38 @@ export function ProfilePage() {
     setFeedback(null);
     setIsEditing(false);
     if (profileData) {
-      setFormData({
-        full_name: profileData.full_name || profileData.name || '',
-        email: profileData.email || user?.email || '',
-        phone: profileData.phone || '',
-        address: profileData.address || '',
-        specialization: profileData.specialization || '',
+      populateForm(profileData, user?.email);
+    }
+  };
+
+  const handlePasswordReset = async () => {
+    if (!user?.email) return;
+    setResettingPw(true);
+    try {
+      if (isFirebaseConfigured && auth.currentUser) {
+        await sendPasswordResetEmail(auth, user.email);
+        setFeedback({ type: 'success', text: `Password reset link sent to ${user.email}.` });
+      } else {
+        setFeedback({ type: 'info', text: 'Password reset emails require active Firebase Auth configuration.' });
+      }
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to send password reset email.',
       });
+    } finally {
+      setResettingPw(false);
+    }
+  };
+
+  const handleCopyUserId = async () => {
+    if (!user?.uid) return;
+    try {
+      await navigator.clipboard.writeText(user.uid);
+      setCopiedUid(true);
+      setTimeout(() => setCopiedUid(false), 1800);
+    } catch {
+      setFeedback({ type: 'error', text: 'Clipboard copy was blocked by your browser.' });
     }
   };
 
@@ -155,43 +330,80 @@ export function ProfilePage() {
       return;
     }
 
+    const numericAge = formData.age.trim() ? Number(formData.age.trim()) : null;
+    if (numericAge !== null && (!Number.isFinite(numericAge) || numericAge < 0 || numericAge > 130)) {
+      setFeedback({ type: 'error', text: 'Please enter a valid patient age between 0 and 130.' });
+      return;
+    }
+
     setSaving(true);
     setFeedback(null);
     setSaveStageText(pendingAvatarFile ? 'Uploading photo...' : 'Saving...');
 
     try {
       const collectionName = role === 'doctor' ? 'doctors' : 'patients';
+      // Doctors are stored under their own document id (linked by user_id). Resolve
+      // it before saving so we never write to an incorrect path or create a
+      // duplicate doctor record keyed by the auth UID.
+      let firestoreDocId = user.uid;
+      if (role === 'doctor') {
+        const resolved = profileDocIdRef.current || (await resolveDoctorDocId(user.uid));
+        if (!resolved) {
+          throw new Error(
+            'Could not locate your doctor profile record. Please refresh the page and try again.'
+          );
+        }
+        firestoreDocId = resolved;
+      }
       const updatePayload: Record<string, unknown> = {
-        phone: formData.phone,
-        address: formData.address,
-        email: formData.email,
-        specialization: formData.specialization,
+        phone: formData.phone.trim(),
+        address: formData.address.trim(),
+        email: formData.email.trim(),
+        specialization: formData.specialization.trim(),
+        date_of_birth: formData.date_of_birth,
+        age: numericAge !== null ? Math.round(numericAge) : '',
+        gender: formData.gender,
+        blood_group: formData.blood_group,
+        emergency_contact_name: formData.emergency_contact_name.trim(),
+        emergency_contact_phone: formData.emergency_contact_phone.trim(),
+        allergies: formData.allergies.trim(),
+        chronic_conditions: formData.chronic_conditions.trim(),
         updated_at: new Date().toISOString(),
       };
 
       if (role === 'doctor') {
-        updatePayload.name = formData.full_name;
+        updatePayload.name = formData.full_name.trim();
       } else {
-        updatePayload.full_name = formData.full_name;
+        updatePayload.full_name = formData.full_name.trim();
       }
 
       const hadPendingAvatar = Boolean(pendingAvatarFile);
       let warning: string | undefined;
+      let latestPhotoUrl: string | null = profileData?.photo_url || null;
+
       if (pendingAvatarFile) {
         const res = await uploadAndPersistAvatar({
           file: pendingAvatarFile,
           userId: user.uid,
           collectionName,
-          firestoreDocId: user.uid,
+          firestoreDocId,
           isEditing,
           profileFields: updatePayload,
           onStageChange: setSaveStageText,
         });
         warning = res.warning;
+        latestPhotoUrl = res.photoUrl;
         setProfileData((prev: any) => ({ ...(prev || {}), ...updatePayload, photo_url: res.photoUrl }));
-      } else {
-        await setDoc(doc(db, collectionName, user.uid), updatePayload, { merge: true });
+      } else if (isFirebaseConfigured) {
+        await setDoc(doc(db, collectionName, firestoreDocId), updatePayload, { merge: true });
       }
+
+      writeLocalProfile(user.uid, { ...updatePayload, photo_url: latestPhotoUrl });
+      emitProfileUpdated({
+        userId: user.uid,
+        photoUrl: latestPhotoUrl,
+        fullName: formData.full_name.trim(),
+      });
 
       clearPendingAvatar();
       setIsEditing(false);
@@ -358,25 +570,159 @@ export function ProfilePage() {
                   </div>
                 </div>
 
+                {role !== 'doctor' && (
+                  <>
+                    <div className="space-y-1">
+                      <label htmlFor="patient-dob" className="text-xs font-bold text-[var(--color-muted)] uppercase tracking-wider">Date of Birth</label>
+                      <div className="relative">
+                        <Calendar className="absolute left-4 top-1/2 -translate-y-1/2 text-[var(--color-muted)]" size={18} />
+                        <input
+                          id="patient-dob"
+                          type="date"
+                          value={formData.date_of_birth}
+                          onChange={(e) => {
+                            const dob = e.target.value;
+                            const computed = calculateAgeFromDob(dob);
+                            setFormData((prev) => ({
+                              ...prev,
+                              date_of_birth: dob,
+                              age: computed || prev.age,
+                            }));
+                          }}
+                          disabled={!isEditing}
+                          className="input-field pl-12 disabled:opacity-75"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor="patient-age" className="text-xs font-bold text-[var(--color-muted)] uppercase tracking-wider">Patient Age (Years)</label>
+                      <input
+                        id="patient-age"
+                        type="number"
+                        min={0}
+                        max={130}
+                        value={formData.age}
+                        onChange={(e) => setFormData({ ...formData, age: e.target.value })}
+                        disabled={!isEditing}
+                        placeholder="e.g. 29"
+                        className="input-field disabled:opacity-75"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor="patient-gender" className="text-xs font-bold text-[var(--color-muted)] uppercase tracking-wider">Gender</label>
+                      <select
+                        id="patient-gender"
+                        value={formData.gender}
+                        onChange={(e) => setFormData({ ...formData, gender: e.target.value })}
+                        disabled={!isEditing}
+                        className="input-field disabled:opacity-75"
+                      >
+                        <option value="">Select gender</option>
+                        <option value="Female">Female</option>
+                        <option value="Male">Male</option>
+                        <option value="Non-binary">Non-binary</option>
+                        <option value="Prefer not to say">Prefer not to say</option>
+                        <option value="Other">Other</option>
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor="patient-blood-group" className="text-xs font-bold text-[var(--color-muted)] uppercase tracking-wider">Blood Group</label>
+                      <div className="relative">
+                        <HeartPulse className="absolute left-4 top-1/2 -translate-y-1/2 text-[var(--color-muted)]" size={18} />
+                        <select
+                          id="patient-blood-group"
+                          value={formData.blood_group}
+                          onChange={(e) => setFormData({ ...formData, blood_group: e.target.value })}
+                          disabled={!isEditing}
+                          className="input-field pl-12 disabled:opacity-75"
+                        >
+                          <option value="">Unknown / Select</option>
+                          {['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'].map((bg) => (
+                            <option key={bg} value={bg}>{bg}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor="emergency-contact-name" className="text-xs font-bold text-[var(--color-muted)] uppercase tracking-wider">Emergency Contact Name</label>
+                      <input
+                        id="emergency-contact-name"
+                        type="text"
+                        value={formData.emergency_contact_name}
+                        onChange={(e) => setFormData({ ...formData, emergency_contact_name: e.target.value })}
+                        disabled={!isEditing}
+                        placeholder="Full name & relationship"
+                        className="input-field disabled:opacity-75"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor="emergency-contact-phone" className="text-xs font-bold text-[var(--color-muted)] uppercase tracking-wider">Emergency Contact Phone</label>
+                      <input
+                        id="emergency-contact-phone"
+                        type="tel"
+                        value={formData.emergency_contact_phone}
+                        onChange={(e) => setFormData({ ...formData, emergency_contact_phone: e.target.value })}
+                        disabled={!isEditing}
+                        placeholder="+91 XXXX XXX XXX"
+                        className="input-field disabled:opacity-75"
+                      />
+                    </div>
+                  </>
+                )}
+
                 {role === 'doctor' && (
                   <div className="space-y-1">
-                    <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Specialization</label>
+                    <label className="text-xs font-bold text-[var(--color-muted)] uppercase tracking-wider">Specialization</label>
                     <div className="relative">
-                      <Building2 className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
+                      <Building2 className="absolute left-4 top-1/2 -translate-y-1/2 text-[var(--color-muted)]" size={18} />
                       <input
                         type="text"
                         value={formData.specialization}
                         onChange={(e) => setFormData({ ...formData, specialization: e.target.value })}
                         disabled={!isEditing}
-                        className="input-field pl-12 disabled:bg-slate-50 dark:disabled:bg-slate-800"
+                        className="input-field pl-12 disabled:opacity-75"
                       />
                     </div>
                   </div>
                 )}
               </div>
 
+              {role !== 'doctor' && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  <div className="space-y-1">
+                    <label htmlFor="patient-allergies" className="text-xs font-bold text-[var(--color-muted)] uppercase tracking-wider">Known Allergies</label>
+                    <input
+                      id="patient-allergies"
+                      type="text"
+                      value={formData.allergies}
+                      onChange={(e) => setFormData({ ...formData, allergies: e.target.value })}
+                      disabled={!isEditing}
+                      placeholder="e.g. NKDA, Penicillin, Sulfa"
+                      className="input-field disabled:opacity-75"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="patient-conditions" className="text-xs font-bold text-[var(--color-muted)] uppercase tracking-wider">Medical Conditions / Notes</label>
+                    <input
+                      id="patient-conditions"
+                      type="text"
+                      value={formData.chronic_conditions}
+                      onChange={(e) => setFormData({ ...formData, chronic_conditions: e.target.value })}
+                      disabled={!isEditing}
+                      placeholder="e.g. Hypertension, Type 2 Diabetes"
+                      className="input-field disabled:opacity-75"
+                    />
+                  </div>
+                </div>
+              )}
+
               <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Address</label>
+                <label className="text-xs font-bold text-[var(--color-muted)] uppercase tracking-wider">Address</label>
                 <div className="relative">
                   <MapPin className="absolute left-4 top-4 text-slate-400" size={18} />
                   <textarea
@@ -408,30 +754,50 @@ export function ProfilePage() {
         </div>
 
         <div className="space-y-6">
-          <div className="card p-6 bg-blue-600 text-white border-none shadow-xl shadow-blue-200 dark:shadow-none">
-            <h3 className="font-bold text-xl mb-4">Account Security</h3>
-            <p className="text-blue-100 text-sm mb-6 leading-relaxed">
+          <div className="card p-6 bg-[var(--color-primary)] text-white border border-white/10 shadow-sm space-y-4">
+            <div className="flex items-center gap-2.5">
+              <ShieldCheck size={20} className="text-[var(--color-mist)]" />
+              <h3 className="font-display font-semibold text-xl">Account Security</h3>
+            </div>
+            <p className="text-[var(--color-mist)] text-sm leading-relaxed">
               Maintain your account security by updating your password regularly.
             </p>
-            <button className="w-full py-3 bg-white/10 hover:bg-white/20 rounded-xl font-bold transition-colors">
-              Change Password
+            <button
+              type="button"
+              disabled={resettingPw}
+              onClick={handlePasswordReset}
+              className="w-full py-3 bg-white/15 hover:bg-white/25 rounded-xl font-semibold text-sm transition-colors min-h-[44px] disabled:opacity-60"
+            >
+              {resettingPw ? 'Sending reset link...' : 'Change Password'}
             </button>
           </div>
 
-          <div className="card p-6">
-            <h3 className="font-bold text-slate-800 dark:text-white mb-4">System Details</h3>
-            <div className="space-y-4">
-              <div className="flex justify-between text-xs">
-                <span className="text-slate-400 font-bold uppercase tracking-wider">User ID</span>
-                <span className="font-mono text-slate-600 dark:text-slate-400">{user?.uid.slice(0, 8)}...</span>
+          <div className="card p-6 border border-[var(--color-line)] bg-[var(--color-surface)]">
+            <h3 className="font-display font-semibold text-lg text-[var(--color-ink)] mb-4">System Details</h3>
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-[var(--color-muted)] font-semibold uppercase tracking-wider">User ID</span>
+                <button
+                  type="button"
+                  onClick={handleCopyUserId}
+                  className="inline-flex items-center gap-1.5 font-mono text-[var(--color-ink)] hover:text-[var(--color-primary)] transition-colors min-h-[32px]"
+                  title="Copy User ID"
+                >
+                  <span>{user?.uid.slice(0, 10)}...</span>
+                  {copiedUid ? <Check size={13} className="text-emerald-500" /> : <Copy size={13} />}
+                </button>
               </div>
               <div className="flex justify-between text-xs">
-                <span className="text-slate-400 font-bold uppercase tracking-wider">Joined On</span>
-                <span className="text-slate-600 dark:text-slate-400">Mar 01, 2026</span>
+                <span className="text-[var(--color-muted)] font-semibold uppercase tracking-wider">Patient Age</span>
+                <span className="text-[var(--color-ink)] font-medium">{formData.age ? `${formData.age} yrs` : 'Not set'}</span>
               </div>
               <div className="flex justify-between text-xs">
-                <span className="text-slate-400 font-bold uppercase tracking-wider">Last Login</span>
-                <span className="text-slate-600 dark:text-slate-400">Just Now</span>
+                <span className="text-[var(--color-muted)] font-semibold uppercase tracking-wider">Blood Group</span>
+                <span className="text-[var(--color-ink)] font-medium">{formData.blood_group || 'Not set'}</span>
+              </div>
+              <div className="flex justify-between text-xs">
+                <span className="text-[var(--color-muted)] font-semibold uppercase tracking-wider">Access Level</span>
+                <span className="text-[var(--color-primary)] font-semibold capitalize">{role}</span>
               </div>
             </div>
           </div>

@@ -26,6 +26,13 @@ import { Pagination } from './common/Pagination';
 import { paginateItems } from './common/paginationUtils';
 import { PatientIdBadge } from './common/PatientIdBadge';
 import { getOrAssignPersistentPatientId } from '../services/clinical/patientIdService';
+import {
+  countScheduledDoses,
+  getApprovedPrescriptionsForPatient,
+  getDailyPointsHistory,
+  subscribeMedicationSync,
+} from '../services/clinical/medicationRewardsService';
+import type { ParsedMedication } from '../services/ai/prescriptionParser';
 
 interface Appointment {
   id: string;
@@ -163,6 +170,21 @@ export function Dashboard({ onBookNew }: DashboardProps) {
   }, [user]);
 
   const [showEmergencyModal, setShowEmergencyModal] = useState(false);
+  const [medicationSyncTick, setMedicationSyncTick] = useState(0);
+
+  useEffect(() => {
+    return subscribeMedicationSync(() => setMedicationSyncTick((t) => t + 1));
+  }, []);
+
+  const dashboardMedicationStatus = useMemo(() => {
+    void medicationSyncTick;
+    const pid = user?.uid || 'guest';
+    const approved = getApprovedPrescriptionsForPatient(user?.uid).flatMap((r) => r.medications);
+    const meds: ParsedMedication[] = approved;
+    const scheduled = countScheduledDoses(meds, 'all');
+    const history = getDailyPointsHistory(pid, scheduled);
+    return { meds, today: history.todayRecord, totalPoints: history.totalLifetimePoints };
+  }, [user?.uid, medicationSyncTick]);
   const [showAIModal, setShowAIModal] = useState(false);
   const [emergencyStep, setEmergencyStep] = useState<'initial' | 'ambulance' | 'booking'>('initial');
   const [reschedulingApt, setReschedulingApt] = useState<string | null>(null);
@@ -1484,39 +1506,54 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
 
           {/* Active Prescriptions & Medications Tracker */}
           <div className="card p-6 bg-[var(--color-surface)] border-[var(--color-line)] rounded-3xl shadow-sm space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-[var(--color-line)]">
-              <div className="flex items-center gap-2 text-[var(--color-ink)] font-display font-semibold text-base">
-                <Pill size={18} className="text-[var(--color-primary)]" />
-                <span>Active Prescriptions</span>
+            <div className="flex items-center justify-between pb-3 border-b border-[var(--color-line)] gap-2">
+              <div className="flex items-center gap-2 text-[var(--color-ink)] font-display font-semibold text-base min-w-0">
+                <Pill size={18} className="text-[var(--color-primary)] shrink-0" />
+                <span className="truncate">Active Prescriptions</span>
               </div>
               <button
                 onClick={() => (window as any).setView('patient-prescriptions')}
-                className="text-xs font-medium text-[var(--color-primary)] hover:underline"
+                className="text-xs font-medium text-[var(--color-primary)] hover:underline shrink-0"
               >
                 View All
               </button>
             </div>
 
-            <div className="space-y-3">
-              <div className="p-3 bg-[var(--color-surface-subtle)] rounded-xl border border-[var(--color-line)]">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-sm text-[var(--color-ink)]">Metformin 500mg</span>
-                  <span className="px-2 py-0.5 bg-[var(--color-surface)] border border-[var(--color-line)] text-[var(--color-primary)] rounded text-[10px] font-medium">
-                    Daily
-                  </span>
-                </div>
-                <p className="text-xs text-[var(--color-muted)] mt-1">1 tablet post-breakfast • Dr. S. Rao</p>
-              </div>
+            {/* Live completion & reward status indicator */}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--color-primary-subtle)] border border-[var(--color-line)] text-xs">
+              <span className={`font-semibold inline-flex items-center gap-1.5 ${dashboardMedicationStatus.today.allTaken ? 'text-emerald-700 dark:text-emerald-300' : 'text-[var(--color-ink)]'}`}>
+                <CheckCircle2 size={14} className={dashboardMedicationStatus.today.allTaken ? 'text-emerald-600' : 'text-[var(--color-primary)]'} />
+                {dashboardMedicationStatus.today.allTaken
+                  ? 'All doses taken today (+2 bonus)'
+                  : `${dashboardMedicationStatus.today.takenCount} of ${dashboardMedicationStatus.today.totalScheduled} doses taken`}
+              </span>
+              <span className="font-semibold text-[var(--color-primary)] tabular-nums">
+                {dashboardMedicationStatus.today.totalPoints} pts today
+              </span>
+            </div>
 
-              <div className="p-3 bg-[var(--color-surface-subtle)] rounded-xl border border-[var(--color-line)]">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-sm text-[var(--color-ink)]">Vitamin D3 60k IU</span>
-                  <span className="px-2 py-0.5 bg-[var(--color-surface)] border border-[var(--color-line)] text-[var(--color-primary)] rounded text-[10px] font-medium">
-                    Weekly
-                  </span>
-                </div>
-                <p className="text-xs text-[var(--color-muted)] mt-1">1 capsule on Sundays • Refill in 2 wks</p>
-              </div>
+            <div className="space-y-3">
+              {dashboardMedicationStatus.meds.length === 0 ? (
+                <p className="text-xs text-[var(--color-muted)] p-3 rounded-xl bg-[var(--color-surface-subtle)] border border-[var(--color-line)]">
+                  No doctor-approved prescriptions yet.
+                </p>
+              ) : (
+                dashboardMedicationStatus.meds.slice(0, 3).map((med) => (
+                  <div key={med.id} className="p-3 bg-[var(--color-surface-subtle)] rounded-xl border border-[var(--color-line)]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-sm text-[var(--color-ink)] truncate">
+                        {med.name} {med.dosage}
+                      </span>
+                      <span className="px-2 py-0.5 bg-[var(--color-surface)] border border-[var(--color-line)] text-[var(--color-primary)] rounded text-[10px] font-medium shrink-0">
+                        {med.defaultTimes?.[0] || 'Daily'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[var(--color-muted)] mt-1 truncate">
+                      {med.frequency} • {med.prescribingDoctor || 'Approved Physician'}
+                    </p>
+                  </div>
+                ))
+              )}
             </div>
           </div>
 

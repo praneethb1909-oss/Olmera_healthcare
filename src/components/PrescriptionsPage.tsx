@@ -24,6 +24,8 @@ import {
   summarizePrescriptionItems,
   validatePrescriptionItems,
 } from '../services/clinical/prescriptionProtocol';
+import { publishApprovedPrescription } from '../services/clinical/medicationRewardsService';
+import type { ParsedMedication } from '../services/ai/prescriptionParser';
 
 interface PrescriptionHistory {
   updated_at: string;
@@ -53,6 +55,7 @@ interface Prescription {
   edit_history?: PrescriptionHistory[];
   patient_name?: string;
   status: 'active' | 'expired' | 'cancelled';
+  doctor_approved?: boolean;
 }
 
 export function PrescriptionsPage() {
@@ -86,6 +89,7 @@ export function PrescriptionsPage() {
   const [customDurIds, setCustomDurIds] = useState<Record<string, boolean>>({});
   const [showLabModal, setShowLabModal] = useState(false);
   const [labNotice, setLabNotice] = useState<string | null>(null);
+  const [doctorApproved, setDoctorApproved] = useState(false);
 
   const loadData = useCallback(async () => {
     if (!user) return;
@@ -202,6 +206,7 @@ export function PrescriptionsPage() {
   const resetForm = () => {
     setIsAdding(false);
     setEditingId(null);
+    setDoctorApproved(false);
     setSelectedPatientId('');
     setEditReason('');
     setSymptoms('');
@@ -246,9 +251,52 @@ export function PrescriptionsPage() {
       return;
     }
 
+    if (!doctorApproved) {
+      setFormError('Doctor approval is mandatory. Check the clinical approval box before publishing this prescription.');
+      return;
+    }
+
     try {
       const timestamp = new Date().toISOString();
       const summary = summarizePrescriptionItems(medicineItems);
+
+      const toParsedMedications = (rxId: string): ParsedMedication[] =>
+        medicineItems.map((item, idx) => {
+          const freq = String(item.frequency || 'Once daily');
+          const lower = freq.toLowerCase();
+          const slots: ('morning' | 'afternoon' | 'evening' | 'night')[] = [];
+          const times: string[] = [];
+          if (lower.includes('thrice') || lower.includes('1-1-1') || lower.includes('tds')) {
+            slots.push('morning', 'afternoon', 'night');
+            times.push('08:00', '13:00', '20:30');
+          } else if (lower.includes('twice') || lower.includes('1-0-1') || lower.includes('bd')) {
+            slots.push('morning', 'night');
+            times.push('08:00', '20:30');
+          } else if (lower.includes('night') || lower.includes('bedtime') || lower.includes('0-0-1')) {
+            slots.push('night');
+            times.push('20:30');
+          } else {
+            slots.push('morning');
+            times.push('08:00');
+          }
+          const durMatch = String(item.duration || '7 days').match(/\d+/);
+          return {
+            id: `${rxId}-${item.id || idx}`,
+            name: item.medicineName || 'Prescribed Medication',
+            dosage: item.dosage || 'As directed',
+            form: 'tablet',
+            frequency: freq,
+            timing: String(item.foodInteraction || item.instructions || '').toLowerCase().includes('before')
+              ? 'before_food'
+              : 'after_food',
+            scheduleSlots: slots,
+            defaultTimes: times,
+            durationDays: durMatch ? Number(durMatch[0]) : 7,
+            instructions: item.instructions || 'Take as prescribed by your physician.',
+            prescribingDoctor: doctorName,
+            prescribedDate: timestamp.slice(0, 10),
+          };
+        });
 
       if (editingId) {
         const oldPres = prescriptions.find(p => p.id === editingId);
@@ -281,8 +329,20 @@ export function PrescriptionsPage() {
           ...(requiredLabTests.trim() ? { required_lab_tests: requiredLabTests.trim() } : {}),
           fulfillment_preference: fulfillmentPreference,
           supporting_documents: supportingDocs,
+          doctor_approved: true,
+          approved_by: doctorName,
+          approved_at: timestamp,
           updated_at: timestamp,
           edit_history: updatedHistory,
+        });
+        publishApprovedPrescription({
+          id: editingId,
+          patientId: selectedPatientId,
+          doctorId,
+          doctorName,
+          approvedAt: timestamp,
+          approvedBy: doctorName,
+          medications: toParsedMedications(editingId),
         });
       } else {
         const docRef = await addDoc(collection(db, 'prescriptions'), {
@@ -301,9 +361,21 @@ export function PrescriptionsPage() {
           ...(requiredLabTests.trim() ? { required_lab_tests: requiredLabTests.trim() } : {}),
           fulfillment_preference: fulfillmentPreference,
           supporting_documents: supportingDocs,
+          doctor_approved: true,
+          approved_by: doctorName,
+          approved_at: timestamp,
           created_at: timestamp,
           status: 'active',
           edit_history: [],
+        });
+        publishApprovedPrescription({
+          id: docRef.id,
+          patientId: selectedPatientId,
+          doctorId,
+          doctorName,
+          approvedAt: timestamp,
+          approvedBy: doctorName,
+          medications: toParsedMedications(docRef.id),
         });
 
         // Automatically route prescription to Pharmacy Staff in real time
@@ -369,6 +441,9 @@ export function PrescriptionsPage() {
     setEditReason('');
     setFormError(null);
     setEditingId(pres.id);
+    // Preserve the prior approval when editing an already-approved prescription
+    // instead of forcing a re-approval on every edit.
+    setDoctorApproved(pres.doctor_approved === true);
     setIsAdding(true);
   };
 
@@ -900,6 +975,23 @@ export function PrescriptionsPage() {
               </div>
             )}
 
+            {/* Mandatory Doctor Approval Gate */}
+            <label className="flex items-start gap-3 p-4 rounded-2xl border border-[var(--color-primary)]/40 bg-[var(--color-primary-subtle)]/60 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={doctorApproved}
+                onChange={(e) => {
+                  setDoctorApproved(e.target.checked);
+                  if (e.target.checked) setFormError(null);
+                }}
+                className="mt-0.5 w-5 h-5 accent-[var(--color-primary)] shrink-0 cursor-pointer"
+                required
+              />
+              <span className="text-xs text-[var(--color-ink)] leading-relaxed">
+                <strong className="font-semibold">Mandatory Doctor Approval:</strong> I confirm these medications, dosages, and instructions are clinically reviewed and approved. Upon submission, this prescription will appear immediately on the patient portal and medication schedule in real time.
+              </span>
+            </label>
+
             <div className="flex justify-end gap-4 pt-4 border-t border-slate-100 dark:border-slate-800">
               <button
                 type="button"
@@ -910,10 +1002,11 @@ export function PrescriptionsPage() {
               </button>
               <button
                 type="submit"
-                className="btn-primary px-8 py-3 rounded-xl font-black uppercase tracking-widest text-[10px] shadow-lg shadow-blue-100 dark:shadow-none"
+                disabled={!doctorApproved}
+                className="btn-primary px-8 py-3 rounded-xl font-black uppercase tracking-widest text-[10px] shadow-lg disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Save size={16} className="inline mr-2" />
-                {editingId ? 'Update Protocol' : 'Authorize Prescription'}
+                {editingId ? 'Approve & Update Protocol' : 'Approve & Publish Prescription'}
               </button>
             </div>
           </form>

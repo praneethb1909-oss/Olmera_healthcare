@@ -17,6 +17,41 @@ import { auth, db, isFirebaseConfigured, storage } from '../../lib/firebase';
 
 export const ALLOWED_AVATAR_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
 export const MAX_AVATAR_BYTES = 5 * 1024 * 1024; // 5 MB
+export const PROFILE_UPDATED_EVENT = 'olmera-profile-updated';
+export const OPEN_PROFILE_EDIT_FLAG = 'olmera_open_profile_edit';
+
+export interface ProfileUpdatedDetail {
+  userId: string;
+  photoUrl?: string | null;
+  fullName?: string;
+}
+
+export function emitProfileUpdated(detail: ProfileUpdatedDetail): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent<ProfileUpdatedDetail>(PROFILE_UPDATED_EVENT, { detail }));
+}
+
+export function getCachedAvatarUrl(userId?: string | null): string | null {
+  if (!userId || typeof localStorage === 'undefined') return null;
+  try {
+    return localStorage.getItem(`olmera_avatar_${userId}`) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveUserPhotoUrl(params: {
+  userId?: string | null;
+  profilePhotoUrl?: string | null;
+  authPhotoUrl?: string | null;
+}): string | null {
+  return (
+    params.profilePhotoUrl ||
+    getCachedAvatarUrl(params.userId) ||
+    params.authPhotoUrl ||
+    null
+  );
+}
 
 export type AvatarValidationResult =
   | { valid: true }
@@ -144,6 +179,7 @@ export async function uploadAndPersistAvatar(params: {
     } catch {
       throw new Error('Could not cache profile picture locally (storage quota exceeded).');
     }
+    emitProfileUpdated({ userId: params.userId, photoUrl: compact.dataUrl });
     return {
       photoUrl: compact.dataUrl,
       storagePath: null,
@@ -206,12 +242,22 @@ export async function uploadAndPersistAvatar(params: {
     }
   }
 
-  // 4. Secondary offline cache keyed strictly by authenticated user ID
+  // 4. Secondary offline cache keyed strictly by authenticated user ID + live broadcast
   try {
     localStorage.setItem(`olmera_avatar_${params.userId}`, photoUrl);
   } catch {
     // Non-fatal: backend persistence already succeeded
   }
+  emitProfileUpdated({
+    userId: params.userId,
+    photoUrl,
+    fullName:
+      typeof params.profileFields?.full_name === 'string'
+        ? params.profileFields.full_name
+        : typeof params.profileFields?.name === 'string'
+        ? params.profileFields.name
+        : undefined,
+  });
 
   return { photoUrl, storagePath, source, warning };
 }

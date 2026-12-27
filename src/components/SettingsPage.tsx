@@ -1,17 +1,22 @@
 import { useState, useEffect } from 'react';
 import { useAuth } from '../contexts/AuthContext';
-import { db } from '../lib/firebase';
+import { db, isFirebaseConfigured } from '../lib/firebase';
 import { doc, getDoc, updateDoc, collection, query, where, getDocs, limit } from 'firebase/firestore';
 import { 
-  User, Bell, Shield, Globe, Moon, Sun, 
-  Save, Camera, Mail, Phone, MapPin, 
-  CheckCircle2, AlertCircle, Smartphone, Eye, 
-  EyeOff, Key, Lock, Briefcase
+  User, Bell, Shield, Globe,
+  Save, Mail, Phone,
+  CheckCircle2, AlertCircle, Smartphone,
+  Key, Lock, Copy, Check, Edit3
 } from 'lucide-react';
 import { MedicalBackground } from './MedicalBackground';
 import { MedicareWaveLoader } from './common/MedicareWaveLoader';
-import { IndianPhoneInput } from './common/IndianPhoneInput';
 import { PatientIdBadge } from './common/PatientIdBadge';
+import {
+  OPEN_PROFILE_EDIT_FLAG,
+  PROFILE_UPDATED_EVENT,
+  ProfileUpdatedDetail,
+  resolveUserPhotoUrl,
+} from '../services/storage/avatarUpload';
 import {
   getOrAssignPersistentPatientId,
   getPatientIdConfig,
@@ -20,10 +25,13 @@ import {
   savePatientIdConfig,
 } from '../services/clinical/patientIdService';
 
-export function SettingsPage() {
+interface SettingsPageProps {
+  onNavigate?: (view: string) => void;
+}
+
+export function SettingsPage({ onNavigate }: SettingsPageProps = {}) {
   const { user, role } = useAuth();
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
   const [success, setSuccess] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'profile' | 'patient_id' | 'notifications' | 'security'>('profile');
@@ -31,8 +39,13 @@ export function SettingsPage() {
   const [assignedPatientId, setAssignedPatientId] = useState<string>('');
   const [savingIdConfig, setSavingIdConfig] = useState(false);
   const [idConfigFeedback, setIdConfigFeedback] = useState<string | null>(null);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(() =>
+    resolveUserPhotoUrl({ userId: user?.uid, authPhotoUrl: user?.photoURL })
+  );
+  const [avatarFailed, setAvatarFailed] = useState(false);
 
-  // Profile State
+  // Read-only synced profile state (single source of truth lives in My Profile)
   const [profile, setProfile] = useState({
     name: '',
     email: '',
@@ -41,7 +54,15 @@ export function SettingsPage() {
     experience: '',
     address: '',
     bio: '',
-    hospital_name: ''
+    hospital_name: '',
+    age: '',
+    date_of_birth: '',
+    gender: '',
+    blood_group: '',
+    emergency_contact_name: '',
+    emergency_contact_phone: '',
+    allergies: '',
+    chronic_conditions: '',
   });
 
   // Notification Preferences
@@ -59,46 +80,66 @@ export function SettingsPage() {
       try {
         setLoading(true);
         let userData: any = null;
-        let docRef: any = null;
-
-        if (role === 'doctor') {
-          const q = query(collection(db, 'doctors'), where('user_id', '==', user.uid), limit(1));
-          const snap = await getDocs(q);
-          if (!snap.empty) {
-            userData = snap.docs[0].data();
-            docRef = snap.docs[0].ref;
-          }
-        } else if (role === 'admin') {
-          const docSnap = await getDoc(doc(db, 'admins', user.uid));
-          if (docSnap.exists()) {
-            userData = docSnap.data();
-            docRef = docSnap.ref;
-          }
-        } else {
-          const docSnap = await getDoc(doc(db, 'patients', user.uid));
-          if (docSnap.exists()) {
-            userData = docSnap.data();
-            docRef = docSnap.ref;
+        if (isFirebaseConfigured) {
+          if (role === 'doctor') {
+            const q = query(collection(db, 'doctors'), where('user_id', '==', user.uid), limit(1));
+            const snap = await getDocs(q);
+            if (!snap.empty) {
+              userData = snap.docs[0].data();
+            }
+          } else if (role === 'admin') {
+            const docSnap = await getDoc(doc(db, 'admins', user.uid));
+            if (docSnap.exists()) {
+              userData = docSnap.data();
+            }
+          } else {
+            const docSnap = await getDoc(doc(db, 'patients', user.uid));
+            if (docSnap.exists()) {
+              userData = docSnap.data();
+            }
           }
         }
 
-        if (userData) {
-          setProfile({
-            name: userData.name || userData.full_name || '',
-            email: userData.email || '',
-            phone: userData.phone || '',
-            specialty: userData.specialty || '',
-            experience: userData.experience || '',
-            address: userData.address || '',
-            bio: userData.bio || '',
-            hospital_name: userData.hospital_name || ''
-          });
-          if (userData.notification_preferences) {
-            setNotifications(userData.notification_preferences);
-          }
-          if (userData.patient_code) {
-            setAssignedPatientId(String(userData.patient_code));
-          }
+        let localProfile: any = null;
+        try {
+          const raw = localStorage.getItem(`olmera_profile_${user.uid}`);
+          if (raw) localProfile = JSON.parse(raw);
+        } catch {
+          // ignore
+        }
+
+        const merged = { ...(localProfile || {}), ...(userData || {}) };
+        const resolvedPhoto = resolveUserPhotoUrl({
+          userId: user.uid,
+          profilePhotoUrl: userData?.photo_url || localProfile?.photo_url,
+          authPhotoUrl: user.photoURL,
+        });
+        setAvatarUrl(resolvedPhoto);
+        setAvatarFailed(false);
+
+        setProfile({
+          name: merged.name || merged.full_name || user.displayName || '',
+          email: merged.email || user.email || '',
+          phone: merged.phone || '',
+          specialty: merged.specialty || merged.specialization || '',
+          experience: merged.experience || '',
+          address: merged.address || '',
+          bio: merged.bio || '',
+          hospital_name: merged.hospital_name || '',
+          age: merged.age !== undefined && merged.age !== null ? String(merged.age) : '',
+          date_of_birth: merged.date_of_birth || '',
+          gender: merged.gender || '',
+          blood_group: merged.blood_group || '',
+          emergency_contact_name: merged.emergency_contact_name || '',
+          emergency_contact_phone: merged.emergency_contact_phone || '',
+          allergies: merged.allergies || '',
+          chronic_conditions: merged.chronic_conditions || '',
+        });
+        if (merged.notification_preferences) {
+          setNotifications(merged.notification_preferences);
+        }
+        if (merged.patient_code) {
+          setAssignedPatientId(String(merged.patient_code));
         }
         if (role === 'patient' && user.email) {
           try {
@@ -123,39 +164,44 @@ export function SettingsPage() {
     loadProfile();
   }, [user, role]);
 
-  const handleSaveProfile = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user) return;
+  useEffect(() => {
+    const onProfileUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<ProfileUpdatedDetail>).detail;
+      if (!detail || !user?.uid || detail.userId !== user.uid) return;
+      if (detail.photoUrl !== undefined) {
+        setAvatarUrl(detail.photoUrl || null);
+        setAvatarFailed(false);
+      }
+      if (detail.fullName) {
+        setProfile((prev) => ({ ...prev, name: detail.fullName! }));
+      }
+    };
+    window.addEventListener(PROFILE_UPDATED_EVENT, onProfileUpdated);
+    return () => window.removeEventListener(PROFILE_UPDATED_EVENT, onProfileUpdated);
+  }, [user?.uid]);
 
+  const handleCopyField = async (label: string, value: string) => {
+    if (!value) return;
     try {
-      setSaving(true);
-      setError(null);
-      setSuccess(null);
+      await navigator.clipboard.writeText(value);
+      setCopiedField(label);
+      setTimeout(() => setCopiedField((curr) => (curr === label ? null : curr)), 1800);
+    } catch {
+      setError('Clipboard copy was blocked by your browser.');
+    }
+  };
 
-      let docRef: any = null;
-      if (role === 'doctor') {
-        const q = query(collection(db, 'doctors'), where('user_id', '==', user.uid), limit(1));
-        const snap = await getDocs(q);
-        if (!snap.empty) docRef = snap.docs[0].ref;
-      } else if (role === 'admin') {
-        docRef = doc(db, 'admins', user.uid);
-      } else {
-        docRef = doc(db, 'patients', user.uid);
-      }
-
-      if (docRef) {
-        await updateDoc(docRef, {
-          ...profile,
-          updated_at: new Date().toISOString()
-        });
-        setSuccess('Profile synchronized successfully.');
-        setTimeout(() => setSuccess(null), 3000);
-      }
-    } catch (err) {
-      console.error('Error saving profile:', err);
-      setError('Failed to persist profile modifications.');
-    } finally {
-      setSaving(false);
+  const handleRedirectToProfileEdit = () => {
+    try {
+      sessionStorage.setItem(OPEN_PROFILE_EDIT_FLAG, '1');
+    } catch {
+      // ignore storage errors
+    }
+    const targetView = role === 'doctor' ? 'doctor-profile' : 'patient-profile';
+    if (onNavigate) {
+      onNavigate(targetView);
+    } else if (typeof window !== 'undefined' && (window as any).setView) {
+      (window as any).setView(targetView);
     }
   };
 
@@ -236,117 +282,119 @@ export function SettingsPage() {
         {/* Main Content Area */}
         <div className="flex-1">
           {activeTab === 'profile' && (
-            <div className="card p-8">
-              <div className="flex flex-col sm:flex-row items-center gap-8 mb-10 pb-10 border-b border-slate-100 dark:border-slate-800">
-                <div className="relative group">
-                  <div className="w-32 h-32 bg-slate-100 dark:bg-slate-800 rounded-[2.5rem] flex items-center justify-center text-slate-300 overflow-hidden border-4 border-white dark:border-slate-900 shadow-xl">
-                    <User size={64} />
+            <div className="card p-6 sm:p-8 space-y-6">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6 pb-6 border-b border-[var(--color-line)]">
+                <div className="flex flex-col sm:flex-row items-center gap-6">
+                  <div className="w-24 h-24 sm:w-28 sm:h-28 bg-[var(--color-primary-subtle)] rounded-[2rem] flex items-center justify-center text-[var(--color-primary)] overflow-hidden border-2 border-[var(--color-line)] shadow-sm shrink-0">
+                    {avatarUrl && !avatarFailed ? (
+                      <img
+                        src={avatarUrl}
+                        alt={profile.name || 'Profile'}
+                        className="w-full h-full object-cover"
+                        onError={() => setAvatarFailed(true)}
+                      />
+                    ) : (
+                      <User size={48} aria-hidden="true" />
+                    )}
                   </div>
-                  <button className="absolute -bottom-2 -right-2 p-3 bg-[var(--color-primary)] text-white rounded-2xl shadow-lg hover:scale-110 transition-transform">
-                    <Camera size={18} />
-                  </button>
+                  <div className="text-center sm:text-left space-y-1">
+                    <h3 className="text-2xl font-display font-semibold text-[var(--color-ink)] tracking-tight">
+                      {profile.name || 'Olmera Member'}
+                    </h3>
+                    <p className="text-xs font-semibold text-[var(--color-primary)] uppercase tracking-widest">
+                      {role} Access Level
+                    </p>
+                    <p className="text-xs text-[var(--color-muted)] flex items-center justify-center sm:justify-start gap-1.5">
+                      <Globe size={13} /> Regional Node: South India
+                    </p>
+                    {role !== 'doctor' && assignedPatientId && (
+                      <div className="pt-2">
+                        <PatientIdBadge patientId={assignedPatientId} label="Patient ID" />
+                      </div>
+                    )}
+                  </div>
                 </div>
-                <div className="text-center sm:text-left">
-                  <h3 className="text-2xl font-black text-slate-900 dark:text-white tracking-tight">{profile.name || 'Olmera Member'}</h3>
-                  <p className="text-sm font-bold text-[var(--color-primary)] uppercase tracking-widest mt-1">{role} Access Level</p>
-                  <p className="text-xs font-medium text-slate-400 mt-2 flex items-center justify-center sm:justify-start gap-2">
-                    <Globe size={14} /> Regional Node: South India
-                  </p>
-                </div>
+
+                <button
+                  type="button"
+                  onClick={handleRedirectToProfileEdit}
+                  className="btn-primary px-5 py-3 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-2 min-h-[44px] self-center sm:self-start shrink-0"
+                >
+                  <Edit3 size={16} />
+                  <span>Edit Profile</span>
+                </button>
               </div>
 
-              <form onSubmit={handleSaveProfile} className="space-y-8">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-                  <div className="space-y-2">
-                    <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-1">Full Name</label>
-                    <div className="relative">
-                      <User className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-300" size={18} />
-                      <input 
-                        type="text" 
-                        value={profile.name}
-                        onChange={e => setProfile({...profile, name: e.target.value})}
-                        className="input-field pl-12 py-4"
-                        placeholder="Clinical Name"
-                      />
-                    </div>
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-1">Contact Email</label>
-                    <div className="relative">
-                      <Mail className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-300" size={18} />
-                      <input 
-                        type="email" 
-                        value={profile.email}
-                        className="input-field pl-12 py-4 bg-slate-50/50 cursor-not-allowed"
-                        disabled
-                      />
-                    </div>
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-1">Direct Line (India +91)</label>
-                    <IndianPhoneInput
-                      value={profile.phone}
-                      onChange={val => setProfile({ ...profile, phone: val })}
-                      placeholder="98765 43210"
-                      inputClassName="py-3.5"
-                    />
-                  </div>
-                  {role === 'doctor' && (
-                    <div className="space-y-2">
-                      <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-1">Specialization</label>
-                      <div className="relative">
-                        <Briefcase className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-300" size={18} />
-                        <input 
-                          type="text" 
-                          value={profile.specialty}
-                          onChange={e => setProfile({...profile, specialty: e.target.value})}
-                          className="input-field pl-12 py-4"
-                          placeholder="e.g. Cardiology"
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
+              <div className="px-4 py-3 rounded-xl bg-[var(--color-primary-subtle)]/60 border border-[var(--color-line)] text-xs text-[var(--color-muted)]">
+                Profile details and your profile picture are <strong className="text-[var(--color-ink)]">read-only</strong> here to keep a single source of truth. Click <strong className="text-[var(--color-ink)]">Edit Profile</strong> above to make changes in your dedicated profile page.
+              </div>
 
-                <div className="space-y-2">
-                  <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-1">Professional Bio</label>
-                  <textarea 
-                    value={profile.bio}
-                    onChange={e => setProfile({...profile, bio: e.target.value})}
-                    className="input-field py-4 min-h-[120px] resize-none"
-                    placeholder="Brief professional summary..."
-                  />
+              {error && (
+                <div role="alert" className="px-4 py-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2">
+                  <AlertCircle size={15} /> {error}
                 </div>
+              )}
 
-                <div className="flex flex-col sm:flex-row items-center justify-between gap-6 pt-8 border-t border-slate-100 dark:border-slate-800">
-                  <div className="flex items-center gap-3">
-                    {success && (
-                      <div className="flex items-center gap-2 text-emerald-600 font-bold text-xs animate-fadeIn">
-                        <CheckCircle2 size={16} /> {success}
-                      </div>
-                    )}
-                    {error && (
-                      <div className="flex items-center gap-2 text-red-600 font-bold text-xs animate-fadeIn">
-                        <AlertCircle size={16} /> {error}
-                      </div>
-                    )}
-                  </div>
-                  <button 
-                    type="submit"
-                    disabled={saving}
-                    className="btn-primary px-10 py-4 rounded-2xl font-black uppercase tracking-widest text-xs shadow-xl flex items-center gap-3 active:scale-95 transition-all disabled:opacity-50"
+              {success && (
+                <div role="status" className="px-4 py-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs flex items-center gap-2">
+                  <CheckCircle2 size={15} /> {success}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {[
+                  { label: 'Full Name', value: profile.name },
+                  { label: 'Contact Email', value: profile.email },
+                  { label: 'Phone Number', value: profile.phone },
+                  ...(role !== 'doctor'
+                    ? [
+                        { label: 'Patient Age', value: profile.age ? `${profile.age} years` : '' },
+                        { label: 'Date of Birth', value: profile.date_of_birth },
+                        { label: 'Gender', value: profile.gender },
+                        { label: 'Blood Group', value: profile.blood_group },
+                        {
+                          label: 'Emergency Contact',
+                          value: [profile.emergency_contact_name, profile.emergency_contact_phone]
+                            .filter(Boolean)
+                            .join(' • '),
+                        },
+                        { label: 'Known Allergies', value: profile.allergies },
+                        { label: 'Medical Conditions', value: profile.chronic_conditions },
+                      ]
+                    : [{ label: 'Specialization', value: profile.specialty }]),
+                  { label: 'Address', value: profile.address },
+                  ...(role === 'doctor' ? [{ label: 'Professional Bio', value: profile.bio }] : []),
+                ].map((field) => (
+                  <div
+                    key={field.label}
+                    className="p-4 rounded-2xl bg-[var(--color-bg)] border border-[var(--color-line)] flex items-center justify-between gap-3"
                   >
-                    {saving ? (
-                      <MedicareWaveLoader variant="button" text="Synchronizing..." />
-                    ) : (
-                      <>
-                        <Save size={18} />
-                        <span>Synchronize Profile</span>
-                      </>
+                    <div className="min-w-0">
+                      <p className="text-[10px] font-bold uppercase tracking-widest text-[var(--color-muted)]">
+                        {field.label}
+                      </p>
+                      <p className="text-sm font-medium text-[var(--color-ink)] mt-1 break-words">
+                        {field.value || 'Not provided'}
+                      </p>
+                    </div>
+                    {field.value && (
+                      <button
+                        type="button"
+                        onClick={() => handleCopyField(field.label, field.value)}
+                        aria-label={`Copy ${field.label}`}
+                        title={`Copy ${field.label}`}
+                        className="min-w-[40px] min-h-[40px] rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] text-[var(--color-muted)] hover:text-[var(--color-primary)] hover:border-[var(--color-primary)] inline-flex items-center justify-center shrink-0 transition-colors"
+                      >
+                        {copiedField === field.label ? (
+                          <Check size={15} className="text-emerald-600" />
+                        ) : (
+                          <Copy size={15} />
+                        )}
+                      </button>
                     )}
-                  </button>
-                </div>
-              </form>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 
