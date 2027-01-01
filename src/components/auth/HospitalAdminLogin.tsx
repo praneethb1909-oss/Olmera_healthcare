@@ -167,13 +167,15 @@ export function HospitalAdminLogin({ onSuccess, onBackToPublic }: HospitalAdminL
           </div>
 
           <div className="flex items-center gap-3 text-xs">
-            <button
-              type="button"
-              onClick={handleRunSecurityTests}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[var(--color-line)] hover:border-[var(--color-primary)] text-[var(--color-primary)] bg-[var(--color-surface-subtle)] font-medium text-xs transition-colors"
-            >
-              <Terminal size={14} /> Security Test Suite
-            </button>
+            {import.meta.env.DEV && (
+              <button
+                type="button"
+                onClick={handleRunSecurityTests}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[var(--color-line)] hover:border-[var(--color-primary)] text-[var(--color-primary)] bg-[var(--color-surface-subtle)] font-medium text-xs transition-colors min-h-[40px]"
+              >
+                <Terminal size={14} /> Security Test Suite
+              </button>
+            )}
             <span className="hidden md:inline text-[var(--color-muted)] text-[11px]">
               EHR Access Standard § 164.312
             </span>
@@ -182,7 +184,7 @@ export function HospitalAdminLogin({ onSuccess, onBackToPublic }: HospitalAdminL
       </header>
 
       {/* Main Authentication Section */}
-      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-8 lg:p-12 flex items-center justify-center">
+      <div className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-8 lg:p-12 flex items-center justify-center">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 w-full max-w-5xl items-center">
           
           {/* Left Column: Hospital Identity Context & Compliance Notice */}
@@ -286,7 +288,7 @@ export function HospitalAdminLogin({ onSuccess, onBackToPublic }: HospitalAdminL
                         type="text"
                         value={staffIdentifier}
                         onChange={(e) => setStaffIdentifier(e.target.value)}
-                        placeholder="admin.center@olmera.health or OCH-ADM-01"
+                        placeholder="admin@olmerahealthcare.com or OCH-ADM-01"
                         className="input-field pl-10"
                         required
                         autoComplete="username"
@@ -324,7 +326,9 @@ export function HospitalAdminLogin({ onSuccess, onBackToPublic }: HospitalAdminL
                       <button
                         type="button"
                         onClick={() => setShowPassword(!showPassword)}
-                        className="absolute right-3.5 top-1/2 -translate-y-1/2 text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        aria-pressed={showPassword}
+                        className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-[var(--color-muted)] hover:text-[var(--color-ink)] rounded-lg"
                       >
                         {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                       </button>
@@ -383,10 +387,10 @@ export function HospitalAdminLogin({ onSuccess, onBackToPublic }: HospitalAdminL
                     )}
                   </div>
 
-                  {/* Primary Continue Button (Signal Coral Accent CTA) */}
+                  {/* Primary Continue Button (Deep Fern primary to respect max 1 coral accent rule) */}
                   <button
                     type="submit"
-                    className="w-full btn-accent py-3.5 text-sm font-semibold rounded-xl flex items-center justify-center gap-2 shadow-sm transition-all"
+                    className="w-full btn-primary min-h-[44px] py-3.5 text-sm font-semibold rounded-xl flex items-center justify-center gap-2 shadow-sm transition-all"
                   >
                     <span>Proceed to Verification</span>
                     <ArrowRight size={16} />
@@ -509,10 +513,10 @@ export function HospitalAdminLogin({ onSuccess, onBackToPublic }: HospitalAdminL
           </div>
 
         </div>
-      </main>
+      </div>
 
-      {/* Security Test Suite Modal */}
-      {showTestModal && (
+      {/* Security Test Suite Modal (DEV only — stripped from production builds) */}
+      {import.meta.env.DEV && showTestModal && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4 sm:p-6 animate-fadeIn">
           <div className="card p-6 sm:p-8 max-w-3xl w-full bg-[var(--color-surface)] border border-[var(--color-line)] rounded-3xl max-h-[90vh] flex flex-col shadow-2xl">
             

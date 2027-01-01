@@ -137,49 +137,7 @@ export class PartnerService {
       console.warn('Lab requisition parsing error', e);
     }
 
-    const defaultList: DiagnosticRequisition[] = [
-      {
-        id: 'req-001',
-        patientId: 'demo-patient-uid',
-        patientName: 'Priya Sharma',
-        referringDoctorId: 'doc-1',
-        referringDoctorName: 'Dr. A Suresh',
-        hospitalId: 'hosp-01',
-        hospitalName: 'Olmera Center for Health',
-        testName: 'Complete Blood Picture (CBP) & Fasting Glucose',
-        testNames: ['Complete Blood Picture (CBP)', 'Fasting Blood Glucose'],
-        doctorInstructions: 'Collect fasting sample after 8-10 hours overnight fast.',
-        urgency: 'routine',
-        status: 'sample_collected',
-        createdAt: new Date(Date.now() - 4 * 3600000).toISOString(),
-        orderedAt: new Date(Date.now() - 4 * 3600000).toISOString(),
-        sampleCollectedAt: new Date(Date.now() - 2 * 3600000).toISOString(),
-        biomarkers: [
-          { name: 'Fasting Blood Sugar', value: '118', unit: 'mg/dL', referenceRange: '70 - 100', status: 'high' },
-          { name: 'Hemoglobin', value: '13.2', unit: 'g/dL', referenceRange: '12.0 - 15.5', status: 'normal' }
-        ]
-      },
-      {
-        id: 'req-002',
-        patientId: 'p-002',
-        patientName: 'K. Venkat Rao',
-        referringDoctorId: 'doc-2',
-        referringDoctorName: 'Dr. Anita Tripathy',
-        hospitalId: 'hosp-01',
-        hospitalName: 'Olmera Institute of Medical Sciences',
-        testName: 'Serum Creatinine & Electrolytes Panel',
-        testNames: ['Serum Creatinine', 'Electrolytes Panel (Na, K, Cl)'],
-        doctorInstructions: 'Urgent renal function check prior to follow-up.',
-        urgency: 'urgent',
-        status: 'processing',
-        createdAt: new Date(Date.now() - 6 * 3600000).toISOString(),
-        orderedAt: new Date(Date.now() - 6 * 3600000).toISOString(),
-        sampleCollectedAt: new Date(Date.now() - 3 * 3600000).toISOString(),
-        biomarkers: [
-          { name: 'Serum Creatinine', value: '1.4', unit: 'mg/dL', referenceRange: '0.7 - 1.2', status: 'high' }
-        ]
-      }
-    ];
+    const defaultList: DiagnosticRequisition[] = [];
 
     if (typeof localStorage === 'undefined') {
       memoryStore = defaultList;

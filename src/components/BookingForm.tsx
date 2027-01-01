@@ -115,9 +115,9 @@ export function BookingForm({ doctorId, onBack, onSuccess }: BookingFormProps) {
         .getActiveDoctors()
         .find((d) => d.id === doctor.id || d.fullName === doctor.name);
       const res = await emergencyAppointmentService.submitEmergencyRequest({
-        patientId: user?.uid || 'demo-patient-uid',
+        patientId: user?.uid || '',
         patientName: user?.displayName || user?.email?.split('@')[0] || 'Patient',
-        patientEmail: user?.email || 'patient@olmera.health',
+        patientEmail: user?.email || '',
         doctorId: doctor.id,
         doctorName: doctor.name,
         doctorEmail: masterDoc?.email,
@@ -164,7 +164,11 @@ export function BookingForm({ doctorId, onBack, onSuccess }: BookingFormProps) {
       return;
     }
 
-    const effectiveUserId = user?.uid || localStorage.getItem('olmera_demo_uid') || 'demo-patient-uid';
+    const effectiveUserId = user?.uid || '';
+    if (!effectiveUserId) {
+      setNewFamError('Please sign in to add a family member profile.');
+      return;
+    }
     setSavingFamily(true);
     try {
       const created = familyService.addFamilyMember(effectiveUserId, {
@@ -207,7 +211,11 @@ export function BookingForm({ doctorId, onBack, onSuccess }: BookingFormProps) {
   };
 
   const handleRemoveFamilyMember = async (memberId?: string) => {
-    const effectiveUserId = user?.uid || localStorage.getItem('olmera_demo_uid') || 'demo-patient-uid';
+    const effectiveUserId = user?.uid || '';
+    if (!effectiveUserId) {
+      setNewFamError('Please sign in to add a family member profile.');
+      return;
+    }
     const id = memberId ?? selectedFamilyMemberId;
     const member = familyMembers.find(m => m.id === id);
     if (!member) {
@@ -552,7 +560,7 @@ export function BookingForm({ doctorId, onBack, onSuccess }: BookingFormProps) {
         <h2 className="text-3xl font-bold text-slate-900 dark:text-white mb-2">Appointment Scheduled!</h2>
         <p className="text-slate-500 dark:text-slate-300 mb-8">Your appointment has been scheduled with Dr. {doctor?.name}. You'll receive a notification once it's confirmed.</p>
         <div className="animate-pulse flex items-center justify-center gap-2 text-blue-600 font-bold">
-          <div className="w-2 h-2 bg-blue-600 rounded-full"></div>
+          <div className="w-2 h-2 bg-[var(--color-primary)] rounded-full"></div>
           Redirecting to Dashboard...
         </div>
       </div>
@@ -716,7 +724,7 @@ export function BookingForm({ doctorId, onBack, onSuccess }: BookingFormProps) {
                               type="text"
                               value={newFamName}
                               onChange={e => setNewFamName(e.target.value)}
-                              placeholder="e.g. Lakshmi Rao"
+                              placeholder="Enter full name"
                               className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
                             />
                           </div>

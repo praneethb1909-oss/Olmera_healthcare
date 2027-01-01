@@ -450,7 +450,7 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
                     role="menuitem"
                     data-testid="lab-staff-login-btn"
                     onClick={() => { setPortalMenuOpen(false); onOpenAuth('lab_technician'); }}
-                    aria-label="Lab Staff Login — Diagnostics and lab report portal"
+                    aria-label="Lab Staff Login Diagnostics & lab report portal"
                     className="w-full p-2.5 rounded-xl hover:bg-[var(--color-surface-subtle)] transition-all flex items-center justify-between gap-2.5 text-left group min-h-[44px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -470,7 +470,7 @@ export function LandingPage({ onOpenAuth, onNavigateToView }: LandingPageProps) 
                     role="menuitem"
                     data-testid="pharmacy-login-btn"
                     onClick={() => { setPortalMenuOpen(false); onOpenAuth('pharmacist'); }}
-                    aria-label="Pharmacy Login — Prescriptions and order pickup"
+                    aria-label="Pharmacy Login Prescriptions and order pickup"
                     className="w-full p-2.5 rounded-xl hover:bg-[var(--color-surface-subtle)] transition-all flex items-center justify-between gap-2.5 text-left group min-h-[44px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">

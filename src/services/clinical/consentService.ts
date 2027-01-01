@@ -50,23 +50,7 @@ export class ConsentService {
       console.warn('Failed to parse consents store, using fallback', e);
     }
 
-    // Default seeded sample consent
-    const defaultData: ConsentRecord[] = [
-      {
-        id: 'cst-001',
-        patientId: 'demo-patient-uid',
-        patientName: 'Demo Patient',
-        targetHospitalId: 'hosp-2',
-        targetHospitalName: 'Olmera Institute of Medical Sciences',
-        requestingDoctorId: 'doc-2',
-        requestingDoctorName: 'Dr. Anita Tripathy',
-        scopes: ['medical_history', 'diagnostic_reports', 'prescriptions'],
-        grantedAt: new Date(Date.now() - 3 * 86400000).toISOString(),
-        expiresAt: new Date(Date.now() + 27 * 86400000).toISOString(),
-        status: 'active',
-        purposeOfAccess: 'Tertiary cardiology consultation & multi-center history review'
-      }
-    ];
+    const defaultData: ConsentRecord[] = [];
 
     if (typeof localStorage === 'undefined') {
       memoryStore = defaultData;

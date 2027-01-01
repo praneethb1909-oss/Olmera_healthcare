@@ -120,7 +120,7 @@ export interface DeepResearchAnalysis {
   dataGaps: string[];
   followUpQuestions: FollowUpQuestion[];
   disclaimer: string;
-  generatedBy: 'llm_proxy' | 'clinical_research_engine';
+  generatedBy: 'llm_proxy' | 'clinical_research_engine' | 'conversation';
   modelUsed?: string;
   /** Model id that produced the final answer. */
   answerModelId?: string;
@@ -812,10 +812,83 @@ export function stripConversationalFiller(raw: string): string {
     .trim();
 }
 
+export type DoctorPromptIntent =
+  | 'greeting'
+  | 'thanks'
+  | 'farewell'
+  | 'acknowledgement'
+  | 'small_talk'
+  | 'capabilities'
+  | 'clinical';
+
+const CLINICAL_SIGNAL_HINT_RE =
+  /\b(pain|ache|fever|cough|dyspnea|shortness|bp|hr|spo2|hba1c|glucose|diabetes|ckd|egfr|creatinine|lipid|troponin|ecg|ekg|ct|mri|xray|x-ray|ultrasound|lab|blood|urine|dose|dosing|mg|mcg|ml|tablet|capsule|rx|prescription|drug|medication|med|antibiotic|interaction|allergy|diagnosis|differential|symptom|patient|male|female|\d{1,3}\s*[mf]\b|rash|headache|migraine|nausea|vomiting|diarrhea|dizziness|syncope|asthma|copd|hypertension|hypotension|sepsis|infection|fracture|swelling|bleeding|pregnant|pregnancy|pediatric|child|infant|elderly)\b/i;
+
+/**
+ * Classifies doctor prompt intent before running RAG, biomarker correlation,
+ * or clinical synthesis so greetings and brief conversational messages receive
+ * simple, natural replies instead of irrelevant medical templates.
+ */
+export function classifyDoctorPromptIntent(
+  prompt: string,
+  fileCount = 0
+): DoctorPromptIntent {
+  if (fileCount > 0) return 'clinical';
+  const cleaned = String(prompt || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[!.,?]+$/g, '')
+    .replace(/\s+/g, ' ');
+  if (!cleaned) return 'clinical';
+  if (CLINICAL_SIGNAL_HINT_RE.test(cleaned)) return 'clinical';
+
+  if (
+    /^(?:hi+|hello+|hey+|heya|howdy|namaste|yo|good\s+(?:morning|afternoon|evening|day)|greetings)(?:\s+(?:there|doc(?:tor)?|olmera|ai|assistant|team))?$/i.test(
+      cleaned
+    )
+  ) {
+    return 'greeting';
+  }
+  if (/^(?:thanks?(?:\s+you)?|thx|ty|appreciate\s+it|many\s+thanks)(?:\s+(?:so\s+much|a\s+lot|doc(?:tor)?|olmera))?$/i.test(cleaned)) {
+    return 'thanks';
+  }
+  if (/^(?:bye+|goodbye|see\s+(?:you|ya)(?:\s+later)?|take\s+care|have\s+a\s+good\s+(?:day|one|night))$/i.test(cleaned)) {
+    return 'farewell';
+  }
+  if (/^(?:ok(?:ay)?|got\s+it|understood|noted|sounds\s+good|great|cool|nice|alright|sure|yes|no|yep|nope)$/i.test(cleaned)) {
+    return 'acknowledgement';
+  }
+  if (/^(?:how\s+are\s+you|how'?s\s+it\s+going|what'?s\s+up|you\s+there|are\s+you\s+online)$/i.test(cleaned)) {
+    return 'small_talk';
+  }
+  if (/^(?:help|who\s+are\s+you|what\s+(?:can|do)\s+you\s+do|how\s+do\s+i\s+use\s+(?:this|you)|what\s+do\s+you\s+support)$/i.test(cleaned)) {
+    return 'capabilities';
+  }
+  return 'clinical';
+}
+
+function conversationalReplyFor(intent: Exclude<DoctorPromptIntent, 'clinical'>): string {
+  switch (intent) {
+    case 'greeting':
+      return 'Hello! How can I help with a patient case, medication check, or clinical document today?';
+    case 'thanks':
+      return "You're welcome. Share the next clinical question or file whenever you're ready.";
+    case 'farewell':
+      return 'Take care. Reach out anytime you need clinical decision support.';
+    case 'acknowledgement':
+      return "Understood. Let me know what you'd like to review next.";
+    case 'small_talk':
+      return 'Ready to help. Share a clinical question, lab result, medication query, or attached file.';
+    case 'capabilities':
+      return 'I can answer focused clinical questions, check drug interactions and dosing, interpret attached lab PDFs or images, and build structured differentials. Ask a question directly or attach a file.';
+  }
+}
+
 function buildStructuredClinicalPlan(
   prompt: string,
   abnormalSignals: AbnormalClinicalSignal[],
-  ragCitations: ClinicalReference[]
+  ragCitations: ClinicalReference[],
+  fileCount = 0
 ): {
   clinicalInsights: string[];
   differentialDiagnoses: DifferentialDiagnosis[];
@@ -863,24 +936,35 @@ function buildStructuredClinicalPlan(
       'Order CBC with differential, CRP, or chest imaging only if red flags, hypoxia, or prolonged fever persist.',
       'Reserve antibiotics for clear bacterial indicators; use non-beta-lactam alternatives in penicillin-allergic patients.'
     );
-  } else {
-    clinicalInsights.push(
-      abnormalSignals.length > 0
-        ? `Abnormal markers flagged: ${abnormalSignals.map((s) => `${s.marker} (${s.value})`).join(', ')}.`
-        : 'Synthesize presenting symptoms against baseline vitals, active medications, and attached clinical records.'
-    );
+  } else if (/\b(hypotension|bradycardia|dizziness|syncope|orthostatic|beta-?blocker|ace\s*inhibitor|polypharmacy)\b/i.test(lower)) {
+    clinicalInsights.push('Symptomatic hypotension or bradycardia on vasoactive/rate-controlling therapy requires urgent medication reconciliation.');
     differentialDiagnoses.push(
-      { condition: 'Primary Presenting Clinical Syndrome', likelihood: 'High', rationale: 'Directly aligned with clinician-submitted observations and findings.' },
-      { condition: 'Secondary Metabolic / Medication-Induced Cause', likelihood: 'Moderate', rationale: 'Screen active medications, adherence, and recent lab trends.' }
+      { condition: 'Medication-Induced Hypotension / Bradycardia', likelihood: 'High', rationale: 'Beta-blocker and ACE inhibitor exposure with dizziness or low BP/HR.' },
+      { condition: 'Volume Depletion / Orthostatic Syndrome', likelihood: 'Moderate', rationale: 'Assess hydration, renal perfusion, and postural vitals.' },
+      { condition: 'Cardiac Conduction / Arrhythmic Cause', likelihood: 'Moderate', rationale: 'Obtain 12-lead ECG to rule out high-grade AV block or sinus node dysfunction.' }
     );
     treatmentRecommendations.push(
-      'Confirm baseline vitals and reconcile active medications and documented allergies.',
-      'Order targeted diagnostic panels to narrow differential before finalizing therapy.',
-      'Schedule documented follow-up and define clear red-flag return precautions.'
+      'Hold offending antihypertensive or rate-limiting medications pending reassessment of vitals and ECG.',
+      'Check orthostatic vitals, 12-lead ECG, BMP (potassium/creatinine), and volume status immediately.',
+      'Reconcile all active prescriptions for additive hypotensive or bradycardic interactions before restarting therapy.'
     );
+  } else if (abnormalSignals.length > 0 || fileCount > 0) {
+    if (abnormalSignals.length > 0) {
+      clinicalInsights.push(
+        `Abnormal markers flagged: ${abnormalSignals.map((s) => `${s.marker} (${s.value})`).join(', ')}.`
+      );
+      treatmentRecommendations.push(
+        'Confirm abnormal findings with repeat or targeted diagnostic testing before changing therapy.'
+      );
+    }
+    if (fileCount > 0) {
+      treatmentRecommendations.push(
+        'Correlate extracted file findings with current examination, medications, and follow-up timeline.'
+      );
+    }
   }
 
-  if (abnormalSignals.length > 0) {
+  if (abnormalSignals.length > 0 && !clinicalInsights.some((c) => c.startsWith('Abnormal markers flagged:'))) {
     clinicalInsights.unshift(
       `Flagged ${abnormalSignals.length} abnormal parameter${abnormalSignals.length > 1 ? 's' : ''}: ${abnormalSignals.map((s) => `${s.marker}=${s.value} (${s.severity})`).join('; ')}.`
     );
@@ -889,13 +973,15 @@ function buildStructuredClinicalPlan(
   const citations: ClinicalReference[] =
     ragCitations.length > 0
       ? ragCitations
-      : [
+      : differentialDiagnoses.length > 0
+      ? [
           {
             title: 'Olmera Clinical Decision Support Protocol',
             source: 'Curated Medical RAG Knowledge Base',
             relevance: 'General diagnostic, triage, and medication-safety alignment.',
           },
-        ];
+        ]
+      : [];
 
   return {
     clinicalInsights: condenseList(clinicalInsights, RESPONSE_LIMITS.insightCount, RESPONSE_LIMITS.bulletChars),
@@ -948,13 +1034,14 @@ export function validateClinicalResponse(params: {
  * redesigned interface requires and keeps responses concise and specific.
  */
 export const DOCTOR_ASSISTANT_SYSTEM_INSTRUCTION =
-  'You are Olmera, a clinical decision-support assistant for licensed physicians. ' +
-  'Answer the doctor\'s exact question in the very first sentence — no greeting, preamble, or filler. ' +
-  'Use plain, everyday language a busy clinician can scan in seconds; avoid jargon unless the doctor used it first. ' +
-  'If there is a life-threatening or urgent finding, state it first, then the next step. ' +
-  'Follow with at most 3 short, specific clinical next steps, one per line. ' +
-  'Keep the whole answer under 120 words. ' +
-  'Never invent values, dosages, or citations that are not in the provided context; if essential information is missing, ask one focused clarifying question at the end.';
+  'You are Olmera, a concise clinical decision-support assistant for licensed physicians. ' +
+  'Respond directly and proportionately to the doctor\'s exact input. ' +
+  'For greetings, thanks, or brief conversational messages, reply in one short friendly sentence with zero medical templates or unsolicited clinical advice. ' +
+  'For medical questions, answer the exact question in the first sentence using clear, focused clinical language — no filler, no unrelated context, and no assumed patient history. ' +
+  'State urgent/life-threatening risks first when applicable. ' +
+  'Add brief next steps (at most 3) only when clinically relevant to the question asked. ' +
+  'Keep the entire answer under 120 words. ' +
+  'Never invent values, dosages, or citations; ask one focused clarifying question only if critical information is missing.';
 
 /**
  * Converts the clinical validation checks into a 0-1 quality score used to
@@ -1077,6 +1164,37 @@ export async function runDeepResearchAnalysis(params: {
   }
 
   const startedAt = Date.now();
+  const intent = classifyDoctorPromptIntent(params.prompt, params.files?.length || 0);
+  if (intent !== 'clinical') {
+    const reply = conversationalReplyFor(intent);
+    return {
+      executiveSummary: reply,
+      clinicalInsights: [],
+      differentialDiagnoses: [],
+      treatmentRecommendations: [],
+      citations: [],
+      validationChecks: {
+        guidelineAligned: true,
+        privacyCompliant: true,
+        citationsVerified: true,
+        noFiller: true,
+        warnings: [],
+      },
+      fileInsights: [],
+      crossFileCorrelations: [],
+      abnormalSignals: [],
+      researchSynthesis: [],
+      dataGaps: [],
+      followUpQuestions: [],
+      disclaimer: '',
+      generatedBy: 'conversation',
+      modelUsed: 'olmera-intent-router',
+      answerModelId: 'olmera-intent-router',
+      attemptedModels: ['olmera-intent-router'],
+      latencyMs: Date.now() - startedAt,
+    };
+  }
+
   const threadId = `doc-assist-${Date.now()}`;
   const lsRun = langsmithService.startRun({
     name: 'doctor_assistant:clinical_query',
@@ -1112,7 +1230,12 @@ export async function runDeepResearchAnalysis(params: {
     ragCitations = [];
   }
 
-  const structured = buildStructuredClinicalPlan(params.prompt, baseline.abnormalSignals, ragCitations);
+  const structured = buildStructuredClinicalPlan(
+    params.prompt,
+    baseline.abnormalSignals,
+    ragCitations,
+    params.files.length
+  );
 
   // Resolve the clinician-selected configuration into an ordered plan:
   // primary medical LLM -> reliability-ranked supporting models -> offline engine.
@@ -1239,7 +1362,14 @@ export async function runDeepResearchAnalysis(params: {
     }
   }
 
-  const sanitizedSummary = scrubStringForTelemetry(stripConversationalFiller(baseline.executiveSummary));
+  const hasStructuredSignals =
+    baseline.abnormalSignals.length > 0 ||
+    params.files.length > 0 ||
+    structured.differentialDiagnoses.length > 0;
+  const fallbackText = hasStructuredSignals
+    ? baseline.executiveSummary
+    : `Live AI reasoning is currently unavailable for "${toClinicalQuerySubject(params.prompt).slice(0, 80)}". Please retry shortly or attach structured lab values/clinical notes for direct review.`;
+  const sanitizedSummary = scrubStringForTelemetry(stripConversationalFiller(fallbackText));
   const validationChecks = validateClinicalResponse({
     text: sanitizedSummary,
     citations: structured.citations,
@@ -1267,8 +1397,11 @@ export async function runDeepResearchAnalysis(params: {
 
   return {
     ...baseline,
+    researchSynthesis: hasStructuredSignals ? baseline.researchSynthesis : [],
+    dataGaps: hasStructuredSignals ? baseline.dataGaps : [],
+    followUpQuestions: hasStructuredSignals ? baseline.followUpQuestions : [],
     ...structured,
-    executiveSummary: sanitizedSummary,
+    executiveSummary: condenseText(sanitizedSummary, RESPONSE_LIMITS.summaryChars),
     validationChecks,
     generatedBy: 'clinical_research_engine',
     modelUsed: 'olmera-clinical-research-engine',

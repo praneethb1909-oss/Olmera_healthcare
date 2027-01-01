@@ -129,10 +129,7 @@ export function OlmeraAIAssistant({
       textToSend,
       language,
       {
-        patientName: user?.displayName || 'Valued Patient',
-        restingBloodPressure: '128/82 mmHg',
-        bloodGlucose: '118 mg/dL',
-        activeConditions: ['Type 2 Diabetes', 'Mild Hypertension']
+        patientName: user?.displayName || user?.email?.split('@')[0] || 'Patient'
       },
       [],
       activeRole
@@ -149,10 +146,25 @@ export function OlmeraAIAssistant({
     }
   };
 
+  useEffect(() => {
+    if (!isFloating || !onClose) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isFloating, onClose]);
+
   return (
-    <div className={`flex flex-col bg-[var(--color-surface)] border border-[var(--color-line)] rounded-3xl shadow-xl overflow-hidden font-ui ${
-      isFloating ? 'fixed bottom-24 right-6 w-[420px] max-w-[calc(100vw-2rem)] h-[600px] z-50 animate-scaleIn' : 'w-full h-full min-h-[580px]'
-    }`}>
+    <div
+      role={isFloating ? 'dialog' : undefined}
+      aria-label={isFloating ? 'Olmera Health Companion' : undefined}
+      className={`flex flex-col bg-[var(--color-surface)] border border-[var(--color-line)] rounded-3xl shadow-xl overflow-hidden font-ui ${
+        isFloating
+          ? 'fixed bottom-16 md:bottom-6 right-4 left-4 sm:left-auto sm:w-[400px] h-[min(560px,calc(100dvh-5.5rem))] max-h-[calc(100dvh-2rem)] z-50 animate-scaleIn'
+          : 'w-full h-full min-h-[580px]'
+      }`}
+    >
       
       {/* Header */}
       <div className="p-4 bg-[var(--color-primary)] text-white flex items-center justify-between border-b border-black/10">
@@ -188,8 +200,9 @@ export function OlmeraAIAssistant({
 
           {onClose && (
             <button
+              type="button"
               onClick={onClose}
-              className="p-1.5 hover:bg-white/10 rounded-xl transition-colors text-white/80 hover:text-white"
+              className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center hover:bg-white/10 rounded-xl transition-colors text-white/90 hover:text-white shrink-0"
               aria-label="Close Assistant"
             >
               <X size={18} />

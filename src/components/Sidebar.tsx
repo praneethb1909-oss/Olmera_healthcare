@@ -120,7 +120,7 @@ export function Sidebar({ isOpen, setIsOpen, currentView, setView, role }: Sideb
 
   return (
     <aside
-      className={`fixed top-0 left-0 bottom-0 h-screen bg-[var(--color-surface)] border-r border-[var(--color-line)] transition-all duration-300 z-50 pt-[var(--safe-area-inset-top)] pb-[var(--safe-area-inset-bottom)] ${isOpen ? 'translate-x-0 w-64' : '-translate-x-full lg:translate-x-0 lg:w-20 w-64'
+      className={`fixed top-0 left-0 bottom-0 h-screen bg-[var(--color-surface)] border-r border-[var(--color-line)] transition-all duration-300 z-50 pt-[var(--safe-area-inset-top)] pb-[var(--safe-area-inset-bottom)] ${isOpen ? 'translate-x-0 w-64 visible pointer-events-auto' : '-translate-x-full invisible pointer-events-none lg:visible lg:pointer-events-auto lg:translate-x-0 lg:w-20 w-64'
         }`}
     >
       <div className="flex flex-col h-full">

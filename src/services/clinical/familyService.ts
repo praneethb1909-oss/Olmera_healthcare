@@ -176,34 +176,7 @@ export class FamilyService {
       console.warn('Failed to parse family members store, using fallback', e);
     }
 
-    return [
-      {
-        id: 'fam-001',
-        primaryPatientId: 'demo-patient-uid',
-        fullName: 'Lakshmi Rao',
-        relationship: 'Parent',
-        age: 62,
-        gender: 'Female',
-        bloodGroup: 'B+',
-        knownAllergies: ['Sulfa drugs'],
-        chronicConditions: ['Type 2 Diabetes', 'Hypertension'],
-        emergencyContactPhone: '+91 94401 23456',
-        created_at: new Date(Date.now() - 30 * 86400000).toISOString()
-      },
-      {
-        id: 'fam-002',
-        primaryPatientId: 'demo-patient-uid',
-        fullName: 'Ananya Rao',
-        relationship: 'Child',
-        age: 8,
-        gender: 'Female',
-        bloodGroup: 'O+',
-        knownAllergies: ['Peanuts'],
-        chronicConditions: ['Mild Asthma'],
-        emergencyContactPhone: '+91 94401 23456',
-        created_at: new Date(Date.now() - 60 * 86400000).toISOString()
-      }
-    ];
+    return [];
   }
 
   private saveStore(members: FamilyMember[]): void {

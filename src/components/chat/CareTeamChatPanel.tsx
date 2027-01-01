@@ -4,10 +4,16 @@ import {
   Users, Search, AlertTriangle, FileText, Loader2, Stethoscope, User, Image as ImageIcon,
   Phone, Video, VideoOff, Mic, MicOff, PhoneOff, MessageSquare, UserPlus, ChevronDown
 } from 'lucide-react';
-import { collection, getDocs, limit, query, where } from 'firebase/firestore';
+import { collection, getDocs, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { db, isFirebaseConfigured } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { doctorManagementService } from '../../services/clinical/doctorManagementService';
+import {
+  buildCareTeamDoctorDirectory,
+  CareTeamDoctorDirectory,
+  CareTeamDoctorEntry,
+  masterAdminService,
+} from '../../services/admin/masterAdminService';
 import {
   ALLOWED_CHAT_ATTACHMENT_ACCEPT,
   careTeamChatService,
@@ -66,19 +72,12 @@ interface ParticipantCandidate {
   detail: string;
 }
 
-/**
- * Doctor participants built from the local (offline/demo) doctor-management store.
- * Used only when Firebase is not configured; the ids here are store-local and never
- * match a real authenticated account.
- */
-function buildLocalDoctorCandidates(): { seniors: ParticipantCandidate[]; juniors: ParticipantCandidate[] } {
-  const all = doctorManagementService.getAllDoctors().filter((d) => d.status === 'active');
-  const map = (role: CareTeamMemberRole) =>
-    all
-      .filter((d) => d.hierarchyRole === role)
-      .map<ParticipantCandidate>((d) => ({ uid: d.id, name: d.fullName, role, detail: d.specialization }));
-  return { seniors: map('senior_consultant'), juniors: map('junior_resident') };
-}
+const EMPTY_DOCTOR_DIRECTORY: CareTeamDoctorDirectory = {
+  seniors: [],
+  juniors: [],
+  juniorsBySeniorId: {},
+  namesById: {},
+};
 
 type CallMode = 'voice' | 'video';
 type CallStatus = 'connecting' | 'ringing' | 'active';
@@ -153,6 +152,8 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
   const [selectedPatientUid, setSelectedPatientUid] = useState('');
   const [selectedSeniorUid, setSelectedSeniorUid] = useState('');
   const [selectedJuniorUid, setSelectedJuniorUid] = useState('');
+  const [expandedSeniorUid, setExpandedSeniorUid] = useState<string | null>(null);
+  const [juniorFilterBySenior, setJuniorFilterBySenior] = useState(false);
   const [creating, setCreating] = useState(false);
   const [patients, setPatients] = useState<ParticipantCandidate[]>([]);
   const [patientInputMode, setPatientInputMode] = useState<'dropdown' | 'manual_id'>('dropdown');
@@ -318,64 +319,133 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
     );
   }, [patients, patientDropdownSearch]);
 
-  // Care-team membership and Firestore/Storage security rules (`request.auth.uid in memberIds`)
-  // are keyed by the participant's authenticated Firebase UID. The local doctor store uses demo
-  // document ids that never match a live account, so whenever Firebase is configured the directory
-  // is resolved from the signed-in-readable `doctors` collection, where each record links to its
-  // account via `user_id`.
-  const [doctorCandidates, setDoctorCandidates] = useState<{
-    seniors: ParticipantCandidate[];
-    juniors: ParticipantCandidate[];
-  }>(() => (isFirebaseConfigured ? { seniors: [], juniors: [] } : buildLocalDoctorCandidates()));
-  const [doctorNamesById, setDoctorNamesById] = useState<Record<string, string>>({});
+  // Single source of truth: Master Data / verified Firestore `doctors` collection.
+  // Legacy seeded docs (`doc-1`, `doc-2`, etc.), deleted/inactive doctors, and records
+  // without an explicit Senior/Junior role are strictly excluded. Never falls back to
+  // hardcoded or dummy doctors.
+  const [doctorDirectory, setDoctorDirectory] = useState<CareTeamDoctorDirectory>(() =>
+    isFirebaseConfigured ? EMPTY_DOCTOR_DIRECTORY : masterAdminService.getCareTeamDoctorDirectory()
+  );
+  const [doctorDirectoryLoading, setDoctorDirectoryLoading] = useState<boolean>(isFirebaseConfigured);
+  const [doctorDirectoryError, setDoctorDirectoryError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!isFirebaseConfigured) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const snap = await getDocs(collection(db, 'doctors'));
-        const seniors: ParticipantCandidate[] = [];
-        const juniors: ParticipantCandidate[] = [];
-        const namesMap: Record<string, string> = {};
-        snap.docs.forEach((docSnap) => {
-          const data = docSnap.data() as Record<string, unknown>;
-          const uid = String(data.user_id || docSnap.id || '').trim();
-          if (!uid || data.status === 'deactivated') return;
-          const resolvedName = [
-            data.fullName,
-            data.full_name,
-            data.name,
-            data.displayName,
-          ].find((v): v is string => typeof v === 'string' && v.trim().length > 0);
-          const cleanName = resolvedName ? resolvedName.trim() : '';
-          if (cleanName) {
-            namesMap[uid] = cleanName;
-            namesMap[docSnap.id] = cleanName;
-          }
-          const isJunior = String(data.hierarchyRole || '').toLowerCase() === 'junior_resident';
-          const candidate: ParticipantCandidate = {
-            uid,
-            name: cleanName || (isJunior ? 'Junior Doctor' : 'Senior Doctor'),
-            role: isJunior ? 'junior_resident' : 'senior_consultant',
-            detail: String(data.specialization || data.department || 'Care Team'),
-          };
-          (isJunior ? juniors : seniors).push(candidate);
-        });
-        if (cancelled) return;
-        setDoctorNamesById(namesMap);
-        setDoctorCandidates(
-          seniors.length || juniors.length ? { seniors, juniors } : buildLocalDoctorCandidates()
-        );
-      } catch (err) {
-        console.warn('Could not load the doctor directory for care team chat:', err);
-        if (!cancelled) setDoctorCandidates(buildLocalDoctorCandidates());
+    const syncFromMaster = () => {
+      setDoctorDirectory(masterAdminService.getCareTeamDoctorDirectory());
+    };
+    const unsubscribeMaster = masterAdminService.subscribe(syncFromMaster);
+
+    if (!isFirebaseConfigured) {
+      syncFromMaster();
+      setDoctorDirectoryLoading(false);
+      return unsubscribeMaster;
+    }
+
+    setDoctorDirectoryLoading(true);
+    setDoctorDirectoryError(null);
+    const unsubscribeFirestore = onSnapshot(
+      collection(db, 'doctors'),
+      (snap) => {
+        const rawDocs = snap.docs.map((docSnap) => ({
+          id: docSnap.id,
+          ...(docSnap.data() as Record<string, unknown>),
+        }));
+        const nextDir = masterAdminService.syncDoctorsFromSnapshot(rawDocs);
+        setDoctorDirectory(nextDir);
+        setDoctorDirectoryLoading(false);
+        setDoctorDirectoryError(null);
+      },
+      (err) => {
+        console.warn('Could not subscribe to registered doctors for care team chat:', err);
+        setDoctorDirectory(buildCareTeamDoctorDirectory(
+          masterAdminService.getActiveDoctors() as unknown as Array<Record<string, unknown> & { id: string }>
+        ));
+        setDoctorDirectoryLoading(false);
+        setDoctorDirectoryError('Unable to sync live doctor directory right now.');
       }
-    })();
+    );
+
     return () => {
-      cancelled = true;
+      unsubscribeMaster();
+      unsubscribeFirestore();
     };
   }, []);
+
+  // Associate Junior Doctors under their Senior Doctor using BOTH:
+  // 1) Explicit database assignment (`assignedSeniorDoctorId` on Junior Doctor doc)
+  // 2) Active Care Team room relationships (`room.seniorDoctorId` + `room.juniorDoctorId`)
+  const associatedJuniorsBySeniorId = useMemo(() => {
+    const map: Record<string, Array<{ doctor: CareTeamDoctorEntry; source: 'assigned' | 'care_team' }>> = {};
+    const juniorById = new Map<string, CareTeamDoctorEntry>();
+    for (const jr of doctorDirectory.juniors) {
+      juniorById.set(jr.uid, jr);
+      juniorById.set(jr.docId, jr);
+    }
+
+    for (const sr of doctorDirectory.seniors) {
+      const seen = new Set<string>();
+      const items: Array<{ doctor: CareTeamDoctorEntry; source: 'assigned' | 'care_team' }> = [];
+      const assigned = doctorDirectory.juniorsBySeniorId[sr.uid] || [];
+      for (const jr of assigned) {
+        if (seen.has(jr.uid)) continue;
+        seen.add(jr.uid);
+        items.push({ doctor: jr, source: 'assigned' });
+      }
+      for (const room of rooms) {
+        if (!room.juniorDoctorId) continue;
+        const seniorMatches =
+          room.seniorDoctorId === sr.uid || room.seniorDoctorId === sr.docId;
+        if (!seniorMatches) continue;
+        const jr = juniorById.get(room.juniorDoctorId);
+        if (jr && !seen.has(jr.uid)) {
+          seen.add(jr.uid);
+          items.push({ doctor: jr, source: 'care_team' });
+        }
+      }
+      map[sr.uid] = items;
+    }
+    return map;
+  }, [doctorDirectory, rooms]);
+
+  // Clear stale selections if a doctor is removed, deactivated, or changes role.
+  useEffect(() => {
+    if (
+      selectedSeniorUid &&
+      !doctorDirectory.seniors.some((d) => d.uid === selectedSeniorUid)
+    ) {
+      setSelectedSeniorUid('');
+    }
+    if (
+      selectedJuniorUid &&
+      !doctorDirectory.juniors.some((d) => d.uid === selectedJuniorUid)
+    ) {
+      setSelectedJuniorUid('');
+    }
+  }, [doctorDirectory.seniors, doctorDirectory.juniors, selectedSeniorUid, selectedJuniorUid]);
+
+  const visibleJuniorCandidates = useMemo(() => {
+    if (!juniorFilterBySenior || !selectedSeniorUid) return doctorDirectory.juniors;
+    return (associatedJuniorsBySeniorId[selectedSeniorUid] || []).map((entry) => entry.doctor);
+  }, [juniorFilterBySenior, selectedSeniorUid, doctorDirectory.juniors, associatedJuniorsBySeniorId]);
+
+  const doctorNamesById = doctorDirectory.namesById;
+  const doctorCandidates = useMemo(
+    () => ({
+      seniors: doctorDirectory.seniors.map((d) => ({
+        uid: d.uid,
+        name: d.name,
+        role: d.role,
+        detail: d.specialization,
+      })),
+      juniors: doctorDirectory.juniors.map((d) => ({
+        uid: d.uid,
+        name: d.name,
+        role: d.role,
+        detail: d.specialization,
+      })),
+    }),
+    [doctorDirectory]
+  );
 
   const resolvedDoctor = useMemo(
     () =>
@@ -1498,60 +1568,252 @@ export function CareTeamChatPanel({ portalRole }: CareTeamChatPanelProps) {
               )}
 
               {portalRole !== 'senior_consultant' && (
-                <div className="min-w-0">
-                  <label htmlFor="ct-senior" className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-muted)] block mb-1.5">
-                    Senior Doctor
-                  </label>
-                  <div className="relative min-w-0">
-                    <select
-                      id="ct-senior"
-                      required
-                      value={selectedSeniorUid}
-                      onChange={(e) => setSelectedSeniorUid(e.target.value)}
-                      className="w-full max-w-full min-w-0 appearance-none truncate min-h-[44px] pl-3.5 pr-10 rounded-xl border border-[var(--color-line)] bg-[var(--color-bg)] text-sm text-[var(--color-ink)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]"
+                <section aria-labelledby="ct-senior-label" className="p-3.5 rounded-2xl bg-[var(--color-bg)] border border-[var(--color-line)] space-y-3 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label
+                      id="ct-senior-label"
+                      htmlFor="ct-senior"
+                      className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-muted)]"
                     >
-                      <option value="">Select supervising senior doctor…</option>
-                      {doctorCandidates.seniors.map((d) => (
-                        <option key={d.uid} value={d.uid}>
-                          {d.name} ({d.detail})
-                        </option>
-                      ))}
-                    </select>
-                    <ChevronDown
-                      size={16}
-                      aria-hidden="true"
-                      className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[var(--color-muted)]"
-                    />
+                      Senior Doctor
+                    </label>
+                    <span className="px-2 py-0.5 rounded-full bg-[var(--color-primary-subtle)] text-[var(--color-primary)] text-[10px] font-semibold tabular-nums">
+                      {doctorDirectoryLoading ? 'Syncing…' : `${doctorDirectory.seniors.length} registered`}
+                    </span>
                   </div>
-                </div>
+
+                  {doctorDirectoryError && (
+                    <div role="alert" className="p-2.5 rounded-xl bg-[var(--color-surface-subtle)] border border-[var(--color-rose)]/40 text-[11px] text-[var(--color-rose)] flex items-center gap-2">
+                      <AlertTriangle size={13} className="shrink-0" />
+                      <span>{doctorDirectoryError}</span>
+                    </div>
+                  )}
+
+                  {doctorDirectoryLoading ? (
+                    <div className="p-3 rounded-xl bg-[var(--color-surface)] border border-[var(--color-line)] text-xs text-[var(--color-muted)] flex items-center gap-2">
+                      <Loader2 size={14} className="animate-spin text-[var(--color-primary)]" />
+                      <span>Loading registered Senior Doctors from Master Data…</span>
+                    </div>
+                  ) : doctorDirectory.seniors.length === 0 ? (
+                    <div className="p-3.5 rounded-xl border border-dashed border-[var(--color-line)] bg-[var(--color-surface)] text-center space-y-1">
+                      <p className="text-xs font-semibold text-[var(--color-ink)]">No registered Senior Doctors</p>
+                      <p className="text-[11px] text-[var(--color-muted)]">
+                        Active Senior Doctors approved in Master Data will appear here automatically.
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="relative min-w-0">
+                        <select
+                          id="ct-senior"
+                          required
+                          value={selectedSeniorUid}
+                          onChange={(e) => {
+                            setSelectedSeniorUid(e.target.value);
+                            setJuniorFilterBySenior(false);
+                          }}
+                          className="w-full max-w-full min-w-0 appearance-none truncate min-h-[44px] pl-3.5 pr-10 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] text-sm text-[var(--color-ink)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]"
+                        >
+                          <option value="">Select supervising Senior Doctor…</option>
+                          {doctorDirectory.seniors.map((d) => (
+                            <option key={d.uid} value={d.uid}>
+                              {d.name} — Senior Doctor ({d.specialization})
+                            </option>
+                          ))}
+                        </select>
+                        <ChevronDown
+                          size={16}
+                          aria-hidden="true"
+                          className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[var(--color-muted)]"
+                        />
+                      </div>
+
+                      {/* Senior → Junior Doctor Hierarchy View */}
+                      <div className="space-y-2">
+                        {doctorDirectory.seniors.map((sr) => {
+                          const assignedJuniors = associatedJuniorsBySeniorId[sr.uid] || [];
+                          const isSelected = selectedSeniorUid === sr.uid;
+                          const isExpanded = expandedSeniorUid === sr.uid;
+                          return (
+                            <div
+                              key={sr.uid}
+                              className={`rounded-xl border transition-colors ${
+                                isSelected
+                                  ? 'border-[var(--color-primary)] bg-[var(--color-primary-subtle)]/40'
+                                  : 'border-[var(--color-line)] bg-[var(--color-surface)]'
+                              }`}
+                            >
+                              <div className="p-2.5 flex flex-wrap items-center justify-between gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedSeniorUid(sr.uid);
+                                    setJuniorFilterBySenior(false);
+                                  }}
+                                  className="min-w-0 flex-1 text-left"
+                                >
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-xs font-semibold text-[var(--color-ink)] truncate">
+                                      {sr.name}
+                                    </span>
+                                    <span className="px-1.5 py-0.5 rounded-md bg-[var(--color-primary-subtle)] text-[var(--color-primary)] text-[10px] font-semibold">
+                                      Senior Doctor
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] text-[var(--color-muted)] truncate mt-0.5">
+                                    {sr.specialization}{sr.hospitalName ? ` · ${sr.hospitalName}` : ''}
+                                  </p>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  aria-expanded={isExpanded}
+                                  onClick={() => setExpandedSeniorUid(isExpanded ? null : sr.uid)}
+                                  className="min-h-[36px] px-2.5 rounded-lg border border-[var(--color-line)] bg-[var(--color-surface)] hover:border-[var(--color-primary)] text-[11px] font-medium text-[var(--color-primary)] inline-flex items-center gap-1 shrink-0"
+                                >
+                                  <Users size={12} aria-hidden="true" />
+                                  <span>Junior Doctors ({assignedJuniors.length})</span>
+                                  <ChevronDown
+                                    size={12}
+                                    aria-hidden="true"
+                                    className={`transition-transform ${isExpanded ? 'rotate-180' : ''}`}
+                                  />
+                                </button>
+                              </div>
+
+                              {isExpanded && (
+                                <div className="px-2.5 pb-2.5 pt-2 border-t border-[var(--color-line)] space-y-1.5">
+                                  {assignedJuniors.length === 0 ? (
+                                    <p className="text-[11px] text-[var(--color-muted)] italic py-1 px-1">
+                                      No Junior Doctors are assigned under {sr.name} yet.
+                                    </p>
+                                  ) : (
+                                    assignedJuniors.map(({ doctor: jr, source }) => {
+                                      const jrActive =
+                                        selectedSeniorUid === sr.uid && selectedJuniorUid === jr.uid;
+                                      return (
+                                        <div
+                                          key={jr.uid}
+                                          className="p-2 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-line)] flex items-center justify-between gap-2"
+                                        >
+                                          <div className="min-w-0">
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                              <span className="text-xs font-semibold text-[var(--color-ink)] truncate">
+                                                {jr.name}
+                                              </span>
+                                              <span className="px-1.5 py-0.5 rounded bg-[var(--color-surface)] border border-[var(--color-line)] text-[var(--color-muted)] text-[10px] font-semibold">
+                                                Junior Doctor
+                                              </span>
+                                            </div>
+                                            <p className="text-[10px] text-[var(--color-muted)] truncate mt-0.5">
+                                              {jr.specialization} · {source === 'assigned' ? 'Assigned in Master Data' : 'Linked in Care Team'}
+                                            </p>
+                                          </div>
+                                          {portalRole !== 'junior_resident' && (
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setSelectedSeniorUid(sr.uid);
+                                                setSelectedJuniorUid(jr.uid);
+                                              }}
+                                              className={`min-h-[32px] px-2.5 rounded-lg text-[10px] font-semibold shrink-0 transition-colors ${
+                                                jrActive
+                                                  ? 'bg-[var(--color-primary)] text-white'
+                                                  : 'border border-[var(--color-line)] bg-[var(--color-surface)] text-[var(--color-primary)] hover:border-[var(--color-primary)]'
+                                              }`}
+                                            >
+                                              {jrActive ? 'Selected' : 'Select Pair'}
+                                            </button>
+                                          )}
+                                        </div>
+                                      );
+                                    })
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
+                </section>
               )}
 
               {portalRole !== 'junior_resident' && (
-                <div className="min-w-0">
-                  <label htmlFor="ct-junior" className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-muted)] block mb-1.5">
-                    Junior Doctor (Optional)
-                  </label>
-                  <div className="relative min-w-0">
-                    <select
-                      id="ct-junior"
-                      value={selectedJuniorUid}
-                      onChange={(e) => setSelectedJuniorUid(e.target.value)}
-                      className="w-full max-w-full min-w-0 appearance-none truncate min-h-[44px] pl-3.5 pr-10 rounded-xl border border-[var(--color-line)] bg-[var(--color-bg)] text-sm text-[var(--color-ink)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]"
+                <section aria-labelledby="ct-junior-label" className="p-3.5 rounded-2xl bg-[var(--color-bg)] border border-[var(--color-line)] space-y-2.5 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label
+                      id="ct-junior-label"
+                      htmlFor="ct-junior"
+                      className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-muted)]"
                     >
-                      <option value="">None (Patient + Senior Doctor only)</option>
-                      {doctorCandidates.juniors.map((d) => (
-                        <option key={d.uid} value={d.uid}>
-                          {d.name} ({d.detail})
-                        </option>
-                      ))}
-                    </select>
-                    <ChevronDown
-                      size={16}
-                      aria-hidden="true"
-                      className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[var(--color-muted)]"
-                    />
+                      Junior Doctor (Optional)
+                    </label>
+                    <span className="px-2 py-0.5 rounded-full bg-[var(--color-surface-subtle)] border border-[var(--color-line)] text-[var(--color-muted)] text-[10px] font-semibold tabular-nums">
+                      {doctorDirectoryLoading ? 'Syncing…' : `${doctorDirectory.juniors.length} registered`}
+                    </span>
                   </div>
-                </div>
+
+                  {doctorDirectory.juniors.length === 0 ? (
+                    <div className="p-3.5 rounded-xl border border-dashed border-[var(--color-line)] bg-[var(--color-surface)] text-center space-y-1">
+                      <p className="text-xs font-semibold text-[var(--color-ink)]">No Junior Doctors registered</p>
+                      <p className="text-[11px] text-[var(--color-muted)]">
+                        This section stays empty until an approved Junior Doctor is added in Master Data.
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      {selectedSeniorUid && (
+                        <div className="inline-flex p-0.5 rounded-xl bg-[var(--color-surface-subtle)] border border-[var(--color-line)]">
+                          <button
+                            type="button"
+                            onClick={() => setJuniorFilterBySenior(false)}
+                            className={`px-2.5 py-1 rounded-lg text-[10px] font-semibold transition-colors ${
+                              !juniorFilterBySenior
+                                ? 'bg-[var(--color-primary)] text-white'
+                                : 'text-[var(--color-muted)]'
+                            }`}
+                          >
+                            All ({doctorDirectory.juniors.length})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setJuniorFilterBySenior(true)}
+                            className={`px-2.5 py-1 rounded-lg text-[10px] font-semibold transition-colors ${
+                              juniorFilterBySenior
+                                ? 'bg-[var(--color-primary)] text-white'
+                                : 'text-[var(--color-muted)]'
+                            }`}
+                          >
+                            Under Selected Senior ({(associatedJuniorsBySeniorId[selectedSeniorUid] || []).length})
+                          </button>
+                        </div>
+                      )}
+                      <div className="relative min-w-0">
+                        <select
+                          id="ct-junior"
+                          value={selectedJuniorUid}
+                          onChange={(e) => setSelectedJuniorUid(e.target.value)}
+                          className="w-full max-w-full min-w-0 appearance-none truncate min-h-[44px] pl-3.5 pr-10 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] text-sm text-[var(--color-ink)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]"
+                        >
+                          <option value="">None (Patient + Senior Doctor only)</option>
+                          {visibleJuniorCandidates.map((d) => (
+                            <option key={d.uid} value={d.uid}>
+                              {d.name} — Junior Doctor ({d.specialization})
+                              {d.assignedSeniorDoctorName ? ` · Under ${d.assignedSeniorDoctorName}` : ''}
+                            </option>
+                          ))}
+                        </select>
+                        <ChevronDown
+                          size={16}
+                          aria-hidden="true"
+                          className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[var(--color-muted)]"
+                        />
+                      </div>
+                    </>
+                  )}
+                </section>
               )}
 
               <div>

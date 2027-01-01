@@ -689,7 +689,7 @@ export function MasterAdminCommandCenter() {
 
   const [doctorModal, setDoctorModal] = useState<{ open: boolean; editing: MasterDoctorRecord | null }>({ open: false, editing: null });
   const [doctorForm, setDoctorForm] = useState({
-    fullName: '', email: '', phone: '', department: 'Cardiology', specialization: 'Cardiology', qualification: 'MBBS, MD', experienceYears: 5, hospitalName: 'Olmera Institute of Medical Sciences', licenseNumber: '', hierarchyRole: 'senior_consultant' as MasterDoctorRecord['hierarchyRole'], status: 'active' as MasterDoctorRecord['status']
+    fullName: '', email: '', phone: '', department: 'Cardiology', specialization: 'Cardiology', qualification: 'MBBS, MD', experienceYears: 5, hospitalName: 'Olmera Institute of Medical Sciences', licenseNumber: '', hierarchyRole: 'senior_consultant' as MasterDoctorRecord['hierarchyRole'], assignedSeniorDoctorId: '', status: 'active' as MasterDoctorRecord['status']
   });
 
   const [hospitalModal, setHospitalModal] = useState<{ open: boolean; editing: MasterHospitalRecord | null }>({ open: false, editing: null });
@@ -1083,7 +1083,9 @@ export function MasterAdminCommandCenter() {
                 <span className="text-[10px] font-bold uppercase tracking-wider">Hospitals</span>
               </div>
               <p className="text-2xl font-display font-semibold text-[var(--color-ink)]">{hospitals.length}</p>
-              <p className="text-xs text-[var(--color-muted)] mt-1">{hospitals.reduce((acc, h) => acc + h.totalBeds, 0)} total network beds</p>
+              <p className="text-xs text-[var(--color-muted)] mt-1">
+                {hospitals.reduce((acc, h) => acc + (Number(h.totalBeds) || 0), 0)} total network beds
+              </p>
             </div>
           </div>
 
@@ -1539,7 +1541,7 @@ export function MasterAdminCommandCenter() {
                   onClick={() => {
                     setDoctorForm({
                       fullName: '', email: '', phone: '', department: 'Cardiology', specialization: 'Cardiology', qualification: 'MBBS, MD',
-                      experienceYears: 5, hospitalName: 'Olmera Institute of Medical Sciences', licenseNumber: '', hierarchyRole: 'senior_consultant', status: 'active'
+                      experienceYears: 5, hospitalName: 'Olmera Institute of Medical Sciences', licenseNumber: '', hierarchyRole: 'senior_consultant', assignedSeniorDoctorId: '', status: 'active'
                     });
                     setDoctorModal({ open: true, editing: null });
                   }}
@@ -1650,7 +1652,7 @@ export function MasterAdminCommandCenter() {
                                     specialization: doc.specialization,
                                     qualification: doc.qualification, experienceYears: doc.experienceYears,
                                     hospitalName: doc.hospitalName, licenseNumber: doc.licenseNumber || '',
-                                    hierarchyRole: doc.hierarchyRole, status: doc.status
+                                    hierarchyRole: doc.hierarchyRole, assignedSeniorDoctorId: doc.assignedSeniorDoctorId || '', status: doc.status
                                   });
                                   setDoctorModal({ open: true, editing: doc });
                                 }}
@@ -1740,11 +1742,11 @@ export function MasterAdminCommandCenter() {
                     <td className="py-3 px-3">
                       <span className="font-mono font-bold text-[var(--color-primary)]">{h.code}</span> • {h.city}
                     </td>
-                    <td className="py-3 px-3 font-mono">{h.totalBeds} / {h.icuBeds} ICU</td>
-                    <td className="py-3 px-3">{h.contactEmail}</td>
+                    <td className="py-3 px-3 font-mono">{Number(h.totalBeds) || 0} / {Number(h.icuBeds) || 0} ICU</td>
+                    <td className="py-3 px-3">{h.contactEmail || '—'}</td>
                     <td className="py-3 px-3">
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${h.status === 'operational' ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300' : 'bg-amber-50 text-amber-800'}`}>
-                        {h.status}
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${(!h.status || h.status === 'operational') ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300' : 'bg-amber-50 text-amber-800'}`}>
+                        {h.status || 'operational'}
                       </span>
                     </td>
                     <td className="py-3 px-3 text-right">
@@ -1992,10 +1994,27 @@ export function MasterAdminCommandCenter() {
                 <input type="text" placeholder="License Number" value={doctorForm.licenseNumber} onChange={e => setDoctorForm({ ...doctorForm, licenseNumber: e.target.value })} className="p-2.5 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface-subtle)]" />
                 <input type="number" min={0} max={65} placeholder="Experience (Years)" value={doctorForm.experienceYears} onChange={e => setDoctorForm({ ...doctorForm, experienceYears: Number(e.target.value) })} className="p-2.5 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface-subtle)]" required />
                 <input type="text" placeholder="Hospital Affiliation" value={doctorForm.hospitalName} onChange={e => setDoctorForm({ ...doctorForm, hospitalName: e.target.value })} className="p-2.5 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface-subtle)]" required />
-                <select value={doctorForm.hierarchyRole} onChange={e => setDoctorForm({ ...doctorForm, hierarchyRole: e.target.value as any })} className="p-2.5 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface-subtle)]">
-                  <option value="senior_consultant">Senior Consultant</option>
-                  <option value="junior_resident">Junior Resident</option>
+                <select value={doctorForm.hierarchyRole} onChange={e => setDoctorForm({ ...doctorForm, hierarchyRole: e.target.value as any, assignedSeniorDoctorId: e.target.value === 'junior_resident' ? doctorForm.assignedSeniorDoctorId : '' })} className="p-2.5 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface-subtle)]">
+                  <option value="senior_consultant">Senior Doctor</option>
+                  <option value="junior_resident">Junior Doctor</option>
                 </select>
+                {doctorForm.hierarchyRole === 'junior_resident' && (
+                  <select
+                    value={doctorForm.assignedSeniorDoctorId}
+                    onChange={e => setDoctorForm({ ...doctorForm, assignedSeniorDoctorId: e.target.value })}
+                    className="p-2.5 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface-subtle)] sm:col-span-2"
+                    aria-label="Assign supervising Senior Doctor"
+                  >
+                    <option value="">No supervising Senior Doctor assigned yet</option>
+                    {doctors
+                      .filter(d => !d.isDeleted && d.status === 'active' && d.hierarchyRole === 'senior_consultant' && d.id !== doctorModal.editing?.id)
+                      .map(sr => (
+                        <option key={sr.id} value={sr.user_id || sr.id}>
+                          Senior Doctor: {sr.fullName} ({sr.specialization})
+                        </option>
+                      ))}
+                  </select>
+                )}
                 <select value={doctorForm.status} onChange={e => setDoctorForm({ ...doctorForm, status: e.target.value as any })} className="p-2.5 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface-subtle)] sm:col-span-2">
                   <option value="active">Active (Approved for Doctor Portal)</option>
                   <option value="pending_approval">Pending Admin Approval</option>

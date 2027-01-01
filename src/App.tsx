@@ -37,6 +37,8 @@ const DoctorProfilePage = lazy(() => import('./components/doctor/DoctorProfilePa
 const DoctorSettingsPage = lazy(() => import('./components/doctor/DoctorSettingsPage').then(m => ({ default: m.DoctorSettingsPage })));
 const HospitalAdminLogin = lazy(() => import('./components/auth/HospitalAdminLogin').then(m => ({ default: m.HospitalAdminLogin })));
 const SessionTimeoutModal = lazy(() => import('./components/auth/SessionTimeoutModal').then(m => ({ default: m.SessionTimeoutModal })));
+const PrivacyPolicyPage = lazy(() => import('./components/PrivacyPolicyPage').then(m => ({ default: m.PrivacyPolicyPage })));
+const TermsOfServicePage = lazy(() => import('./components/TermsOfServicePage').then(m => ({ default: m.TermsOfServicePage })));
 const DiagnosticLabPortal = lazy(() => import('./components/clinical/DiagnosticLabPortal').then(m => ({ default: m.DiagnosticLabPortal })));
 const PharmacyPartnerPortal = lazy(() => import('./components/clinical/PharmacyPartnerPortal').then(m => ({ default: m.PharmacyPartnerPortal })));
 const NearbyHealthcareDiscovery = lazy(() => import('./components/location/NearbyHealthcareDiscovery').then(m => ({ default: m.NearbyHealthcareDiscovery })));
@@ -94,7 +96,7 @@ function PlaceholderView({ title }: { title: string }) {
   );
 }
 
-type PublicView = 'landing' | 'auth' | 'doctors' | 'hospitals' | 'services-contact' | 'services' | 'about-us' | 'contact-us' | 'not-found';
+type PublicView = 'landing' | 'auth' | 'doctors' | 'hospitals' | 'services-contact' | 'services' | 'about-us' | 'contact-us' | 'privacy' | 'terms' | 'not-found';
 
 function resolvePublicViewFromPath(): PublicView {
   if (typeof window === 'undefined') return 'landing';
@@ -106,7 +108,8 @@ function resolvePublicViewFromPath(): PublicView {
   if (path === '/doctors' || path.startsWith('/doctors/')) return 'doctors';
   if (path === '/hospitals' || path.startsWith('/hospitals/')) return 'hospitals';
   if (path === '/about-us' || path === '/about' || path.startsWith('/about')) return 'about-us';
-  if (path === '/privacy') return 'about-us';
+  if (path === '/privacy' || path === '/privacy-policy') return 'privacy';
+  if (path === '/terms' || path === '/terms-of-service') return 'terms';
   if (path === '/auth' || path === '/login' || path === '/admin-login') return 'auth';
   if (
     path.startsWith('/dashboard') ||
@@ -142,9 +145,31 @@ function getPathForPublicView(view: PublicView): string {
     case 'hospitals': return '/hospitals';
     case 'about-us': return '/about-us';
     case 'contact-us': return '/contact-us';
+    case 'privacy': return '/privacy';
+    case 'terms': return '/terms';
     case 'auth': return '/auth';
     case 'landing':
     default: return '/';
+  }
+}
+
+function getHomeViewForRole(role: string): View {
+  switch (role) {
+    case 'doctor': return 'doctor-portal';
+    case 'admin': return 'admin-portal';
+    case 'lab_technician': return 'lab-portal';
+    case 'pharmacist': return 'pharmacy-portal';
+    default: return 'dashboard';
+  }
+}
+
+function getHomePathForRole(role: string): string {
+  switch (role) {
+    case 'doctor': return '/doctor';
+    case 'admin': return '/admin';
+    case 'lab_technician': return '/lab';
+    case 'pharmacist': return '/pharmacy';
+    default: return '/dashboard';
   }
 }
 
@@ -157,12 +182,16 @@ function AppContent() {
     current: 'dashboard' 
   });
 
-  const navigateToPublicView = useCallback((view: PublicView, updateHistory = true) => {
+  const navigateToPublicView = useCallback((view: PublicView, updateHistory = true, replace = false) => {
     setPublicView(view);
     if (updateHistory && typeof window !== 'undefined') {
       const targetPath = getPathForPublicView(view);
       if (window.location.pathname !== targetPath) {
-        window.history.pushState({ view }, '', targetPath);
+        if (replace) {
+          window.history.replaceState({ view }, '', targetPath);
+        } else {
+          window.history.pushState({ view }, '', targetPath);
+        }
       }
     }
   }, []);
@@ -185,17 +214,16 @@ function AppContent() {
   // Handle Initial Role-Based Redirect
   useEffect(() => {
     if (!loading && user && role) {
-      const homeView =
-        role === 'doctor'
-          ? 'doctor-portal'
-          : role === 'admin'
-            ? 'admin-portal'
-            : role === 'lab_technician'
-              ? 'lab-portal'
-              : role === 'pharmacist'
-                ? 'pharmacy-portal'
-                : 'dashboard';
-      setViewState({ current: homeView as View });
+      const homeView = getHomeViewForRole(role);
+      setViewState({ current: homeView });
+      const pathLower = window.location.pathname.toLowerCase();
+      if (pathLower === '/auth' || pathLower === '/login' || pathLower === '/admin-login') {
+        const targetPath = getHomePathForRole(role);
+        setPublicView('landing');
+        if (typeof window !== 'undefined' && window.location.pathname !== targetPath) {
+          window.history.replaceState({ view: homeView }, '', targetPath);
+        }
+      }
     }
   }, [role, user, loading]);
 
@@ -302,8 +330,11 @@ function AppContent() {
             <HospitalAdminLogin 
               onSuccess={(adminProfile, sessionToken) => {
                 signInHospitalAdmin(adminProfile, sessionToken);
-                navigateToPublicView('landing');
+                setPublicView('landing');
                 setViewState({ current: 'admin-portal' });
+                if (typeof window !== 'undefined') {
+                  window.history.replaceState({ view: 'admin-portal' }, '', '/admin');
+                }
               }}
               onBackToPublic={() => navigateToPublicView('landing')}
             />
@@ -324,7 +355,7 @@ function AppContent() {
 
     if (publicView === 'doctors') {
       return (
-        <div className="min-h-screen bg-slate-50 dark:bg-slate-950 p-4 sm:p-8">
+        <div className="min-h-screen bg-[var(--color-bg)] p-4 sm:p-8">
           <main id="main-content">
             <FindDoctorPage 
               initialSpecialty={selectedPublicDepartment}
@@ -344,7 +375,7 @@ function AppContent() {
 
     if (publicView === 'hospitals') {
       return (
-        <div className="min-h-screen bg-slate-50 dark:bg-slate-950 p-4 sm:p-8">
+        <div className="min-h-screen bg-[var(--color-bg)] p-4 sm:p-8">
           <main id="main-content">
             <HospitalList 
               onBack={() => navigateToPublicView('landing')} 
@@ -354,6 +385,42 @@ function AppContent() {
               }}
             />
           </main>
+        </div>
+      );
+    }
+
+    if (publicView === 'privacy') {
+      return (
+        <div className="min-h-screen bg-[var(--color-bg)] p-4 sm:p-8">
+          <div className="max-w-7xl mx-auto">
+            <button
+              onClick={() => navigateToPublicView('landing')}
+              className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--color-muted)] hover:text-[var(--color-primary)] transition-colors mb-6 px-3.5 py-2 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] min-h-[44px]"
+            >
+              ← Back to Homepage
+            </button>
+            <main id="main-content">
+              <PrivacyPolicyPage />
+            </main>
+          </div>
+        </div>
+      );
+    }
+
+    if (publicView === 'terms') {
+      return (
+        <div className="min-h-screen bg-[var(--color-bg)] p-4 sm:p-8">
+          <div className="max-w-7xl mx-auto">
+            <button
+              onClick={() => navigateToPublicView('landing')}
+              className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--color-muted)] hover:text-[var(--color-primary)] transition-colors mb-6 px-3.5 py-2 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] min-h-[44px]"
+            >
+              ← Back to Homepage
+            </button>
+            <main id="main-content">
+              <TermsOfServicePage />
+            </main>
+          </div>
         </div>
       );
     }
@@ -421,7 +488,7 @@ function AppContent() {
           navigateToPublicView('auth');
         }}
         onNavigateToView={(view, data) => {
-          if (['doctors', 'hospitals', 'services-contact', 'services', 'about-us', 'contact-us'].includes(view)) {
+          if (['doctors', 'hospitals', 'services-contact', 'services', 'about-us', 'contact-us', 'privacy', 'terms'].includes(view)) {
             setSelectedPublicDepartment(view === 'doctors' ? data?.department : undefined);
             navigateToPublicView(view as any);
           } else {

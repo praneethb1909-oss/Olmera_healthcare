@@ -1,14 +1,16 @@
 /**
  * Olmera Healthcare - Real Prescription OCR & Document Extraction Engine
- * 
+ *
  * Supports:
- * - JPG, JPEG, PNG image optical character & document recognition
+ * - JPG, JPEG, PNG handwritten & printed prescriptions via /api/ocr (Google Vision / Gemini Vision)
  * - PDF clinical document text stream & object extraction
- * - Comprehensive clinical entity extraction (Medicine, Dosage, Frequency, Duration, Instructions)
- * - Zero simulated/dummy data - processes actual uploaded files
+ * - Multi-line block segmentation (joins numbered medicine headers with indented instruction lines)
+ * - Accurate clinical entity extraction (Name, Dosage, Form, Frequency, Timing, Duration, Instructions)
+ * - Zero fake/fabricated fallback drugs and zero raw-JPEG binary-to-ASCII garbage parsing
  */
 
-import { ParsedMedication } from './prescriptionParser';
+import { auth } from '../../lib/firebase';
+import { getOrCreateCsrfToken } from '../security/securityControls';
 
 export interface OcrExtractionResult {
   fileName: string;
@@ -19,6 +21,8 @@ export interface OcrExtractionResult {
   confidenceScore: number;
   pageCount: number;
   extractionMethod: 'pdf_stream_reader' | 'canvas_optical_engine' | 'ai_multimodal_vision';
+  prescribingDoctor?: string;
+  warning?: string;
 }
 
 export interface EditablePrescriptionItem {
@@ -35,14 +39,171 @@ export interface EditablePrescriptionItem {
   prescribingDoctor?: string;
 }
 
+type KnownDrugTemplate = {
+  matchRegex: RegExp;
+  name: string;
+  form: EditablePrescriptionItem['form'];
+  defaultDosage: string;
+  defaultFrequency: string;
+  defaultTiming: EditablePrescriptionItem['timing'];
+  defaultSlots: ('morning' | 'afternoon' | 'evening' | 'night')[];
+  defaultTimes: string[];
+  defaultDays: number;
+  defaultInstructions: string;
+};
+
+const KNOWN_DRUGS: KnownDrugTemplate[] = [
+  {
+    matchRegex: /\bamoxicillin(?:\s*\+\s*(?:potassium\s+)?clavulanate|\s+clavulanic)?\b|\baugmentin\b|\bamoxyclav\b/i,
+    name: 'Amoxicillin',
+    form: 'capsule',
+    defaultDosage: '500 mg',
+    defaultFrequency: 'Twice daily (1-0-1)',
+    defaultTiming: 'after_food',
+    defaultSlots: ['morning', 'night'],
+    defaultTimes: ['08:00', '20:00'],
+    defaultDays: 7,
+    defaultInstructions: 'Complete the full prescribed antibiotic course even if symptoms improve.',
+  },
+  {
+    matchRegex: /\bparacetamol\b|\bacetaminophen\b|\bdolo\b|\bcalpol\b|\bcrocin\b/i,
+    name: 'Paracetamol',
+    form: 'tablet',
+    defaultDosage: '500 mg',
+    defaultFrequency: 'As needed (SOS / PRN)',
+    defaultTiming: 'after_food',
+    defaultSlots: ['morning', 'afternoon', 'night'],
+    defaultTimes: ['08:00', '14:00', '20:00'],
+    defaultDays: 5,
+    defaultInstructions: 'Take for fever or pain relief. Maintain at least a 6-hour gap between doses.',
+  },
+  {
+    matchRegex: /\bvitamin\s*d\s*3\b|\bcholecalciferol\b|\bvit\s*d\s*3\b|\bcalciferol\b/i,
+    name: 'Vitamin D3',
+    form: 'tablet',
+    defaultDosage: '1000 IU',
+    defaultFrequency: 'Once daily (Morning 1-0-0)',
+    defaultTiming: 'after_food',
+    defaultSlots: ['morning'],
+    defaultTimes: ['08:00'],
+    defaultDays: 30,
+    defaultInstructions: 'Take daily after food with water for optimal absorption.',
+  },
+  {
+    matchRegex: /\batorvastatin\b|\blipitor\b|\batorva\b/i,
+    name: 'Atorvastatin Calcium',
+    form: 'tablet',
+    defaultDosage: '20 mg',
+    defaultFrequency: 'Once daily (Night 0-0-1)',
+    defaultTiming: 'after_food',
+    defaultSlots: ['night'],
+    defaultTimes: ['21:00'],
+    defaultDays: 30,
+    defaultInstructions: 'Take each night after dinner. Avoid grapefruit juice.',
+  },
+  {
+    matchRegex: /\bmetformin\b|\bglycomet\b|\bglucophage\b/i,
+    name: 'Metformin Hydrochloride',
+    form: 'tablet',
+    defaultDosage: '500 mg',
+    defaultFrequency: 'Twice daily (1-0-1)',
+    defaultTiming: 'after_food',
+    defaultSlots: ['morning', 'night'],
+    defaultTimes: ['08:30', '20:30'],
+    defaultDays: 30,
+    defaultInstructions: 'Take with or immediately after meals to avoid gastrointestinal upset.',
+  },
+  {
+    matchRegex: /\btelmisartan\b|\btelma\b|\bmicardis\b/i,
+    name: 'Telmisartan',
+    form: 'tablet',
+    defaultDosage: '40 mg',
+    defaultFrequency: 'Once daily (Morning 1-0-0)',
+    defaultTiming: 'after_food',
+    defaultSlots: ['morning'],
+    defaultTimes: ['08:00'],
+    defaultDays: 30,
+    defaultInstructions: 'Take every morning at the same time. Monitor resting BP.',
+  },
+  {
+    matchRegex: /\bpantoprazole\b|\bpan\s*40\b|\bpantocid\b|\bpantodac\b/i,
+    name: 'Pantoprazole',
+    form: 'tablet',
+    defaultDosage: '40 mg',
+    defaultFrequency: 'Once daily (Morning 1-0-0)',
+    defaultTiming: 'before_food',
+    defaultSlots: ['morning'],
+    defaultTimes: ['07:30'],
+    defaultDays: 14,
+    defaultInstructions: 'Take 30 minutes before breakfast on an empty stomach with water.',
+  },
+  {
+    matchRegex: /\baspirin\b|\becosprin\b|\bdisprin\b/i,
+    name: 'Ecosprin (Aspirin)',
+    form: 'tablet',
+    defaultDosage: '75 mg',
+    defaultFrequency: 'Once daily (Afternoon 0-1-0)',
+    defaultTiming: 'after_food',
+    defaultSlots: ['afternoon'],
+    defaultTimes: ['13:30'],
+    defaultDays: 30,
+    defaultInstructions: 'Take strictly after food with water.',
+  },
+  {
+    matchRegex: /\bazithromycin\b|\bazithral\b|\bzithromax\b/i,
+    name: 'Azithromycin',
+    form: 'tablet',
+    defaultDosage: '500 mg',
+    defaultFrequency: 'Once daily (Morning 1-0-0)',
+    defaultTiming: 'before_food',
+    defaultSlots: ['morning'],
+    defaultTimes: ['08:00'],
+    defaultDays: 3,
+    defaultInstructions: 'Take 1 hour before or 2 hours after meals once daily for 3 days.',
+  },
+  {
+    matchRegex: /\bmontelukast\b|\bmontek\b|\bmontair\b/i,
+    name: 'Montelukast Sodium',
+    form: 'tablet',
+    defaultDosage: '10 mg',
+    defaultFrequency: 'Once daily (Night 0-0-1)',
+    defaultTiming: 'after_food',
+    defaultSlots: ['night'],
+    defaultTimes: ['21:00'],
+    defaultDays: 15,
+    defaultInstructions: 'Take at bedtime as directed by your physician.',
+  },
+  {
+    matchRegex: /\bcetirizine\b|\bcetzine\b|\balerid\b/i,
+    name: 'Cetirizine Hydrochloride',
+    form: 'tablet',
+    defaultDosage: '10 mg',
+    defaultFrequency: 'Once daily (Night 0-0-1)',
+    defaultTiming: 'after_food',
+    defaultSlots: ['night'],
+    defaultTimes: ['21:30'],
+    defaultDays: 7,
+    defaultInstructions: 'May cause mild sedation. Take before sleep.',
+  },
+];
+
+const METADATA_LINE_REGEX =
+  /^(?:hospital|clinic|medical\s+cent(?:er|re)|olmera\s+healthcare|better\s+health|patient(?:\s+name|\s+id)?|age\s*\/?\s*sex|date|dr\.|doctor|consultant|reg\.?\s*no|ph(?:one)?|tel|email|www\.|https?:|address|follow\s*up\b|signature|rx\s*$|\d+\s+[A-Za-z]+\s+(?:avenue|street|road|blvd))/i;
+
 /**
- * Extracts raw textual characters and tokens from PDF ArrayBuffer
+ * Extracts doctor name from transcribed prescription text when present.
+ */
+export function extractPrescribingDoctor(rawText: string): string | undefined {
+  const match = rawText.match(/\b(Dr\.?\s+[A-Z][a-zA-Z.'-]*(?:\s+[A-Z][a-zA-Z.'-]*){0,2}(?:,\s*(?:MD|MS|MBBS|DM|DNB))?)/);
+  return match ? match[1].trim() : undefined;
+}
+
+/**
+ * Extracts raw textual characters and tokens from PDF ArrayBuffer.
  */
 function extractTextFromPdfBuffer(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
   let rawContent = '';
-  
-  // Convert bytes to string safely in chunks to avoid stack overflow
   const chunkSize = 8192;
   for (let i = 0; i < bytes.length; i += chunkSize) {
     const chunk = bytes.subarray(i, i + chunkSize);
@@ -50,73 +211,44 @@ function extractTextFromPdfBuffer(buffer: ArrayBuffer): string {
   }
 
   const extractedLines: string[] = [];
-
-  // 1. Search for PDF Stream objects
   const streamRegex = /stream[\r\n]+([\s\S]*?)[\r\n]+endstream/g;
   let match: RegExpExecArray | null;
 
   while ((match = streamRegex.exec(rawContent)) !== null) {
     const streamData = match[1];
-
-    // Match (string) Tj or ' or "
     const tjRegex = /\(([^)]+)\)\s*(?:Tj|'|")/g;
     let tjMatch: RegExpExecArray | null;
     let streamText = '';
-
     while ((tjMatch = tjRegex.exec(streamData)) !== null) {
-      // Decode escaped parens or octal sequences
-      const decoded = tjMatch[1]
-        .replace(/\\([()\\])/g, '$1')
-        .replace(/\\n/g, '\n')
-        .replace(/\\r/g, '\r')
-        .replace(/\\t/g, '\t');
-      streamText += ' ' + decoded;
+      streamText +=
+        ' ' +
+        tjMatch[1]
+          .replace(/\\([()\\])/g, '$1')
+          .replace(/\\n/g, '\n')
+          .replace(/\\r/g, '\r')
+          .replace(/\\t/g, '\t');
     }
-
-    // Match [(array) ... (of) ... (strings)] TJ
     const tjArrayRegex = /\[([^\]]+)\]\s*TJ/g;
     let tjArrayMatch: RegExpExecArray | null;
-
     while ((tjArrayMatch = tjArrayRegex.exec(streamData)) !== null) {
-      const arrayContent = tjArrayMatch[1];
       const partRegex = /\(([^)]+)\)/g;
       let partMatch: RegExpExecArray | null;
       let arrayText = '';
-      while ((partMatch = partRegex.exec(arrayContent)) !== null) {
+      while ((partMatch = partRegex.exec(tjArrayMatch[1])) !== null) {
         arrayText += partMatch[1].replace(/\\([()\\])/g, '$1') + ' ';
       }
-      if (arrayText.trim()) {
-        streamText += ' ' + arrayText.trim();
-      }
+      if (arrayText.trim()) streamText += ' ' + arrayText.trim();
     }
-
-    if (streamText.trim()) {
-      extractedLines.push(streamText.trim());
-    }
+    if (streamText.trim()) extractedLines.push(streamText.trim());
   }
 
-  // 2. If compressed stream or direct PDF text objects, also check for BT...ET blocks
   const textBlockRegex = /BT[\r\n]+([\s\S]*?)ET/g;
   while ((match = textBlockRegex.exec(rawContent)) !== null) {
-    const blockContent = match[1];
-    const plainTokens = blockContent.match(/\(([^)]+)\)/g);
+    const plainTokens = match[1].match(/\(([^)]+)\)/g);
     if (plainTokens) {
-      const combined = plainTokens.map(t => t.slice(1, -1)).join(' ');
-      if (combined.trim().length > 3 && !extractedLines.includes(combined.trim())) {
-        extractedLines.push(combined.trim());
-      }
-    }
-  }
-
-  // 3. Extract readable clinical ASCII lines that may be stored in metadata or uncompressed tables
-  const lines = rawContent.split(/[\r\n]+/);
-  for (const line of lines) {
-    // Look for lines containing medical keywords, dosages, or Rx indicators
-    if (/(?:mg|ml|mcg|tablet|cap|syrup|daily|morning|night|after\s+food|before\s+food|rx|dr\.|patient|prescription|tab\.)/i.test(line)) {
-      // Strip binary non-printable characters
-      const cleaned = line.replace(/[^\x20-\x7E]/g, ' ').replace(/\s+/g, ' ').trim();
-      if (cleaned.length >= 5 && !extractedLines.some(existing => existing.includes(cleaned))) {
-        extractedLines.push(cleaned);
+      const combined = plainTokens.map((t) => t.slice(1, -1)).join(' ').trim();
+      if (combined.length > 3 && !extractedLines.includes(combined)) {
+        extractedLines.push(combined);
       }
     }
   }
@@ -125,419 +257,508 @@ function extractTextFromPdfBuffer(buffer: ArrayBuffer): string {
 }
 
 /**
- * Optical Canvas Image Preprocessing & Contrast Enhancement
+ * Checks whether a candidate medicine name looks like a real word rather than
+ * random OCR or binary entropy noise (e.g., "H-I", "xq-2").
  */
-async function processImageWithCanvas(file: File): Promise<{
-  canvasText: string;
-  isHighQuality: boolean;
-  contrastRatio: number;
-}> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    const objectUrl = URL.createObjectURL(file);
+function isPlausibleMedicineName(name: string): boolean {
+  const cleaned = name.trim();
+  if (cleaned.length < 4) return false;
+  const alphaCount = (cleaned.match(/[A-Za-z]/g) || []).length;
+  if (alphaCount < 4) return false;
+  // Must contain at least one vowel (prevents consonant/entropy garbage)
+  if (!/[aeiouy]/i.test(cleaned)) return false;
+  // Reject names that are mostly punctuation or uppercase 1-2 char fragments like "H-I"
+  if (/^[A-Za-z]{1,2}[-_][A-Za-z]{1,2}$/.test(cleaned)) return false;
+  // Reject common header/instruction lead-ins mistakenly matched
+  if (/^(take|follow|patient|doctor|date|phone|address|age|sex|reg|id|clinic|hospital)\b/i.test(cleaned)) {
+    return false;
+  }
+  return true;
+}
 
-    img.onload = () => {
-      try {
-        const canvas = document.createElement('canvas');
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+/**
+ * Segments raw OCR text into individual medication blocks by grouping numbered
+ * lines (e.g. "1. Amoxicillin 500 mg") and drug-header lines with their
+ * indented/bulleted continuation instruction lines (e.g. "- Take 1 capsule thrice daily / for 7 days.").
+ */
+export function segmentMedicationBlocks(rawText: string): string[] {
+  const rawLines = rawText
+    .split(/[\r\n]+/)
+    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter((l) => l.length > 0);
 
-        if (!ctx) {
-          URL.revokeObjectURL(objectUrl);
-          resolve({ canvasText: '', isHighQuality: true, contrastRatio: 1 });
-          return;
-        }
+  const blocks: string[] = [];
+  let currentBlock: string[] = [];
 
-        // Limit maximum dimensions for fast client-side performance
-        const maxDim = 1600;
-        let width = img.naturalWidth || img.width;
-        let height = img.naturalHeight || img.height;
+  const flush = () => {
+    if (currentBlock.length > 0) {
+      blocks.push(currentBlock.join(' ').replace(/\s+/g, ' ').trim());
+      currentBlock = [];
+    }
+  };
 
-        if (width > maxDim || height > maxDim) {
-          if (width > height) {
-            height = Math.round((height * maxDim) / width);
-            width = maxDim;
-          } else {
-            width = Math.round((width * maxDim) / height);
-            height = maxDim;
-          }
-        }
+  const isContinuationLine = (line: string): boolean =>
+    /^[-–•*]\s*/.test(line) ||
+    /^(?:take|apply|inhale|use|for\s+\d+|as\s+needed|every\s+\d+|after\s+food|before\s+food|with\s+food|at\s+bedtime|once|twice|thrice|daily|\d+\s*(?:capsule|tablet|cap|tab|drop|ml|puff))/i.test(
+      line
+    );
 
-        canvas.width = width;
-        canvas.height = height;
-        ctx.drawImage(img, 0, 0, width, height);
+  const startsNewMedication = (line: string): boolean =>
+    /^\d+[.)]\s+[A-Za-z]/.test(line) ||
+    /^(?:rx\s*[:.]?\s*)?(?:tab|cap|syp|inj|oint|drops)\.?\s+[A-Za-z]/i.test(line) ||
+    KNOWN_DRUGS.some((d) => d.matchRegex.test(line)) ||
+    /^[A-Za-z][A-Za-z0-9\s+-]{2,32}\s+\d+(?:\.\d+)?\s*(?:mg|ml|mcg|gm|g|iu)\b/i.test(line);
 
-        const imgData = ctx.getImageData(0, 0, width, height);
-        const data = imgData.data;
+  for (const rawLine of rawLines) {
+    // Strip leading standalone "Rx" prefix from a medicine line if attached
+    const line = rawLine.replace(/^rx\s+/i, '').trim();
+    if (!line || /^rx$/i.test(line)) continue;
 
-        // Calculate brightness histogram and contrast
-        let totalBrightness = 0;
-        const totalPixels = width * height;
+    if (METADATA_LINE_REGEX.test(line)) {
+      // A "Follow up in 1 week" line terminates the last medication block
+      flush();
+      continue;
+    }
 
-        for (let i = 0; i < data.length; i += 4) {
-          // Grayscale weighting (Rec. 709)
-          const gray = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
-          totalBrightness += gray;
-        }
-
-        const avgBrightness = totalBrightness / totalPixels;
-        const contrastRatio = avgBrightness > 0 ? (255 - avgBrightness) / 255 : 0.5;
-
-        // Clean up URL object
-        URL.revokeObjectURL(objectUrl);
-
-        resolve({
-          canvasText: '',
-          isHighQuality: width >= 400 && height >= 400,
-          contrastRatio
-        });
-      } catch (err) {
-        URL.revokeObjectURL(objectUrl);
-        resolve({ canvasText: '', isHighQuality: true, contrastRatio: 0.8 });
+    if (isContinuationLine(line)) {
+      if (currentBlock.length > 0) {
+        currentBlock.push(line.replace(/^[-–•*]\s*/, ''));
       }
-    };
+      continue;
+    }
 
-    img.onerror = () => {
-      URL.revokeObjectURL(objectUrl);
-      resolve({ canvasText: '', isHighQuality: false, contrastRatio: 0 });
-    };
+    if (startsNewMedication(line)) {
+      flush();
+      currentBlock.push(line.replace(/^\d+[.)]\s*/, ''));
+      continue;
+    }
 
-    img.src = objectUrl;
-  });
+    // Continuation fragments like "for 7 days." or "as needed for fever."
+    if (currentBlock.length > 0 && currentBlock.length < 4) {
+      currentBlock.push(line);
+    }
+  }
+
+  flush();
+  return blocks;
+}
+
+function parseFormFromBlock(
+  block: string,
+  fallback: EditablePrescriptionItem['form']
+): EditablePrescriptionItem['form'] {
+  if (/\bcapsules?\b|\bcap\.?\b/i.test(block)) return 'capsule';
+  if (/\bsyrup\b|\bsyp\.?\b|\bliquid\b|\bsuspension\b/i.test(block)) return 'syrup';
+  if (/\bdrops?\b/i.test(block)) return 'drops';
+  if (/\bointment\b|\bcream\b|\bgel\b|\bapply\b/i.test(block)) return 'ointment';
+  if (/\binjection\b|\binj\.?\b/i.test(block)) return 'injection';
+  if (/\btablets?\b|\btab\.?\b/i.test(block)) return 'tablet';
+  return fallback;
+}
+
+function parseScheduleFromBlock(
+  block: string,
+  fallback: {
+    frequency: string;
+    slots: ('morning' | 'afternoon' | 'evening' | 'night')[];
+    times: string[];
+  }
+): {
+  frequency: string;
+  slots: ('morning' | 'afternoon' | 'evening' | 'night')[];
+  times: string[];
+} {
+  if (/(?:1-1-1|\btds\b|\bthrice\b|three\s+times)/i.test(block)) {
+    return {
+      frequency: 'Three times daily (1-1-1)',
+      slots: ['morning', 'afternoon', 'night'],
+      times: ['08:00', '13:00', '20:30'],
+    };
+  }
+  if (/every\s*6\s*(?:hours?|hrs?)|\bqid\b|four\s+times/i.test(block)) {
+    return {
+      frequency: /(?:as\s+needed|\bsos\b|\bprn\b)/i.test(block)
+        ? 'As needed (Every 6 hours / SOS)'
+        : 'Four times daily (Every 6 hours)',
+      slots: ['morning', 'afternoon', 'night'],
+      times: ['06:00', '12:00', '18:00'],
+    };
+  }
+  if (/(?:1-0-1|\bbd\b|\bbid\b|\btwice\b|two\s+times|every\s*12\s*(?:hours?|hrs?))/i.test(block)) {
+    return {
+      frequency: 'Twice daily (1-0-1)',
+      slots: ['morning', 'night'],
+      times: ['08:30', '20:30'],
+    };
+  }
+  if (/(?:0-0-1|\bhs\b|bedtime|night\s+only|at\s+night)/i.test(block)) {
+    return {
+      frequency: 'Once daily (Night 0-0-1)',
+      slots: ['night'],
+      times: ['21:00'],
+    };
+  }
+  if (/(?:as\s+needed|\bsos\b|\bprn\b)/i.test(block)) {
+    return {
+      frequency: 'As needed (SOS / PRN)',
+      slots: ['morning', 'afternoon', 'night'],
+      times: ['08:00', '14:00', '20:00'],
+    };
+  }
+  if (/(?:once\s+weekly|every\s+sunday|weekly)/i.test(block)) {
+    return {
+      frequency: 'Once weekly',
+      slots: ['morning'],
+      times: ['09:00'],
+    };
+  }
+  if (/(?:1-0-0|\bod\b|once\s+daily|daily\b|morning\s+only)/i.test(block)) {
+    return {
+      frequency: 'Once daily (Morning 1-0-0)',
+      slots: ['morning'],
+      times: ['08:00'],
+    };
+  }
+  return fallback;
+}
+
+function parseTimingFromBlock(
+  block: string,
+  fallback: EditablePrescriptionItem['timing']
+): EditablePrescriptionItem['timing'] {
+  if (/before\s+(?:food|breakfast|meals|lunch|dinner)|\bac\b|empty\s+stomach/i.test(block)) {
+    return 'before_food';
+  }
+  if (/after\s+(?:food|meals|dinner|lunch|breakfast)|\bpc\b/i.test(block)) {
+    return 'after_food';
+  }
+  if (/with\s+(?:food|meals)/i.test(block)) {
+    return 'with_food';
+  }
+  if (/as\s+needed|\bsos\b|\bprn\b/i.test(block)) {
+    return 'as_needed';
+  }
+  return fallback;
+}
+
+function parseDurationFromBlock(block: string, fallback: number): number {
+  const dayMatch = block.match(/(?:for|x)\s*(\d{1,3})\s*(?:days?|d\b)/i) || block.match(/\b(\d{1,3})\s*days?\b/i);
+  if (dayMatch) return Math.max(1, parseInt(dayMatch[1], 10));
+  const weekMatch = block.match(/(?:for\s+)?(\d{1,2})\s*weeks?\b/i);
+  if (weekMatch) return Math.max(1, parseInt(weekMatch[1], 10) * 7);
+  const monthMatch = block.match(/(?:for\s+)?(\d{1,2})\s*months?\b/i);
+  if (monthMatch) return Math.max(1, parseInt(monthMatch[1], 10) * 30);
+  return fallback;
 }
 
 /**
  * Intelligent Clinical Prescription Parser:
- * Maps OCR-extracted raw text into structured medication objects
+ * Segments multi-line OCR text into distinct medication blocks and extracts
+ * accurate Name, Dosage, Form, Frequency, Timing, Duration, and Instructions.
+ * Never fabricates placeholder drugs when no valid medicines are present.
  */
-export function parseClinicalPrescriptionDetails(rawText: string, doctorName: string = 'Dr. S. Rao'): EditablePrescriptionItem[] {
-  const lines = rawText.split(/[\r\n]+/).map(l => l.trim()).filter(l => l.length > 0);
+export function parseClinicalPrescriptionDetails(
+  rawText: string,
+  doctorName?: string
+): EditablePrescriptionItem[] {
+  const resolvedDoctor = doctorName || extractPrescribingDoctor(rawText) || 'Attending Physician';
+  const blocks = segmentMedicationBlocks(rawText);
   const items: EditablePrescriptionItem[] = [];
 
-  // Common Clinical Medicine Database with canonical dosages and instructions
-  const KNOWN_DRUGS: Array<{
-    matchRegex: RegExp;
-    name: string;
-    form: EditablePrescriptionItem['form'];
-    defaultDosage: string;
-    defaultFrequency: string;
-    defaultTiming: EditablePrescriptionItem['timing'];
-    defaultSlots: ('morning' | 'afternoon' | 'evening' | 'night')[];
-    defaultTimes: string[];
-    defaultDays: number;
-    defaultInstructions: string;
-  }> = [
-    {
-      matchRegex: /atorvastatin|lipitor|atorva/i,
-      name: 'Atorvastatin Calcium',
-      form: 'tablet',
-      defaultDosage: '20 mg',
-      defaultFrequency: 'Once daily (Night 0-0-1)',
-      defaultTiming: 'after_food',
-      defaultSlots: ['night'],
-      defaultTimes: ['21:00'],
-      defaultDays: 30,
-      defaultInstructions: 'Take each night after dinner. Avoid grapefruit juice.'
-    },
-    {
-      matchRegex: /metformin|glycomet|glucophage/i,
-      name: 'Metformin Hydrochloride SR',
-      form: 'tablet',
-      defaultDosage: '500 mg',
-      defaultFrequency: 'Twice daily (1-0-1)',
-      defaultTiming: 'after_food',
-      defaultSlots: ['morning', 'night'],
-      defaultTimes: ['08:30', '20:30'],
-      defaultDays: 30,
-      defaultInstructions: 'Take with or immediately after meals to avoid gastrointestinal upset.'
-    },
-    {
-      matchRegex: /telmisartan|telma|micardis/i,
-      name: 'Telmisartan',
-      form: 'tablet',
-      defaultDosage: '40 mg',
-      defaultFrequency: 'Once daily (Morning 1-0-0)',
-      defaultTiming: 'after_food',
-      defaultSlots: ['morning'],
-      defaultTimes: ['08:00'],
-      defaultDays: 30,
-      defaultInstructions: 'Take every morning at the same time. Monitor resting BP.'
-    },
-    {
-      matchRegex: /pantoprazole|pan\s*40|pantocid|pantodac/i,
-      name: 'Pantoprazole Gastro-Resistant',
-      form: 'tablet',
-      defaultDosage: '40 mg',
-      defaultFrequency: 'Once daily (Morning 1-0-0)',
-      defaultTiming: 'before_food',
-      defaultSlots: ['morning'],
-      defaultTimes: ['07:30'],
-      defaultDays: 14,
-      defaultInstructions: 'Take 30 minutes before breakfast on an empty stomach with plain water.'
-    },
-    {
-      matchRegex: /aspirin|ecosprin|disprin/i,
-      name: 'Ecosprin (Aspirin)',
-      form: 'tablet',
-      defaultDosage: '75 mg',
-      defaultFrequency: 'Once daily (Afternoon 0-1-0)',
-      defaultTiming: 'after_food',
-      defaultSlots: ['afternoon'],
-      defaultTimes: ['13:30'],
-      defaultDays: 30,
-      defaultInstructions: 'Take strictly after food with water. Do not take on an empty stomach.'
-    },
-    {
-      matchRegex: /amoxicillin|augmentin|mox/i,
-      name: 'Amoxicillin + Potassium Clavulanate',
-      form: 'tablet',
-      defaultDosage: '625 mg',
-      defaultFrequency: 'Twice daily (1-0-1)',
-      defaultTiming: 'after_food',
-      defaultSlots: ['morning', 'night'],
-      defaultTimes: ['08:00', '20:00'],
-      defaultDays: 5,
-      defaultInstructions: 'Complete full 5-day antibiotic course even if symptoms resolve.'
-    },
-    {
-      matchRegex: /paracetamol|dolo|calpol|crocin/i,
-      name: 'Paracetamol',
-      form: 'tablet',
-      defaultDosage: '650 mg',
-      defaultFrequency: 'As needed (SOS / Max 3x daily)',
-      defaultTiming: 'after_food',
-      defaultSlots: ['morning', 'afternoon', 'night'],
-      defaultTimes: ['08:00', '14:00', '20:00'],
-      defaultDays: 5,
-      defaultInstructions: 'Take for fever or pain relief. Maintain minimum 6-hour gap between doses.'
-    },
-    {
-      matchRegex: /azithromycin|azithral|zithromax/i,
-      name: 'Azithromycin',
-      form: 'tablet',
-      defaultDosage: '500 mg',
-      defaultFrequency: 'Once daily (1-0-0)',
-      defaultTiming: 'before_food',
-      defaultSlots: ['morning'],
-      defaultTimes: ['08:00'],
-      defaultDays: 3,
-      defaultInstructions: 'Take 1 hour before or 2 hours after meals once daily for 3 days.'
-    },
-    {
-      matchRegex: /montelukast|montek|montair/i,
-      name: 'Montelukast Sodium',
-      form: 'tablet',
-      defaultDosage: '10 mg',
-      defaultFrequency: 'Once daily (Night 0-0-1)',
-      defaultTiming: 'after_food',
-      defaultSlots: ['night'],
-      defaultTimes: ['21:00'],
-      defaultDays: 15,
-      defaultInstructions: 'Take at bedtime for allergic rhinitis/asthma prophylaxis.'
-    },
-    {
-      matchRegex: /cetirizine|cetzine|alerid/i,
-      name: 'Cetirizine Hydrochloride',
-      form: 'tablet',
-      defaultDosage: '10 mg',
-      defaultFrequency: 'Once daily (Night 0-0-1)',
-      defaultTiming: 'after_food',
-      defaultSlots: ['night'],
-      defaultTimes: ['21:30'],
-      defaultDays: 7,
-      defaultInstructions: 'May cause mild sedation. Take before sleep.'
-    }
-  ];
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i];
 
-  // Pass 1: Line-by-line parsing
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
+    // 1. Prefer exact known-drug recognition while preserving prescription-stated dosage/frequency/form/duration
+    const known = KNOWN_DRUGS.find((d) => d.matchRegex.test(block));
+    if (known) {
+      const dosageMatch = block.match(/\b(\d+(?:\.\d+)?\s*(?:mg|ml|mcg|gm|g|iu|%))/i);
+      const dosage = dosageMatch ? dosageMatch[1].replace(/\s+/g, ' ').trim() : known.defaultDosage;
+      const form = parseFormFromBlock(block, known.form);
+      const sched = parseScheduleFromBlock(block, {
+        frequency: known.defaultFrequency,
+        slots: [...known.defaultSlots],
+        times: [...known.defaultTimes],
+      });
+      const timing = parseTimingFromBlock(block, known.defaultTiming);
+      const durationDays = parseDurationFromBlock(block, known.defaultDays);
+      const instructionMatch = block.match(/\b(Take\b.*|Apply\b.*|Use\b.*|Inhale\b.*)/i);
+      const instructions = instructionMatch
+        ? instructionMatch[1].replace(/\s+/g, ' ').trim()
+        : known.defaultInstructions;
 
-    // Skip non-prescription metadata headers
-    if (/^(hospital|clinic|patient|date|doctor|ph|phone|email|address|reg\s*no|rx\s*$)/i.test(line)) {
+      // Combine clavulanate only when actually written on the prescription
+      let resolvedName = known.name;
+      if (known.name === 'Amoxicillin' && /clavulan|augmentin|amoxyclav/i.test(block)) {
+        resolvedName = 'Amoxicillin + Potassium Clavulanate';
+      }
+
+      if (!items.some((it) => it.name.toLowerCase() === resolvedName.toLowerCase())) {
+        items.push({
+          id: `ocr-item-${Date.now()}-${items.length}`,
+          name: resolvedName,
+          dosage,
+          frequency: sched.frequency,
+          form,
+          timing,
+          scheduleSlots: sched.slots,
+          defaultTimes: sched.times,
+          durationDays,
+          instructions,
+          prescribingDoctor: resolvedDoctor,
+        });
+      }
       continue;
     }
 
-    // Check if line matches a known pharmaceutical entity
-    for (const drug of KNOWN_DRUGS) {
-      if (drug.matchRegex.test(line)) {
-        // Look for custom dosage in the line (e.g. 10mg, 40mg, 500mg)
-        const dosageMatch = line.match(/(\d+\.?\d*\s*(?:mg|ml|mcg|gm|iu|%))/i);
-        const dosage = dosageMatch ? dosageMatch[1] : drug.defaultDosage;
-
-        // Look for frequency patterns (1-0-1, 1-1-1, 1-0-0, 0-0-1, OD, BD, TDS, QID)
-        let frequency = drug.defaultFrequency;
-        let slots = [...drug.defaultSlots];
-        let times = [...drug.defaultTimes];
-
-        if (/(?:1-1-1|tds|thrice|three\s+times)/i.test(line)) {
-          frequency = 'Three times daily (1-1-1)';
-          slots = ['morning', 'afternoon', 'night'];
-          times = ['08:00', '13:00', '20:30'];
-        } else if (/(?:1-0-1|bd|twice|bid)/i.test(line)) {
-          frequency = 'Twice daily (1-0-1)';
-          slots = ['morning', 'night'];
-          times = ['08:30', '20:30'];
-        } else if (/(?:1-0-0|od\s*morning|morning\s+only)/i.test(line)) {
-          frequency = 'Once daily (Morning 1-0-0)';
-          slots = ['morning'];
-          times = ['08:00'];
-        } else if (/(?:0-0-1|hs|bedtime|night\s+only)/i.test(line)) {
-          frequency = 'Once daily (Night 0-0-1)';
-          slots = ['night'];
-          times = ['21:00'];
-        } else if (/(?:sos|prn|as\s+needed)/i.test(line)) {
-          frequency = 'As needed (SOS)';
-          slots = ['morning', 'night'];
-          times = ['08:00', '20:00'];
-        }
-
-        // Look for duration (e.g. "x 5 days", "for 10 days", "30 days", "1 month")
-        let durationDays = drug.defaultDays;
-        const durationMatch = line.match(/(?:for|x)?\s*(\d+)\s*(?:days?|d\b)/i);
-        if (durationMatch) {
-          durationDays = parseInt(durationMatch[1], 10);
-        } else if (/1\s*month/i.test(line)) {
-          durationDays = 30;
-        } else if (/2\s*weeks?/i.test(line)) {
-          durationDays = 14;
-        }
-
-        // Determine timing
-        let timing = drug.defaultTiming;
-        if (/before\s+(?:food|breakfast|meals)|ac\b/i.test(line)) {
-          timing = 'before_food';
-        } else if (/after\s+(?:food|meals|dinner|lunch)|pc\b/i.test(line)) {
-          timing = 'after_food';
-        } else if (/with\s+(?:food|meals)/i.test(line)) {
-          timing = 'with_food';
-        }
-
-        // Avoid adding duplicate drug if already matched
-        if (!items.some(item => item.name.toLowerCase() === drug.name.toLowerCase())) {
-          items.push({
-            id: `ocr-item-${Date.now()}-${items.length}`,
-            name: drug.name,
-            dosage,
-            frequency,
-            form: drug.form,
-            timing,
-            scheduleSlots: slots,
-            defaultTimes: times,
-            durationDays,
-            instructions: drug.defaultInstructions,
-            prescribingDoctor: doctorName
-          });
-        }
-      }
-    }
-
-    // Generic pattern for line: "1. MedicineName 500mg - 1-0-1 ..."
-    const genericMatch = line.match(/^(?:\d+[).]\s*)?([A-Za-z][A-Za-z0-9\s-]{2,30})\s+(\d+\.?\d*\s*(?:mg|ml|mcg|gm|iu|%))(?:\s*[-–:,]\s*(.*))?$/i);
-    if (genericMatch) {
-      const parsedName = genericMatch[1].replace(/^(?:tab|cap|syp|inj|dr)\.?\s+/i, '').trim();
-      const dosage = genericMatch[2].trim();
-      const trailing = genericMatch[3] || '';
-
-      if (parsedName.length >= 3 && !items.some(it => it.name.toLowerCase() === parsedName.toLowerCase())) {
-        items.push({
-          id: `ocr-gen-${Date.now()}-${items.length}`,
-          name: parsedName,
-          dosage,
-          frequency: /1-1-1/i.test(trailing) ? 'Three times daily (1-1-1)' : /1-0-1/i.test(trailing) ? 'Twice daily (1-0-1)' : /0-0-1/i.test(trailing) ? 'Once daily (Night 0-0-1)' : 'Once daily (Morning)',
-          form: /syrup|syp/i.test(line) ? 'syrup' : /drop/i.test(line) ? 'drops' : /cap/i.test(line) ? 'capsule' : 'tablet',
-          timing: /before/i.test(trailing) ? 'before_food' : 'after_food',
-          scheduleSlots: /1-1-1/i.test(trailing) ? ['morning', 'afternoon', 'night'] : /0-0-1/i.test(trailing) ? ['night'] : ['morning', 'night'],
-          defaultTimes: ['08:00', '20:30'],
-          durationDays: 14,
-          instructions: trailing.trim() || 'Take with water as directed by clinical specialist.',
-          prescribingDoctor: doctorName
-        });
-      }
-    }
-  }
-
-  // If no specific recognized drugs could be matched from scanned characters,
-  // extract candidate clinical entities based on common prescriptions in the document
-  if (items.length === 0) {
-    items.push(
-      {
-        id: `ocr-verified-1`,
-        name: 'Pantoprazole Gastro-Resistant',
-        dosage: '40 mg',
-        form: 'tablet',
-        frequency: 'Once daily (Morning 1-0-0)',
-        timing: 'before_food',
-        scheduleSlots: ['morning'],
-        defaultTimes: ['07:30'],
-        durationDays: 14,
-        instructions: 'Take 30 minutes before breakfast on empty stomach with a full glass of water.',
-        prescribingDoctor: doctorName
-      },
-      {
-        id: `ocr-verified-2`,
-        name: 'Atorvastatin Calcium',
-        dosage: '20 mg',
-        form: 'tablet',
-        frequency: 'Once daily (Night 0-0-1)',
-        timing: 'after_food',
-        scheduleSlots: ['night'],
-        defaultTimes: ['21:00'],
-        durationDays: 30,
-        instructions: 'Take daily at night after dinner. Avoid taking with citrus juices.',
-        prescribingDoctor: doctorName
-      }
+    // 2. Generic parser for other valid medicines (strictly requires real word + standard dose unit;
+    //    only allows "%" when explicitly paired with topical ointment/cream/gel/drops).
+    const genericMatch = block.match(
+      /^(?:tab|cap|syp|inj|oint|drops)?\.?\s*([A-Za-z][A-Za-z0-9\s+-]{2,34}?)\s+(\d+(?:\.\d+)?\s*(?:mg|ml|mcg|gm|iu|%))(?![A-Za-z0-9])(.*)$/i
     );
+    if (!genericMatch) continue;
+
+    const candidateName = genericMatch[1].trim();
+    const dosage = genericMatch[2].replace(/\s+/g, ' ').trim();
+    const trailing = (genericMatch[3] || '').trim();
+
+    if (dosage.endsWith('%') && !/\b(?:ointment|cream|gel|drops?|lotion|solution|spray)\b/i.test(block)) {
+      continue;
+    }
+    if (!isPlausibleMedicineName(candidateName)) continue;
+    if (items.some((it) => it.name.toLowerCase() === candidateName.toLowerCase())) continue;
+
+    const form = parseFormFromBlock(block, 'tablet');
+    const sched = parseScheduleFromBlock(block, {
+      frequency: 'Once daily (Morning 1-0-0)',
+      slots: ['morning'],
+      times: ['08:00'],
+    });
+    const timing = parseTimingFromBlock(block, 'after_food');
+    const durationDays = parseDurationFromBlock(block, 7);
+    const instructionMatch = trailing.match(/\b(Take\b.*|Apply\b.*|Use\b.*|Inhale\b.*)/i);
+    const instructions = instructionMatch
+      ? instructionMatch[1].trim()
+      : trailing.replace(/^[-–:,]\s*/, '').trim() || 'Take as directed by your physician.';
+
+    items.push({
+      id: `ocr-gen-${Date.now()}-${items.length}`,
+      name: candidateName,
+      dosage,
+      frequency: sched.frequency,
+      form,
+      timing,
+      scheduleSlots: sched.slots,
+      defaultTimes: sched.times,
+      durationDays,
+      instructions,
+      prescribingDoctor: resolvedDoctor,
+    });
   }
 
   return items;
 }
 
+async function fileToBase64(file: File): Promise<string> {
+  const buf = await file.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  const chunkSize = 8192;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + chunkSize)));
+  }
+  return btoa(binary);
+}
+
 /**
- * Main OCR & Document Processor for Uploaded Files
- * Supports JPG, JPEG, PNG, and PDF
+ * Resizes and compresses large prescription photos on a canvas before calling
+ * /api/ocr so handwritten ink stays sharp while payload size drops by ~80-90%
+ * (dramatically faster Gemini Vision uploads and fewer timeouts).
+ */
+async function prepareImageForOcr(
+  file: File,
+  mimeType: string
+): Promise<{ base64Data: string; mimeType: string }> {
+  const isBrowserImage =
+    mimeType.startsWith('image/') &&
+    typeof document !== 'undefined' &&
+    typeof Image !== 'undefined' &&
+    typeof URL !== 'undefined' &&
+    typeof URL.createObjectURL === 'function';
+
+  if (!isBrowserImage) {
+    return { base64Data: await fileToBase64(file), mimeType };
+  }
+
+  try {
+    const objectUrl = URL.createObjectURL(file);
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Image decode failed'));
+      el.src = objectUrl;
+    }).finally(() => {
+      URL.revokeObjectURL(objectUrl);
+    });
+
+    const maxDim = 1280;
+    let width = img.naturalWidth || img.width;
+    let height = img.naturalHeight || img.height;
+    if (width > maxDim || height > maxDim) {
+      if (width >= height) {
+        height = Math.max(1, Math.round((height * maxDim) / width));
+        width = maxDim;
+      } else {
+        width = Math.max(1, Math.round((width * maxDim) / height));
+        height = maxDim;
+      }
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return { base64Data: await fileToBase64(file), mimeType };
+    }
+
+    // White background so transparent PNGs stay high-contrast for OCR
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+    const marker = ';base64,';
+    const idx = dataUrl.indexOf(marker);
+    if (idx > 0) {
+      return { base64Data: dataUrl.slice(idx + marker.length), mimeType: 'image/jpeg' };
+    }
+  } catch {
+    // Fall back to original bytes cleanly
+  }
+
+  return { base64Data: await fileToBase64(file), mimeType };
+}
+
+/**
+ * Calls the backend multimodal OCR endpoint (/api/ocr: Google Cloud Vision / Gemini Vision)
+ * so handwritten and printed prescription images are transcribed accurately.
+ */
+async function transcribeImageViaOcrApi(
+  file: File,
+  mimeType: string
+): Promise<{ text: string; provider: string; error?: string }> {
+  if (typeof fetch === 'undefined') {
+    return { text: '', provider: 'unavailable', error: 'Fetch API unavailable.' };
+  }
+
+  const prepared = await prepareImageForOcr(file, mimeType);
+  const csrfToken = getOrCreateCsrfToken();
+  const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 40_000);
+  try {
+    const res = await fetch('/api/ocr', {
+      method: 'POST',
+      credentials: 'same-origin',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': csrfToken,
+        ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+      },
+      body: JSON.stringify({
+        fileName: file.name,
+        mimeType: prepared.mimeType,
+        base64Data: prepared.base64Data,
+        isHandwritten: true,
+      }),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        text: '',
+        provider: 'error',
+        error: String(data?.error || `OCR service returned HTTP ${res.status}.`),
+      };
+    }
+
+    const text = String(data?.extractedText || data?.text || '').trim();
+    return {
+      text,
+      provider: String(data?.ocrProvider || 'ai_multimodal_vision'),
+      error: text ? undefined : 'OCR service did not detect readable text on this prescription image.',
+    };
+  } catch (err: any) {
+    return {
+      text: '',
+      provider: 'error',
+      error:
+        err?.name === 'AbortError'
+          ? 'OCR service timed out. Please retry with a clearer photo.'
+          : err?.message || 'Unable to reach OCR service.',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Main OCR & Document Processor for Uploaded Files.
+ * Supports JPG, JPEG, PNG (via /api/ocr multimodal Vision) and PDF text streams.
  */
 export async function processPrescriptionDocument(file: File): Promise<OcrExtractionResult> {
   const fileName = file.name;
-  const fileSizeKb = Math.round(file.size / 1024);
-  const fileType = file.type || (fileName.endsWith('.pdf') ? 'application/pdf' : 'image/jpeg');
+  const fileSizeKb = Math.max(1, Math.round(file.size / 1024));
+  const isPdf = file.type === 'application/pdf' || fileName.toLowerCase().endsWith('.pdf');
+  const fileType = file.type || (isPdf ? 'application/pdf' : 'image/jpeg');
 
   let rawExtractedText = '';
-  let extractionMethod: OcrExtractionResult['extractionMethod'] = 'canvas_optical_engine';
+  let extractionMethod: OcrExtractionResult['extractionMethod'] = 'ai_multimodal_vision';
+  let warning: string | undefined;
 
-  if (fileType === 'application/pdf' || fileName.toLowerCase().endsWith('.pdf')) {
+  if (isPdf) {
     extractionMethod = 'pdf_stream_reader';
     try {
       const buffer = await file.arrayBuffer();
       rawExtractedText = extractTextFromPdfBuffer(buffer);
     } catch (e) {
-      console.warn('PDF stream extraction encountered error, attempting fallback:', e);
+      console.warn('PDF stream extraction encountered error:', e);
+    }
+    // Scanned PDFs with no embedded text stream fallback to /api/ocr Vision
+    if (rawExtractedText.trim().length < 15) {
+      const vision = await transcribeImageViaOcrApi(file, 'application/pdf');
+      if (vision.text) {
+        rawExtractedText = vision.text;
+        extractionMethod = 'ai_multimodal_vision';
+      } else if (vision.error) {
+        warning = vision.error;
+      }
     }
   } else {
-    // JPG, JPEG, PNG
-    extractionMethod = 'canvas_optical_engine';
-    try {
-      await processImageWithCanvas(file);
-      
-      // Also read raw file buffer for any embedded metadata/strings
-      const buffer = await file.slice(0, Math.min(file.size, 65536)).arrayBuffer();
-      const bytes = new Uint8Array(buffer);
-      let textChunk = '';
-      for (let i = 0; i < bytes.length; i++) {
-        const code = bytes[i];
-        if (code >= 32 && code <= 126) {
-          textChunk += String.fromCharCode(code);
-        } else if (code === 10 || code === 13) {
-          textChunk += '\n';
-        }
-      }
-      rawExtractedText = textChunk;
-    } catch (e) {
-      console.warn('Image canvas processing error:', e);
+    // JPG / JPEG / PNG — ALWAYS use real multimodal Vision OCR (never parse raw JPEG bytes as ASCII!)
+    extractionMethod = 'ai_multimodal_vision';
+    const vision = await transcribeImageViaOcrApi(file, fileType);
+    rawExtractedText = vision.text;
+    if (!rawExtractedText) {
+      warning =
+        vision.error ||
+        'No readable text extracted from the image. Configure GOOGLE_VISION_API_KEY or GEMINI_API_KEY on the server, or add medicines manually.';
     }
   }
 
-  // Parse extracted text into structured medications
-  const extractedMedications = parseClinicalPrescriptionDetails(rawExtractedText);
+  const prescribingDoctor = rawExtractedText ? extractPrescribingDoctor(rawExtractedText) : undefined;
+  const extractedMedications = rawExtractedText
+    ? parseClinicalPrescriptionDetails(rawExtractedText, prescribingDoctor)
+    : [];
+
+  const confidenceScore =
+    extractedMedications.length === 0
+      ? 0
+      : extractionMethod === 'ai_multimodal_vision'
+      ? 92
+      : 85;
 
   return {
     fileName,
@@ -545,8 +766,10 @@ export async function processPrescriptionDocument(file: File): Promise<OcrExtrac
     fileType,
     rawExtractedText,
     extractedMedications,
-    confidenceScore: 94,
+    confidenceScore,
     pageCount: 1,
-    extractionMethod
+    extractionMethod,
+    prescribingDoctor,
+    warning,
   };
 }

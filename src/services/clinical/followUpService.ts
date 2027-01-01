@@ -53,73 +53,7 @@ export class FollowUpService {
       console.warn('Follow up parse error:', e);
     }
 
-    const defaultCases: FollowUpCase[] = [
-      {
-        id: 'rec-01',
-        patientId: 'demo-patient-uid',
-        patientName: 'Priya Sharma',
-        patientPhone: '+91 94401 23456',
-        patientEmail: 'priya.sharma@example.com',
-        attendingDoctorId: 'doc-01',
-        attendingDoctorName: 'Dr. A Suresh',
-        hospitalId: 'hosp-01',
-        hospitalName: 'Olmera Super Specialty Care',
-        primaryCondition: 'Type 2 Diabetes & Moderate Hypertension',
-        recommendedDate: new Date(Date.now() - 5 * 86400000).toISOString().split('T')[0],
-        lastVisitDate: new Date(Date.now() - 35 * 86400000).toISOString().split('T')[0],
-        riskScore: 78,
-        riskFactors: ['Systolic BP > 140 mmHg', 'Missed refill interval', 'Fasting Sugar > 130 mg/dL'],
-        recallLogs: [
-          {
-            id: 'log-1',
-            channel: 'whatsapp',
-            dispatchedAt: new Date(Date.now() - 2 * 86400000).toISOString(),
-            status: 'sent',
-            notes: 'Automated 30-day glycemic check reminder'
-          }
-        ],
-        urgency: 'high_priority',
-        notificationStatus: 'sent'
-      },
-      {
-        id: 'rec-02',
-        patientId: 'p-002',
-        patientName: 'K. Venkat Rao',
-        patientPhone: '+91 98480 12345',
-        patientEmail: 'venkat.k@gmail.com',
-        attendingDoctorId: 'doc-02',
-        attendingDoctorName: 'Dr. Ravi Kumar Gurugubelli',
-        hospitalId: 'hosp-01',
-        hospitalName: 'Apollo Hospital',
-        primaryCondition: 'Post-CABG Cardiac Rehabilitation',
-        recommendedDate: new Date(Date.now() - 8 * 86400000).toISOString().split('T')[0],
-        lastVisitDate: new Date(Date.now() - 38 * 86400000).toISOString().split('T')[0],
-        riskScore: 88,
-        riskFactors: ['Cardiac surgery within 6 months', 'Post-prandial fluctuations', 'Overdue consult by 8 days'],
-        recallLogs: [],
-        urgency: 'high_priority',
-        notificationStatus: 'pending_dispatch'
-      },
-      {
-        id: 'rec-03',
-        patientId: 'p-003',
-        patientName: 'Sunitha Patel',
-        patientPhone: '+91 91234 56789',
-        patientEmail: 'sunitha.p@gmail.com',
-        attendingDoctorId: 'doc-03',
-        attendingDoctorName: 'Dr. Anita Tripathy',
-        hospitalId: 'hosp-02',
-        hospitalName: 'Care Hospital',
-        primaryCondition: 'Pediatric Asthma Maintenance',
-        recommendedDate: new Date(Date.now() + 4 * 86400000).toISOString().split('T')[0],
-        lastVisitDate: new Date(Date.now() - 17 * 86400000).toISOString().split('T')[0],
-        riskScore: 38,
-        riskFactors: ['Seasonal allergen change alert'],
-        recallLogs: [],
-        urgency: 'routine',
-        notificationStatus: 'pending_dispatch'
-      }
-    ];
+    const defaultCases: FollowUpCase[] = [];
 
     if (typeof localStorage === 'undefined') {
       memoryStore = defaultCases;

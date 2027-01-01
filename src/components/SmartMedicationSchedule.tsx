@@ -1,13 +1,13 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
-import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { addDoc, collection, onSnapshot, query, where } from 'firebase/firestore';
 import { db, isFirebaseConfigured } from '../lib/firebase';
 import {
   Pill, Clock, Calendar, CheckCircle2, XCircle, AlertTriangle,
   Camera, Plus, Shield,
-  FileText, Trash2, AlertCircle, FileUp, Award, Bell, Lock, Unlock, Settings, RotateCcw
+  FileText, Trash2, AlertCircle, FileUp, Award, Bell, Lock, Unlock, Settings, RotateCcw, Coins, Check
 } from 'lucide-react';
 import {
-  parsePrescriptionText, checkDrugInteractions,
+  checkDrugInteractions,
   ParsedMedication
 } from '../services/ai/prescriptionParser';
 import {
@@ -33,6 +33,9 @@ import {
   getDoseTimeWindows,
   getIntakeLogs,
   getLocalDateKey,
+  getMedicationDaysRemaining,
+  isMedicationActive,
+  publishApprovedPrescription,
   recordMedicationIntake,
   resetDoseTimeWindows,
   saveDoseTimeWindows,
@@ -42,9 +45,7 @@ import {
 export function SmartMedicationSchedule() {
   const { user } = useAuth();
   const [pharmacyOrders, setPharmacyOrders] = useState<PharmacyOrder[]>([]);
-  const [medications, setMedications] = useState<ParsedMedication[]>(() => {
-    return parsePrescriptionText(''); // Default calibrated medications until Firestore loads
-  });
+  const [medications, setMedications] = useState<ParsedMedication[]>([]);
 
   useEffect(() => {
     if (!user?.uid) return;
@@ -59,9 +60,7 @@ export function SmartMedicationSchedule() {
     const pid = user?.uid;
     const loadLocalApproved = () => {
       const localApproved = getApprovedPrescriptionsForPatient(pid).flatMap((r) => r.medications);
-      if (localApproved.length > 0) {
-        setMedications(localApproved);
-      }
+      setMedications(localApproved);
     };
     loadLocalApproved();
     const unsubLocal = subscribeMedicationSync(() => {
@@ -77,12 +76,13 @@ export function SmartMedicationSchedule() {
     const unsubSnap = onSnapshot(
       q,
       (snap) => {
-        if (snap.empty) return;
         const mapped: ParsedMedication[] = [];
         snap.docs.forEach((docSnap) => {
           const data = docSnap.data();
           if (data.status === 'cancelled') return;
-          if (data.doctor_approved === false) return;
+          // Hide only prescriptions that are explicitly unapproved, unless the
+          // patient verified them through the OCR review flow.
+          if (data.doctor_approved === false && data.user_verified !== true) return;
           const drName = data.doctor_name || data.approved_by || 'Attending Physician';
           const createdDate = data.created_at ? String(data.created_at).slice(0, 10) : undefined;
           const items = Array.isArray(data.items) ? data.items : [];
@@ -164,7 +164,7 @@ export function SmartMedicationSchedule() {
             merged[idx] = m;
           }
         }
-        if (merged.length > 0) setMedications(merged);
+        setMedications(merged);
       },
       (err) => {
         console.warn('[SmartMedicationSchedule] Firestore prescriptions listener fallback:', err);
@@ -208,9 +208,16 @@ export function SmartMedicationSchedule() {
     return getIntakeLogs(patientId);
   }, [patientId, syncTick]);
 
+  const activeMedications = useMemo(
+    () => medications.filter((m) => isMedicationActive(m, clockNow)),
+    [medications, clockNow]
+  );
+
+  const closedCourseCount = medications.length - activeMedications.length;
+
   const dualReminders = useMemo(
-    () => evaluateDualReminders(medications, intakeLogs, clockNow, doseWindows),
-    [medications, intakeLogs, clockNow, doseWindows]
+    () => evaluateDualReminders(activeMedications, intakeLogs, clockNow, doseWindows),
+    [activeMedications, intakeLogs, clockNow, doseWindows]
   );
 
   const slotWindowStatus = useMemo(
@@ -223,8 +230,8 @@ export function SmartMedicationSchedule() {
   );
 
   const scheduledDoseCount = useMemo(
-    () => countScheduledDoses(medications, 'all'),
-    [medications]
+    () => countScheduledDoses(activeMedications, 'all'),
+    [activeMedications]
   );
 
   const pointsHistory = useMemo(() => {
@@ -233,8 +240,8 @@ export function SmartMedicationSchedule() {
   }, [patientId, scheduledDoseCount, syncTick]);
 
   const periodCompletion = useMemo(
-    () => computePeriodCompletion(medications, intakeLogs, activeSlot, todayKey),
-    [medications, intakeLogs, activeSlot, todayKey]
+    () => computePeriodCompletion(activeMedications, intakeLogs, activeSlot, todayKey),
+    [activeMedications, intakeLogs, activeSlot, todayKey]
   );
 
   const logForMedSlot = (medId: string, slot: DoseSlot): MedicationIntakeLog | undefined =>
@@ -310,7 +317,11 @@ export function SmartMedicationSchedule() {
           : `Marked ${med.name} (${slot}) as missed • 0 points.`
       );
     } catch (err) {
-      setWindowError(err instanceof Error ? err.message : 'This dose window is currently locked.');
+      // Re-sync in case a concurrent tab or race condition already recorded this dose
+      setSyncTick((t) => t + 1);
+      setWindowError(
+        err instanceof Error ? err.message : 'Unable to log this medication dose right now.'
+      );
     }
   };
 
@@ -436,8 +447,8 @@ export function SmartMedicationSchedule() {
     setReviewItems(prev => [...prev, newItem]);
   };
 
-  // MANDATORY USER APPROVAL GATE
-  const handleApprovePrescription = () => {
+  // MANDATORY USER APPROVAL GATE — persists permanently to Firestore + local sync cache
+  const handleApprovePrescription = async () => {
     if (reviewItems.length === 0) {
       alert('Please add at least one medication before approving.');
       return;
@@ -450,9 +461,57 @@ export function SmartMedicationSchedule() {
       return;
     }
 
-    // Convert reviewed items into ParsedMedication format and append to schedule
+    const timestamp = new Date().toISOString();
+    const todayIso = timestamp.slice(0, 10);
+    const doctorName =
+      ocrResult?.prescribingDoctor ||
+      reviewItems[0]?.prescribingDoctor ||
+      'Verified Specialist';
+
+    let rxId = `ocr-rx-${Date.now()}`;
+    const formattedItems = reviewItems.map((item, idx) => ({
+      id: item.id || `item-${idx}`,
+      medicineName: item.name.trim(),
+      dosage: item.dosage.trim(),
+      frequency: item.frequency,
+      duration: `${item.durationDays || 7} days`,
+      instructions: item.instructions.trim(),
+      timing: item.timing,
+    }));
+
+    // 1. Persist permanently to Firestore so medicines survive refresh, logout, and login
+    let savedRemotely = false;
+    if (user?.uid && isFirebaseConfigured) {
+      try {
+        const docRef = await addDoc(collection(db, 'prescriptions'), {
+          patient_id: user.uid,
+          doctor_id: 'ocr_verified',
+          doctor_name: doctorName,
+          items: formattedItems,
+          medications: formattedItems.map((i) => i.medicineName).join(', '),
+          dosage: formattedItems.map((i) => i.dosage).join(', '),
+          duration: formattedItems.map((i) => i.duration).join(', '),
+          instructions: formattedItems.map((i) => i.instructions).join(' | '),
+          // OCR-uploaded prescriptions are verified by the patient through the
+          // review flow, not approved by a doctor.
+          doctor_approved: false,
+          user_verified: true,
+          approved_by: doctorName,
+          approved_at: timestamp,
+          created_at: timestamp,
+          status: 'active',
+          source: 'ocr_upload',
+        });
+        rxId = docRef.id;
+        savedRemotely = true;
+      } catch (err) {
+        console.warn('[SmartMedicationSchedule] Firestore OCR prescription save failed, saving locally:', err);
+      }
+    }
+
+    // 2. Convert reviewed items into ParsedMedication format using stable persistent IDs
     const newMeds: ParsedMedication[] = reviewItems.map((item, idx) => ({
-      id: `approved-${Date.now()}-${idx}`,
+      id: `${rxId}-${item.id || idx}`,
       name: item.name.trim(),
       dosage: item.dosage.trim(),
       form: item.form,
@@ -462,12 +521,34 @@ export function SmartMedicationSchedule() {
       defaultTimes: item.defaultTimes,
       durationDays: item.durationDays,
       instructions: item.instructions.trim(),
-      prescribingDoctor: item.prescribingDoctor || 'Verified Specialist',
-      prescribedDate: new Date().toISOString().split('T')[0]
+      prescribingDoctor: item.prescribingDoctor || doctorName,
+      prescribedDate: todayIso,
     }));
 
-    setMedications(prev => [...prev, ...newMeds]);
-    setApprovalNotice(`Successfully approved and added ${newMeds.length} prescription medications to your daily schedule.`);
+    // 3. Publish to persistent local cache & broadcast real-time sync to Dashboard & tabs
+    publishApprovedPrescription({
+      id: rxId,
+      patientId,
+      doctorId: 'ocr_verified',
+      doctorName,
+      approvedAt: timestamp,
+      approvedBy: doctorName,
+      medications: newMeds,
+    });
+
+    setMedications((prev) => {
+      const next = [...prev];
+      for (const m of newMeds) {
+        if (!next.some((x) => x.id === m.id)) next.push(m);
+      }
+      return next;
+    });
+    setSyncTick((t) => t + 1);
+    setApprovalNotice(
+      savedRemotely
+        ? `Saved ${newMeds.length} medicine${newMeds.length > 1 ? 's' : ''} permanently to your account and daily schedule.`
+        : `Saved ${newMeds.length} medicine${newMeds.length > 1 ? 's' : ''} to your daily schedule.`
+    );
 
     // Reset modal state
     handleCloseModal();
@@ -492,7 +573,7 @@ export function SmartMedicationSchedule() {
     setCurrentStep('upload');
   };
 
-  const filteredMeds = medications.filter(med => {
+  const filteredMeds = activeMedications.filter(med => {
     if (activeSlot === 'all') return true;
     return med.scheduleSlots.includes(activeSlot);
   });
@@ -540,10 +621,15 @@ export function SmartMedicationSchedule() {
             <p className="text-sm font-semibold text-[var(--color-ink)]">
               {adherenceStats.taken} of {adherenceStats.total} Doses Confirmed
             </p>
-            <p className="text-xs font-semibold text-[var(--color-primary)] mt-0.5 tabular-nums inline-flex items-center gap-1">
-              <Award size={13} />
-              {pointsHistory.todayRecord.totalPoints} pts today • {pointsHistory.totalLifetimePoints} total pts
+            <p className="text-xs font-semibold text-[var(--color-primary)] mt-0.5 tabular-nums inline-flex items-center gap-1.5">
+              <Coins size={14} className="text-amber-500 shrink-0" aria-hidden="true" />
+              <span>{pointsHistory.todayRecord.totalPoints} pts today • {pointsHistory.totalLifetimePoints} total coins</span>
             </p>
+            {closedCourseCount > 0 && (
+              <p className="text-[10px] text-[var(--color-muted)] mt-0.5">
+                {closedCourseCount} completed course{closedCourseCount > 1 ? 's' : ''} closed &amp; hidden
+              </p>
+            )}
             <div className="mt-2 flex flex-wrap gap-2">
               <button
                 onClick={() => setShowPharmacyModal(true)}
@@ -996,22 +1082,39 @@ export function SmartMedicationSchedule() {
       </div>
 
       {/* Medication Cards Grid */}
+      {filteredMeds.length === 0 ? (
+        <div className="card p-8 bg-[var(--color-surface)] border border-[var(--color-line)] rounded-2xl text-center space-y-1.5">
+          <CheckCircle2 size={28} className="text-[var(--color-primary)] mx-auto" />
+          <p className="font-display font-semibold text-base text-[var(--color-ink)]">
+            No active medications for this period
+          </p>
+          <p className="text-xs text-[var(--color-muted)]">
+            {closedCourseCount > 0
+              ? `${closedCourseCount} completed medication course${closedCourseCount > 1 ? 's have' : ' has'} finished and been automatically closed.`
+              : 'Upload a prescription or wait for a doctor-approved protocol.'}
+          </p>
+        </div>
+      ) : (
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {filteredMeds.map((med) => {
           const cardSlot = resolveCardSlot(med);
           const log = logForMedSlot(med.id, cardSlot);
           const status = log?.status;
+          const isAlreadyLogged = Boolean(log);
+          const pointsClaimed = status === 'taken';
           const windowEval = slotWindowStatus[cardSlot];
+          const daysLeft = getMedicationDaysRemaining(med, clockNow);
+          const canInteract = windowEval.open && !isAlreadyLogged;
           return (
             <div
               key={med.id}
               className={`card p-5 bg-[var(--color-surface)] border rounded-2xl transition-all shadow-sm ${
-                !windowEval.open
-                  ? 'opacity-75 border-[var(--color-line)]'
-                  : status === 'taken'
-                    ? 'border-emerald-500/40 bg-emerald-50/20 dark:bg-emerald-950/10'
-                    : status === 'missed'
-                      ? 'border-rose-500/40 bg-rose-50/20 dark:bg-rose-950/10'
+                status === 'taken'
+                  ? 'border-emerald-500/40 bg-emerald-50/20 dark:bg-emerald-950/10'
+                  : status === 'missed'
+                    ? 'border-rose-500/40 bg-rose-50/20 dark:bg-rose-950/10'
+                    : !windowEval.open
+                      ? 'opacity-75 border-[var(--color-line)]'
                       : 'border-[var(--color-line)]'
               }`}
             >
@@ -1043,13 +1146,42 @@ export function SmartMedicationSchedule() {
                   </p>
                 </div>
 
-                <div className="text-right shrink-0">
+                <div className="text-right shrink-0 space-y-1">
                   <span className="text-[11px] font-mono text-[var(--color-primary)] font-semibold flex items-center gap-1 justify-end">
                     <Clock size={12} /> {windowEval.label}
                   </span>
-                  <span className="text-[10px] text-[var(--color-muted)] block mt-0.5">
-                    {med.durationDays} Days Course
+                  <span className="text-[10px] text-[var(--color-muted)] block">
+                    {daysLeft === null
+                      ? `${med.durationDays} Days Course`
+                      : daysLeft === 1
+                        ? 'Last day of course'
+                        : `${daysLeft} days left`}
                   </span>
+                  {/* Compact inline Coin + Checkbox indicator */}
+                  <div
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold ${
+                      pointsClaimed
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                        : status === 'missed'
+                          ? 'bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-300'
+                          : 'bg-[var(--color-surface-subtle)] border-[var(--color-line)] text-[var(--color-ink)]'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`w-3.5 h-3.5 rounded-[4px] border flex items-center justify-center ${
+                        pointsClaimed
+                          ? 'bg-emerald-600 border-emerald-600 text-white'
+                          : 'border-[var(--color-muted)]/60 bg-[var(--color-surface)]'
+                      }`}
+                    >
+                      {pointsClaimed && <Check size={10} strokeWidth={3} />}
+                    </span>
+                    <Coins size={12} className="text-amber-500 shrink-0" aria-hidden="true" />
+                    <span className="tabular-nums">
+                      {pointsClaimed ? '+1 pt claimed' : status === 'missed' ? '0 pt' : '+1 pt'}
+                    </span>
+                  </div>
                 </div>
               </div>
 
@@ -1059,34 +1191,36 @@ export function SmartMedicationSchedule() {
                     Logged <strong className="text-[var(--color-ink)]">{log.status === 'taken' ? 'Taken' : 'Missed'}</strong> at{' '}
                     {new Date(log.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                   </span>
-                  <span className="font-semibold text-[var(--color-primary)]">+{log.pointsEarned} pt</span>
+                  <span className="font-semibold text-[var(--color-primary)]">
+                    {log.status === 'taken' ? 'Done • Claimed once' : 'Recorded'}
+                  </span>
                 </div>
               )}
 
-              {/* Time-Bound Action Buttons: Taken (+1 pt) / Missed */}
+              {/* Time-Bound & Single-Claim Action Buttons */}
               <div className="grid grid-cols-2 gap-2 mt-4 pt-3 border-t border-[var(--color-line)] text-xs">
                 <button
                   type="button"
-                  disabled={!windowEval.open}
+                  disabled={!canInteract}
                   onClick={() => handleLogIntake(med, cardSlot, 'taken')}
-                  className={`py-2 px-3 rounded-xl font-semibold flex items-center justify-center gap-1.5 transition-all min-h-[44px] disabled:opacity-45 disabled:cursor-not-allowed ${status === 'taken'
+                  className={`py-2 px-3 rounded-xl font-semibold flex items-center justify-center gap-1.5 transition-all min-h-[44px] disabled:opacity-55 disabled:cursor-not-allowed ${status === 'taken'
                     ? 'bg-emerald-600 text-white shadow-sm'
                     : 'border border-[var(--color-line)] hover:bg-[var(--color-surface-subtle)] text-[var(--color-ink)]'
                     }`}
                 >
-                  {windowEval.open ? <CheckCircle2 size={15} /> : <Lock size={14} />}
-                  <span>Taken (+1 pt)</span>
+                  {pointsClaimed ? <CheckCircle2 size={15} /> : !windowEval.open ? <Lock size={14} /> : <Coins size={14} className="text-amber-500" />}
+                  <span>{pointsClaimed ? 'Done (+1 pt)' : 'Taken (+1 pt)'}</span>
                 </button>
                 <button
                   type="button"
-                  disabled={!windowEval.open}
+                  disabled={!canInteract}
                   onClick={() => handleLogIntake(med, cardSlot, 'missed')}
-                  className={`py-2 px-3 rounded-xl font-semibold flex items-center justify-center gap-1.5 transition-all min-h-[44px] disabled:opacity-45 disabled:cursor-not-allowed ${status === 'missed'
+                  className={`py-2 px-3 rounded-xl font-semibold flex items-center justify-center gap-1.5 transition-all min-h-[44px] disabled:opacity-55 disabled:cursor-not-allowed ${status === 'missed'
                     ? 'bg-rose-600 text-white shadow-sm'
                     : 'border border-[var(--color-line)] hover:bg-[var(--color-surface-subtle)] text-[var(--color-ink)]'
                     }`}
                 >
-                  {windowEval.open ? <XCircle size={15} /> : <Lock size={14} />}
+                  {!windowEval.open && !isAlreadyLogged ? <Lock size={14} /> : <XCircle size={15} />}
                   <span>Missed</span>
                 </button>
               </div>
@@ -1094,6 +1228,7 @@ export function SmartMedicationSchedule() {
           );
         })}
       </div>
+      )}
       </>
       )}
 
@@ -1273,6 +1408,20 @@ export function SmartMedicationSchedule() {
                         • {int.drugs[0].toUpperCase()} + {int.drugs[1].toUpperCase()}: {int.description}
                       </p>
                     ))}
+                  </div>
+                )}
+
+                {/* OCR Provider / Empty-Detection Warning */}
+                {ocrResult?.warning && (
+                  <div
+                    role="alert"
+                    className="p-3.5 bg-rose-50 dark:bg-rose-950/35 border border-rose-300 dark:border-rose-800 rounded-xl text-rose-800 dark:text-rose-200 text-xs flex items-start gap-2.5"
+                  >
+                    <AlertTriangle size={16} className="text-rose-600 shrink-0 mt-0.5" />
+                    <div>
+                      <strong>OCR Extraction Notice:</strong>
+                      <p className="mt-0.5">{ocrResult.warning}</p>
+                    </div>
                   </div>
                 )}
 

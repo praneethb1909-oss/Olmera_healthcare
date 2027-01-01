@@ -19,6 +19,8 @@ export function Footer({ setView }: FooterProps) {
   const pageLinks = [
     { label: 'About Olmera', view: 'about-us' },
     { label: 'Services & Contact', view: 'services-contact' },
+    { label: 'Privacy Policy', view: 'privacy' },
+    { label: 'Terms of Service', view: 'terms' },
   ];
 
   return (
@@ -40,9 +42,9 @@ export function Footer({ setView }: FooterProps) {
 
           {/* Quick Links */}
           <div className="space-y-3">
-            <h4 className="text-[11px] font-semibold text-[var(--color-muted)] uppercase tracking-widest font-ui">
+            <h3 className="text-[11px] font-semibold text-[var(--color-muted)] uppercase tracking-widest font-ui">
               Quick Access
-            </h4>
+            </h3>
             <ul className="space-y-2">
               {quickLinks.map((link, i) => (
                 <li key={i}>
@@ -60,9 +62,9 @@ export function Footer({ setView }: FooterProps) {
 
           {/* Pages */}
           <div className="space-y-3">
-            <h4 className="text-[11px] font-semibold text-[var(--color-muted)] uppercase tracking-widest font-ui">
+            <h3 className="text-[11px] font-semibold text-[var(--color-muted)] uppercase tracking-widest font-ui">
               Platform
-            </h4>
+            </h3>
             <ul className="space-y-2">
               {pageLinks.map((link, i) => (
                 <li key={i}>
@@ -80,9 +82,9 @@ export function Footer({ setView }: FooterProps) {
 
           {/* Contact */}
           <div className="space-y-3">
-            <h4 className="text-[11px] font-semibold text-[var(--color-muted)] uppercase tracking-widest font-ui">
+            <h3 className="text-[11px] font-semibold text-[var(--color-muted)] uppercase tracking-widest font-ui">
               Concierge Care
-            </h4>
+            </h3>
             <ul className="space-y-2.5 text-xs text-[var(--color-muted)] font-ui">
               <li className="flex items-center gap-2">
                 <Mail size={13} className="text-[var(--color-primary)] flex-shrink-0" />
@@ -101,11 +103,13 @@ export function Footer({ setView }: FooterProps) {
         </div>
 
         <div className="mt-8 pt-6 border-t border-[var(--color-line)] flex flex-col sm:flex-row items-center justify-between gap-4 text-[11px] text-[var(--color-muted)] font-ui">
-          <p>© {new Date().getFullYear()} Olmera Health. All rights reserved. Care, quietly connected.</p>
-          <div className="flex items-center gap-4">
-            <button type="button" onClick={() => setView('about-us')} className="hover:text-[var(--color-primary)] cursor-pointer">About Olmera</button>
-            <span>•</span>
-            <button type="button" onClick={() => setView('services-contact')} className="hover:text-[var(--color-primary)] cursor-pointer">Services & Contact</button>
+          <p>© {new Date().getFullYear()} Olmera Healthcare. All rights reserved. Care, quietly connected.</p>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <button type="button" onClick={() => setView('privacy')} className="hover:text-[var(--color-primary)] cursor-pointer">Privacy Policy</button>
+            <span aria-hidden="true">•</span>
+            <button type="button" onClick={() => setView('terms')} className="hover:text-[var(--color-primary)] cursor-pointer">Terms</button>
+            <span aria-hidden="true">•</span>
+            <button type="button" onClick={() => setView('services-contact')} className="hover:text-[var(--color-primary)] cursor-pointer">Services &amp; Contact</button>
           </div>
         </div>
       </div>

@@ -4,10 +4,10 @@ import { collection, query, where, getDocs, doc, getDoc, updateDoc, addDoc, limi
 import { useAuth } from '../contexts/AuthContext';
 import {
   Calendar, Clock, User, Trash2, Plus, MessageCircle, Activity, ChevronRight,
-  FileText, Receipt, ClipboardList, Pill, TestTube2, Video, Play, TrendingUp,
-  Shield, Zap, Bed, Smartphone, Phone, AlertCircle, CheckCircle2,
+  FileText, Receipt, ClipboardList, Pill, TestTube2, Video, TrendingUp,
+  Shield, Bed, Smartphone, Phone, AlertCircle, CheckCircle2,
   MoreVertical, X, Download, Share2, Bell, Sparkles, Droplets, ShieldCheck,
-  Navigation, Compass, MapPin, Search
+  Navigation, Compass, MapPin, Search, Coins
 } from 'lucide-react';
 import { Chat } from './Chat';
 import { AIPreConsultationModal } from './AIPreConsultationModal';
@@ -19,8 +19,8 @@ import { PharmacyOrderModal } from './clinical/PharmacyOrderModal';
 import { EmergencySOSModal } from './location/EmergencySOSModal';
 import { AppointmentNavigationModal } from './location/AppointmentNavigationModal';
 import { PatientLocationPreferencesModal } from './location/PatientLocationPreferencesModal';
-import { vitalsDeviceService } from '../services/clinical/vitalsDeviceService';
-import { masterAdminService, SpecialityCount, MasterDoctorRecord } from '../services/admin/masterAdminService';
+import { vitalsDeviceService, hydrateVitalsFromFirestore } from '../services/clinical/vitalsDeviceService';
+import { masterAdminService, SpecialityCount } from '../services/admin/masterAdminService';
 import { normalizeAppointmentStatus, transitionAppointmentStatus } from '../services/clinical/appointmentService';
 import { Pagination } from './common/Pagination';
 import { paginateItems } from './common/paginationUtils';
@@ -30,6 +30,7 @@ import {
   countScheduledDoses,
   getApprovedPrescriptionsForPatient,
   getDailyPointsHistory,
+  isMedicationActive,
   subscribeMedicationSync,
 } from '../services/clinical/medicationRewardsService';
 import type { ParsedMedication } from '../services/ai/prescriptionParser';
@@ -63,7 +64,6 @@ export function Dashboard({ onBookNew }: DashboardProps) {
   const [selectedAppointment, setSelectedAppointment] = useState<string | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [doctorName, setDoctorName] = useState('');
-  const [quoteIndex, setQuoteIndex] = useState(0);
   const [aiAnalysis, setAiAnalysis] = useState<string | null>(null);
   const [aiSummary, setAiSummary] = useState<string | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
@@ -82,51 +82,33 @@ export function Dashboard({ onBookNew }: DashboardProps) {
   const [showPharmacyOrderModal, setShowPharmacyOrderModal] = useState(false);
   const [extendedVitals, setExtendedVitals] = useState<any>(null);
 
-  const HEALTH_QUOTES = [
-    { te: "ఆరోగ్యమే మహాభాగ్యం.", en: "Health is the greatest wealth." },
-    { te: "మంచి ఆహారం, సరైన వ్యాయామం - ఆరోగ్యానికి మూలం.", en: "Good nutrition and regular movement form the foundation of well-being." },
-    { te: "నిద్ర లేమి అన్ని రోగాలకు కారణం.", en: "Restorative sleep is essential for vital organs and immune strength." },
-    { te: "పరిశుభ్రతే దైవం, ఆరోగ్యమే ప్రాణం.", en: "Cleanliness of body and mind sustains vital energy." },
-    { te: "The greatest wealth is health.", en: "Classical Philosophy" },
-    { te: "It is health that is real wealth and not pieces of gold and silver.", en: "Mahatma Gandhi" }
-  ];
-
   const [specialityCounts, setSpecialityCounts] = useState<SpecialityCount[]>(() =>
     masterAdminService.getSpecialityCounts()
-  );
-  const [masterDoctors, setMasterDoctors] = useState<MasterDoctorRecord[]>(() =>
-    masterAdminService.getActiveDoctors()
   );
 
   useEffect(() => {
     const syncMaster = () => {
       setSpecialityCounts(masterAdminService.getSpecialityCounts());
-      setMasterDoctors(masterAdminService.getActiveDoctors());
     };
     syncMaster();
     return masterAdminService.subscribe(syncMaster);
   }, []);
 
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setQuoteIndex((prev) => (prev + 1) % HEALTH_QUOTES.length);
-    }, 6000);
-    return () => clearInterval(timer);
-  }, [HEALTH_QUOTES.length]);
-
   const loadPatientVitals = useCallback(async () => {
-    if (!user) return;
+    if (!user) {
+      setPatientVitals(null);
+      setExtendedVitals(null);
+      return;
+    }
     try {
       const vitalsDoc = await getDoc(doc(db, 'patient_vitals', user.uid));
-      if (vitalsDoc.exists()) {
-        setPatientVitals(vitalsDoc.data());
-      }
-      const history = vitalsDeviceService.getVitalsHistory(user.uid);
-      if (history.length > 0) {
-        setExtendedVitals(history[0]);
-      }
+      setPatientVitals(vitalsDoc.exists() ? vitalsDoc.data() : null);
+      const history = await hydrateVitalsFromFirestore(user.uid);
+      setExtendedVitals(history.length > 0 ? history[0] : null);
     } catch (error) {
       console.error('Error loading patient vitals:', error);
+      const localHistory = vitalsDeviceService.getVitalsHistory(user.uid);
+      setExtendedVitals(localHistory.length > 0 ? localHistory[0] : null);
     }
   }, [user]);
 
@@ -179,7 +161,9 @@ export function Dashboard({ onBookNew }: DashboardProps) {
   const dashboardMedicationStatus = useMemo(() => {
     void medicationSyncTick;
     const pid = user?.uid || 'guest';
-    const approved = getApprovedPrescriptionsForPatient(user?.uid).flatMap((r) => r.medications);
+    const approved = getApprovedPrescriptionsForPatient(user?.uid)
+      .flatMap((r) => r.medications)
+      .filter((m) => isMedicationActive(m));
     const meds: ParsedMedication[] = approved;
     const scheduled = countScheduledDoses(meds, 'all');
     const history = getDailyPointsHistory(pid, scheduled);
@@ -440,15 +424,13 @@ export function Dashboard({ onBookNew }: DashboardProps) {
     setAnalyzing(true);
     setAiAnalysis(null);
     try {
-      await new Promise(resolve => setTimeout(resolve, 2000));
-      setAiAnalysis(`Olmera Clinical Triage Insights:
-
-1. **Initial Assessment (Triage Agent):** Categorised as Level 3 (Routine / Non-Critical).
-2. **Recommended Specialist:** General Medicine / Internal Medicine.
-3. **Action Steps:**
-   - Stay hydrated and avoid strenuous physical activity.
-   - Schedule a consultation within 24–48 hours for clinical evaluation.
-   - If severe symptoms or chest tightness occur, call 108 immediately.`);
+      const lower = symptoms.toLowerCase();
+      const redFlag = /(chest pain|shortness of breath|difficulty breathing|unconscious|stroke|slurred speech|severe bleeding|heart attack)/.test(lower);
+      setAiAnalysis(
+        redFlag
+          ? `Urgent Notice: Symptoms you described may require immediate emergency medical attention. Please dial 108 now or visit the nearest emergency department. Do not wait for an online triage response.`
+          : `Automated clinical triage is not active for this session, so we do not generate unverified diagnosis levels. To have a licensed physician review these symptoms, book a consultation or message Olmera Care Concierge.`
+      );
     } catch (error) {
       console.error('AI Analysis failed:', error);
     } finally {
@@ -459,16 +441,14 @@ export function Dashboard({ onBookNew }: DashboardProps) {
   const generateAISummary = async () => {
     setAnalyzing(true);
     try {
-      await new Promise(resolve => setTimeout(resolve, 1500));
-      setAiSummary(`Olmera Clinical Summary
-      
-Patient: ${patientName || user?.displayName || user?.email?.split('@')[0] || 'Patient'}
-UHID: OL-${(user?.uid || '8841').slice(0, 6).toUpperCase()}
-Date: ${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
-Triage Level: Standard Outpatient
-Status: Awaiting Physician Review
+      setAiSummary(`Olmera Patient Snapshot
 
-Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
+Patient: ${patientName || user?.displayName || user?.email?.split('@')[0] || 'Patient'}
+Patient ID: ${persistentPatientId || 'ID pending'}
+Date: ${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+Recorded Appointments: ${appointments.length}
+Uploaded Reports: ${medicalReports.length}
+Active Medications: ${dashboardMedicationStatus.meds.length}`);
       setShowSummaryPreview(true);
     } catch (error) {
       console.error('Failed to generate AI summary:', error);
@@ -578,21 +558,18 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
     <div className="space-y-6 lg:space-y-8 animate-fadeIn pb-12 relative w-full font-ui">
       
       {/* Hero: Patient Command Center Header */}
-      <div className="relative overflow-hidden bg-[var(--color-primary)] text-white rounded-3xl p-6 sm:p-8 lg:p-10 border border-[var(--color-line)] shadow-sm">
+      <section className="relative overflow-hidden bg-[var(--color-primary)] text-white rounded-3xl p-6 sm:p-8 lg:p-10 border border-[var(--color-line)] shadow-sm">
         <div className="relative z-10 flex flex-col xl:flex-row items-start xl:items-center justify-between gap-8">
           <div className="max-w-3xl space-y-4">
             <div className="flex flex-wrap items-center gap-3">
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-white/10 backdrop-blur-md rounded-full text-xs font-medium uppercase tracking-wider text-[var(--color-mist)] border border-white/10">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white/10 rounded-full text-xs font-medium uppercase tracking-wider text-[var(--color-mist)] border border-white/15">
                 <ShieldCheck size={14} className="text-[var(--color-mist)]" />
-                Verified Patient Portal
+                Patient Portal
               </span>
               <PatientIdBadge
                 compact
                 label="Patient ID"
-                patientId={
-                  persistentPatientId ||
-                  `OL-${((user?.uid && !user.uid.startsWith('demo-')) ? user.uid : (user?.displayName || user?.email?.split('@')[0] || '8841')).replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toUpperCase()}`
-                }
+                patientId={persistentPatientId || 'ID pending'}
               />
             </div>
 
@@ -600,97 +577,91 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
               <h1 className="text-2xl sm:text-3xl lg:text-4xl font-display font-semibold tracking-tight leading-tight text-white">
                 Welcome back, <span className="capitalize text-[var(--color-mist)]">{patientName || user?.displayName || user?.email?.split('@')[0] || 'Patient'}</span>
               </h1>
-              <p className="text-[var(--color-mist)] text-sm sm:text-base font-normal mt-1 max-w-2xl leading-relaxed">
-                Connect with specialists across the network. Review clinical appointments, lab diagnostics, and live biometric telemetry.
+              <p className="text-[var(--color-mist)] text-sm sm:text-base font-normal mt-1.5 max-w-2xl leading-relaxed">
+                Manage your consultations, lab reports, prescriptions, and recorded vitals in one quiet place.
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 pt-2">
+            <div className="flex flex-wrap items-center gap-3 pt-1">
               {/* Single Signal Coral element on screen for primary CTA */}
               <button
+                type="button"
                 onClick={onBookNew}
-                className="btn-accent px-5 py-2.5 rounded-xl font-medium text-sm transition-all flex items-center gap-2 shadow-sm"
+                className="btn-accent min-h-[44px] px-5 py-2.5 rounded-xl font-semibold text-sm transition-all flex items-center gap-2 shadow-sm"
               >
                 <Plus size={18} /> Book Consultation
               </button>
               <button
+                type="button"
                 onClick={() => (window as any).setView('telemedicine')}
-                className="px-5 py-2.5 bg-white/10 hover:bg-white/20 border border-white/20 text-white rounded-xl font-medium text-sm transition-all flex items-center gap-2 backdrop-blur-sm"
+                className="min-h-[44px] px-5 py-2.5 bg-white/10 hover:bg-white/20 border border-white/20 text-white rounded-xl font-medium text-sm transition-all flex items-center gap-2"
               >
                 <Video size={18} /> Teleconsultation
               </button>
               <button
+                type="button"
                 onClick={() => (window as any).setView('patient-medical-reports')}
-                className="px-5 py-2.5 bg-white/10 hover:bg-white/20 border border-white/20 text-white rounded-xl font-medium text-sm transition-all flex items-center gap-2 backdrop-blur-sm"
+                className="min-h-[44px] px-5 py-2.5 bg-white/10 hover:bg-white/20 border border-white/20 text-white rounded-xl font-medium text-sm transition-all flex items-center gap-2"
               >
-                <FileText size={18} /> View Reports
+                <FileText size={18} /> Lab Reports
               </button>
             </div>
           </div>
 
-          {/* Real-time Health Status Cards */}
+          {/* Live Patient Summary Cards */}
           <div className="grid grid-cols-2 gap-4 w-full xl:w-auto xl:min-w-[340px]">
-            <div className="bg-white/10 backdrop-blur-md p-4 rounded-2xl border border-white/10 shadow-sm">
+            <div className="bg-white/10 p-4 rounded-2xl border border-white/15">
               <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-medium text-[var(--color-mist)]">Resting Pulse</span>
-                <div className="w-2 h-2 rounded-full bg-[var(--color-mist)] animate-ping"></div>
+                <span className="text-xs font-medium text-[var(--color-mist)]">Upcoming Visits</span>
+                <Calendar size={15} className="text-[var(--color-mist)]" />
               </div>
               <div className="flex items-baseline gap-2">
-                <span className="text-3xl font-display font-semibold text-white">72</span>
-                <span className="text-xs text-[var(--color-mist)]">BPM</span>
+                <span className="text-3xl font-display font-semibold text-white tabular-nums">
+                  {appointmentCounts.upcoming}
+                </span>
+                <span className="text-xs text-[var(--color-mist)]">
+                  {appointmentCounts.upcoming === 1 ? 'visit' : 'visits'}
+                </span>
               </div>
-              <p className="text-[11px] text-[var(--color-mist)] font-normal mt-1">Normal Resting Rhythm</p>
+              <p className="text-[11px] text-[var(--color-mist)] font-normal mt-1">
+                {appointmentCounts.video > 0
+                  ? `${appointmentCounts.video} video scheduled`
+                  : appointments.length === 0
+                    ? 'No visits scheduled'
+                    : `${appointments.length} total recorded`}
+              </p>
             </div>
 
-            <div className="bg-white/10 backdrop-blur-md p-4 rounded-2xl border border-white/10 shadow-sm">
+            <div className="bg-white/10 p-4 rounded-2xl border border-white/15">
               <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-medium text-[var(--color-mist)]">Daily Steps</span>
-                <Zap size={14} className="text-[var(--color-mist)]" />
+                <span className="text-xs font-medium text-[var(--color-mist)]">Active Meds</span>
+                <Coins size={15} className="text-[var(--color-mist)]" />
               </div>
               <div className="flex items-baseline gap-2">
-                <span className="text-3xl font-display font-semibold text-white">8,420</span>
-                <span className="text-xs text-[var(--color-mist)]">Steps</span>
+                <span className="text-3xl font-display font-semibold text-white tabular-nums">
+                  {dashboardMedicationStatus.meds.length}
+                </span>
+                <span className="text-xs text-[var(--color-mist)]">
+                  {dashboardMedicationStatus.meds.length === 1 ? 'item' : 'items'}
+                </span>
               </div>
-              <p className="text-[11px] text-[var(--color-mist)] font-normal mt-1">84% of daily target</p>
+              <p className="text-[11px] text-[var(--color-mist)] font-normal mt-1">
+                {dashboardMedicationStatus.meds.length === 0
+                  ? 'No active prescriptions'
+                  : `${dashboardMedicationStatus.today.totalPoints} pts earned today`}
+              </p>
             </div>
           </div>
         </div>
-      </div>
+      </section>
 
-      {/* Inspirational Quote & Clinic Ticker */}
-      <div className="card p-4 rounded-2xl bg-[var(--color-surface)] border-[var(--color-line)] shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="p-2 bg-[var(--color-surface-subtle)] text-[var(--color-primary)] rounded-xl flex-shrink-0 border border-[var(--color-line)]">
-            <Activity size={18} />
-          </div>
-          <div className="transition-all duration-300">
-            <p className="text-sm font-semibold text-[var(--color-ink)]">
-              {HEALTH_QUOTES[quoteIndex].te}
-            </p>
-            <p className="text-xs text-[var(--color-muted)]">
-              {HEALTH_QUOTES[quoteIndex].en}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-4 text-xs font-medium text-[var(--color-muted)] pl-4 border-l border-[var(--color-line)] flex-shrink-0">
-          <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-[var(--color-primary)]"></span>
-            <span>Network Clinics Active</span>
-          </div>
-          <div className="hidden sm:flex items-center gap-2">
-            <Phone size={14} className="text-[var(--color-primary)]" />
-            <span>Emergency SOS: 108</span>
-          </div>
-        </div>
-      </div>
-
-      {/* 4 Professional Quick Action Services */}
+      {/* 4 Quick Action Services */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Emergency SOS */}
         <button
+          type="button"
           onClick={() => setShowEmergencyModal(true)}
-          className="card p-5 bg-[var(--color-surface)] border-[var(--color-line)] rounded-2xl text-left hover:border-[var(--color-primary)] transition-all group flex items-start justify-between shadow-sm"
+          className="card-olmera p-5 text-left hover:border-[var(--color-primary)] transition-all group flex items-start justify-between shadow-sm min-h-[132px]"
         >
           <div className="space-y-2">
             <div className="w-10 h-10 bg-[var(--color-surface-subtle)] text-[var(--color-primary)] rounded-xl flex items-center justify-center border border-[var(--color-line)] group-hover:scale-105 transition-transform">
@@ -698,9 +669,9 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
             </div>
             <div>
               <h4 className="font-display font-semibold text-[var(--color-ink)] text-base">Emergency SOS</h4>
-              <p className="text-xs text-[var(--color-muted)] mt-0.5">Ambulance dispatch & urgent care</p>
+              <p className="text-xs text-[var(--color-muted)] mt-0.5">Ambulance dispatch &amp; urgent care</p>
             </div>
-            <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--color-primary)] group-hover:translate-x-0.5 transition-transform">
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--color-primary)]">
               Emergency Desk →
             </span>
           </div>
@@ -709,32 +680,34 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
           </span>
         </button>
 
-        {/* AI Symptom Triage */}
+        {/* Symptom Guidance */}
         <button
+          type="button"
           onClick={() => setShowAIModal(true)}
-          className="card p-5 bg-[var(--color-surface)] border-[var(--color-line)] rounded-2xl text-left hover:border-[var(--color-primary)] transition-all group flex items-start justify-between shadow-sm"
+          className="card-olmera p-5 text-left hover:border-[var(--color-primary)] transition-all group flex items-start justify-between shadow-sm min-h-[132px]"
         >
           <div className="space-y-2">
             <div className="w-10 h-10 bg-[var(--color-surface-subtle)] text-[var(--color-primary)] rounded-xl flex items-center justify-center border border-[var(--color-line)] group-hover:scale-105 transition-transform">
               <Sparkles size={20} />
             </div>
             <div>
-              <h4 className="font-display font-semibold text-[var(--color-ink)] text-base">Clinical Triage</h4>
-              <p className="text-xs text-[var(--color-muted)] mt-0.5">Guidance powered by Olmera AI</p>
+              <h4 className="font-display font-semibold text-[var(--color-ink)] text-base">Symptom Guidance</h4>
+              <p className="text-xs text-[var(--color-muted)] mt-0.5">Prepare before speaking to a doctor</p>
             </div>
-            <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--color-primary)] group-hover:translate-x-0.5 transition-transform">
-              Check Symptoms →
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--color-primary)]">
+              Open Guide →
             </span>
           </div>
           <span className="px-2 py-0.5 bg-[var(--color-surface-subtle)] text-[var(--color-muted)] border border-[var(--color-line)] text-[10px] font-semibold uppercase rounded-full">
-            Triage
+            Intake
           </span>
         </button>
 
         {/* Concierge Care Support */}
         <button
-          onClick={() => (window as any).setView('support')}
-          className="card p-5 bg-[var(--color-surface)] border-[var(--color-line)] rounded-2xl text-left hover:border-[var(--color-primary)] transition-all group flex items-start justify-between shadow-sm"
+          type="button"
+          onClick={() => (window as any).setView('patient-support')}
+          className="card-olmera p-5 text-left hover:border-[var(--color-primary)] transition-all group flex items-start justify-between shadow-sm min-h-[132px]"
         >
           <div className="space-y-2">
             <div className="w-10 h-10 bg-[var(--color-surface-subtle)] text-[var(--color-primary)] rounded-xl flex items-center justify-center border border-[var(--color-line)] group-hover:scale-105 transition-transform">
@@ -1240,107 +1213,148 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
           </section>
 
           {/* Vitals & Biometric Tracking Panel */}
-          <div className="card p-6 sm:p-8 bg-[var(--color-surface)] border-[var(--color-line)] rounded-3xl shadow-sm">
-            <div className="flex items-center justify-between mb-6 pb-4 border-b border-[var(--color-line)]">
+          <div className="card-olmera p-6 sm:p-8 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-4 mb-6 pb-4 border-b border-[var(--color-line)]">
               <div className="flex items-center gap-3">
-                <div className="p-2.5 bg-[var(--color-surface-subtle)] text-[var(--color-primary)] rounded-xl border border-[var(--color-line)]">
+                <div className="p-2.5 bg-[var(--color-primary-subtle)] text-[var(--color-primary)] rounded-xl border border-[var(--color-line)]">
                   <Activity size={22} />
                 </div>
                 <div>
                   <h3 className="text-xl font-display font-semibold text-[var(--color-ink)]">
-                    Live Vitals & Health Insights
+                    Recorded Vitals &amp; Health Readings
                   </h3>
                   <p className="text-xs sm:text-sm text-[var(--color-muted)] font-ui">
-                    Recorded biometrics synchronized from recent network clinic visits
+                    {extendedVitals?.recordedAt
+                      ? `Last recorded ${new Date(extendedVitals.recordedAt).toLocaleString('en-IN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`
+                      : 'Readings you log or your clinic records appear here'}
                   </p>
                 </div>
               </div>
 
-              <span className="px-3 py-1 bg-[var(--color-surface-subtle)] text-[var(--color-primary)] text-xs font-medium rounded-full border border-[var(--color-line)]">
-                Telemetry Normal
-              </span>
-            </div>
-
-            {/* 6 Vitals Badges Grid (Extended Biometrics & Wearables) */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mb-6">
-              <div className="p-3.5 bg-[var(--color-surface-subtle)] rounded-2xl border border-[var(--color-line)]">
-                <div className="flex items-center gap-1.5 text-[var(--color-primary)] mb-1.5">
-                  <Activity size={14} />
-                  <span className="text-[11px] font-medium text-[var(--color-muted)]">Blood Pressure</span>
-                </div>
-                <p className="text-lg font-display font-semibold text-[var(--color-ink)]">
-                  {extendedVitals?.bloodPressureSystolic ? `${extendedVitals.bloodPressureSystolic}/${extendedVitals.bloodPressureDiastolic}` : (patientVitals?.blood_pressure || '120/80')}
-                </p>
-                <p className="text-[10px] text-[var(--color-primary)] font-medium mt-0.5">mmHg • Optimal</p>
-              </div>
-
-              <div className="p-3.5 bg-[var(--color-surface-subtle)] rounded-2xl border border-[var(--color-line)]">
-                <div className="flex items-center gap-1.5 text-[var(--color-primary)] mb-1.5">
-                  <Activity size={14} />
-                  <span className="text-[11px] font-medium text-[var(--color-muted)]">Pulse Rate</span>
-                </div>
-                <p className="text-lg font-display font-semibold text-[var(--color-ink)]">
-                  {extendedVitals?.pulseBpm || patientVitals?.pulse || '72'} <span className="text-xs font-normal text-[var(--color-muted)]">BPM</span>
-                </p>
-                <p className="text-[10px] text-[var(--color-primary)] font-medium mt-0.5">Resting Rhythm</p>
-              </div>
-
-              <div className="p-3.5 bg-[var(--color-surface-subtle)] rounded-2xl border border-[var(--color-line)]">
-                <div className="flex items-center gap-1.5 text-[var(--color-primary)] mb-1.5">
-                  <Droplets size={14} />
-                  <span className="text-[11px] font-medium text-[var(--color-muted)]">SpO2 Oxygen</span>
-                </div>
-                <p className="text-lg font-display font-semibold text-[var(--color-ink)]">
-                  {extendedVitals?.spo2Percent || patientVitals?.spo2 || '98'}%
-                </p>
-                <p className="text-[10px] text-[var(--color-primary)] font-medium mt-0.5">Optimal Saturation</p>
-              </div>
-
-              <div className="p-3.5 bg-[var(--color-surface-subtle)] rounded-2xl border border-[var(--color-line)]">
-                <div className="flex items-center gap-1.5 text-[var(--color-primary)] mb-1.5">
-                  <TrendingUp size={14} />
-                  <span className="text-[11px] font-medium text-[var(--color-muted)]">Fasting Sugar</span>
-                </div>
-                <p className="text-lg font-display font-semibold text-[var(--color-ink)]">
-                  {extendedVitals?.bloodGlucoseFasting || 96} <span className="text-xs font-normal text-[var(--color-muted)]">mg/dL</span>
-                </p>
-                <p className="text-[10px] text-emerald-600 font-medium mt-0.5">Glycemic Stable</p>
-              </div>
-
-              <div className="p-3.5 bg-[var(--color-surface-subtle)] rounded-2xl border border-[var(--color-line)]">
-                <div className="flex items-center gap-1.5 text-[var(--color-primary)] mb-1.5">
-                  <Activity size={14} />
-                  <span className="text-[11px] font-medium text-[var(--color-muted)]">Daily Steps</span>
-                </div>
-                <p className="text-lg font-display font-semibold text-[var(--color-ink)]">
-                  {(extendedVitals?.dailySteps || 7850).toLocaleString('en-IN')}
-                </p>
-                <p className="text-[10px] text-[var(--color-primary)] font-medium mt-0.5">
-                  {extendedVitals?.activeMinutes || 42} Active Mins
-                </p>
-              </div>
-
-              <div className="p-3.5 bg-[var(--color-surface-subtle)] rounded-2xl border border-[var(--color-line)]">
-                <div className="flex items-center gap-1.5 text-[var(--color-primary)] mb-1.5">
-                  <Clock size={14} />
-                  <span className="text-[11px] font-medium text-[var(--color-muted)]">Sleep Rest</span>
-                </div>
-                <p className="text-lg font-display font-semibold text-[var(--color-ink)]">
-                  {extendedVitals?.sleepHours || 7.4} <span className="text-xs font-normal text-[var(--color-muted)]">Hrs</span>
-                </p>
-                <p className="text-[10px] text-emerald-600 font-medium mt-0.5">
-                  {extendedVitals?.sleepQualityScore || 88}/100 Restorative
-                </p>
+              <div className="flex items-center gap-2.5">
+                <span className="px-3 py-1 bg-[var(--color-surface-subtle)] text-[var(--color-muted)] text-xs font-medium rounded-full border border-[var(--color-line)]">
+                  {extendedVitals || patientVitals ? 'Recorded' : 'No Readings Yet'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowWearableModal(true)}
+                  className="btn-primary min-h-[40px] px-4 text-xs font-semibold rounded-xl"
+                >
+                  Log Vitals
+                </button>
               </div>
             </div>
+
+            {extendedVitals || patientVitals ? (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mb-6">
+                <div className="p-3.5 bg-[var(--color-surface-subtle)] rounded-2xl border border-[var(--color-line)]">
+                  <div className="flex items-center gap-1.5 text-[var(--color-primary)] mb-1.5">
+                    <Activity size={14} />
+                    <span className="text-[11px] font-medium text-[var(--color-muted)]">Blood Pressure</span>
+                  </div>
+                  <p className="text-lg font-display font-semibold text-[var(--color-ink)] tabular-nums">
+                    {extendedVitals?.bloodPressureSystolic && extendedVitals?.bloodPressureDiastolic
+                      ? `${extendedVitals.bloodPressureSystolic}/${extendedVitals.bloodPressureDiastolic}`
+                      : patientVitals?.blood_pressure || '—'}
+                  </p>
+                  <p className="text-[10px] text-[var(--color-muted)] mt-0.5">
+                    {(extendedVitals?.bloodPressureSystolic || patientVitals?.blood_pressure) ? 'mmHg' : 'Not recorded'}
+                  </p>
+                </div>
+
+                <div className="p-3.5 bg-[var(--color-surface-subtle)] rounded-2xl border border-[var(--color-line)]">
+                  <div className="flex items-center gap-1.5 text-[var(--color-primary)] mb-1.5">
+                    <Activity size={14} />
+                    <span className="text-[11px] font-medium text-[var(--color-muted)]">Pulse Rate</span>
+                  </div>
+                  <p className="text-lg font-display font-semibold text-[var(--color-ink)] tabular-nums">
+                    {extendedVitals?.pulseBpm ?? patientVitals?.pulse ?? '—'}
+                  </p>
+                  <p className="text-[10px] text-[var(--color-muted)] mt-0.5">
+                    {(extendedVitals?.pulseBpm ?? patientVitals?.pulse) !== undefined ? 'BPM' : 'Not recorded'}
+                  </p>
+                </div>
+
+                <div className="p-3.5 bg-[var(--color-surface-subtle)] rounded-2xl border border-[var(--color-line)]">
+                  <div className="flex items-center gap-1.5 text-[var(--color-primary)] mb-1.5">
+                    <Droplets size={14} />
+                    <span className="text-[11px] font-medium text-[var(--color-muted)]">SpO2</span>
+                  </div>
+                  <p className="text-lg font-display font-semibold text-[var(--color-ink)] tabular-nums">
+                    {(extendedVitals?.spo2Percent ?? patientVitals?.spo2) !== undefined
+                      ? `${extendedVitals?.spo2Percent ?? patientVitals?.spo2}%`
+                      : '—'}
+                  </p>
+                  <p className="text-[10px] text-[var(--color-muted)] mt-0.5">
+                    {(extendedVitals?.spo2Percent ?? patientVitals?.spo2) !== undefined ? 'Oxygen saturation' : 'Not recorded'}
+                  </p>
+                </div>
+
+                <div className="p-3.5 bg-[var(--color-surface-subtle)] rounded-2xl border border-[var(--color-line)]">
+                  <div className="flex items-center gap-1.5 text-[var(--color-primary)] mb-1.5">
+                    <TrendingUp size={14} />
+                    <span className="text-[11px] font-medium text-[var(--color-muted)]">Fasting Sugar</span>
+                  </div>
+                  <p className="text-lg font-display font-semibold text-[var(--color-ink)] tabular-nums">
+                    {extendedVitals?.bloodGlucoseFasting ?? patientVitals?.blood_glucose_fasting ?? '—'}
+                  </p>
+                  <p className="text-[10px] text-[var(--color-muted)] mt-0.5">
+                    {(extendedVitals?.bloodGlucoseFasting ?? patientVitals?.blood_glucose_fasting) !== undefined ? 'mg/dL' : 'Not recorded'}
+                  </p>
+                </div>
+
+                <div className="p-3.5 bg-[var(--color-surface-subtle)] rounded-2xl border border-[var(--color-line)]">
+                  <div className="flex items-center gap-1.5 text-[var(--color-primary)] mb-1.5">
+                    <Activity size={14} />
+                    <span className="text-[11px] font-medium text-[var(--color-muted)]">Daily Steps</span>
+                  </div>
+                  <p className="text-lg font-display font-semibold text-[var(--color-ink)] tabular-nums">
+                    {(extendedVitals?.dailySteps ?? patientVitals?.daily_steps) !== undefined
+                      ? Number(extendedVitals?.dailySteps ?? patientVitals?.daily_steps).toLocaleString('en-IN')
+                      : '—'}
+                  </p>
+                  <p className="text-[10px] text-[var(--color-muted)] mt-0.5">
+                    {(extendedVitals?.dailySteps ?? patientVitals?.daily_steps) !== undefined ? 'steps' : 'Not recorded'}
+                  </p>
+                </div>
+
+                <div className="p-3.5 bg-[var(--color-surface-subtle)] rounded-2xl border border-[var(--color-line)]">
+                  <div className="flex items-center gap-1.5 text-[var(--color-primary)] mb-1.5">
+                    <Clock size={14} />
+                    <span className="text-[11px] font-medium text-[var(--color-muted)]">Sleep Rest</span>
+                  </div>
+                  <p className="text-lg font-display font-semibold text-[var(--color-ink)] tabular-nums">
+                    {extendedVitals?.sleepHours ?? patientVitals?.sleep_hours ?? '—'}
+                  </p>
+                  <p className="text-[10px] text-[var(--color-muted)] mt-0.5">
+                    {(extendedVitals?.sleepHours ?? patientVitals?.sleep_hours) !== undefined ? 'hours' : 'Not recorded'}
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div className="mb-6 p-6 rounded-2xl border border-dashed border-[var(--color-line)] bg-[var(--color-surface-subtle)] text-center space-y-3">
+                <p className="text-sm font-semibold text-[var(--color-ink)]">No vitals recorded yet</p>
+                <p className="text-xs text-[var(--color-muted)] max-w-md mx-auto leading-relaxed">
+                  No sample or placeholder metrics are shown here. Log your actual blood pressure, pulse, SpO2, sugar, steps, or sleep readings to save them to your chart.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setShowWearableModal(true)}
+                  className="btn-outline min-h-[44px] px-5 text-xs font-semibold rounded-xl"
+                >
+                  Log Your First Reading
+                </button>
+              </div>
+            )}
 
             {/* Quick Action Clinical Hub Controls */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-6">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mb-6">
               <button
+                type="button"
                 onClick={() => setShowConsentModal(true)}
-                className="p-3 bg-[var(--color-surface-subtle)] hover:bg-[var(--color-primary)] hover:text-white rounded-xl border border-[var(--color-line)] text-left transition-all active:scale-95 group"
+                className="min-h-[56px] p-3 bg-[var(--color-surface-subtle)] hover:bg-[var(--color-primary)] hover:text-white rounded-xl border border-[var(--color-line)] text-left transition-all group"
               >
-                <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--color-muted)] group-hover:text-white/80 block">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-muted)] group-hover:text-white/80 block">
                   Data Sovereignty
                 </span>
                 <span className="text-xs font-semibold block mt-0.5">
@@ -1349,10 +1363,11 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
               </button>
 
               <button
+                type="button"
                 onClick={() => setShowFamilyModal(true)}
-                className="p-3 bg-[var(--color-surface-subtle)] hover:bg-[var(--color-primary)] hover:text-white rounded-xl border border-[var(--color-line)] text-left transition-all active:scale-95 group"
+                className="min-h-[56px] p-3 bg-[var(--color-surface-subtle)] hover:bg-[var(--color-primary)] hover:text-white rounded-xl border border-[var(--color-line)] text-left transition-all group"
               >
-                <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--color-muted)] group-hover:text-white/80 block">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-muted)] group-hover:text-white/80 block">
                   Household Care
                 </span>
                 <span className="text-xs font-semibold block mt-0.5">
@@ -1361,22 +1376,24 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
               </button>
 
               <button
+                type="button"
                 onClick={() => setShowWearableModal(true)}
-                className="p-3 bg-[var(--color-surface-subtle)] hover:bg-[var(--color-primary)] hover:text-white rounded-xl border border-[var(--color-line)] text-left transition-all active:scale-95 group"
+                className="min-h-[56px] p-3 bg-[var(--color-surface-subtle)] hover:bg-[var(--color-primary)] hover:text-white rounded-xl border border-[var(--color-line)] text-left transition-all group"
               >
-                <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--color-muted)] group-hover:text-white/80 block">
-                  Health Sensors
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-muted)] group-hover:text-white/80 block">
+                  Health Readings
                 </span>
                 <span className="text-xs font-semibold block mt-0.5">
-                  Sync Wearables & Watch
+                  Log / Sync Vitals
                 </span>
               </button>
 
               <button
+                type="button"
                 onClick={() => setShowPharmacyOrderModal(true)}
-                className="p-3 bg-[var(--color-surface-subtle)] hover:bg-[var(--color-primary)] hover:text-white rounded-xl border border-[var(--color-line)] text-left transition-all active:scale-95 group"
+                className="min-h-[56px] p-3 bg-[var(--color-surface-subtle)] hover:bg-[var(--color-primary)] hover:text-white rounded-xl border border-[var(--color-line)] text-left transition-all group"
               >
-                <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--color-muted)] group-hover:text-white/80 block">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-muted)] group-hover:text-white/80 block">
                   Dispensary Network
                 </span>
                 <span className="text-xs font-semibold block mt-0.5">
@@ -1390,84 +1407,11 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
               <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-primary)] mb-1">
                 Attending Physician Note
               </p>
-              <p className="text-xs sm:text-sm text-[var(--color-ink)] italic leading-relaxed">
+              <p className="text-xs sm:text-sm text-[var(--color-ink)] leading-relaxed">
                 {patientVitals?.clinical_note
-                  ? `"${patientVitals.clinical_note}"`
-                  : '"Patient vitals remain stable. Maintain balanced hydration, 30 minutes daily moderate movement, and schedule routine screening next quarter."'}
+                  ? patientVitals.clinical_note
+                  : 'No attending physician note has been recorded yet.'}
               </p>
-            </div>
-          </div>
-
-          {/* Health & Wellness Videos */}
-          <div className="card p-6 sm:p-8 bg-[var(--color-surface)] border-[var(--color-line)] rounded-3xl shadow-sm space-y-4">
-            <div className="flex items-center justify-between pb-4 border-b border-[var(--color-line)]">
-              <div className="flex items-center gap-3">
-                <div className="p-2.5 bg-[var(--color-surface-subtle)] text-[var(--color-primary)] rounded-xl border border-[var(--color-line)]">
-                  <Video size={22} />
-                </div>
-                <div>
-                  <h3 className="text-xl font-display font-semibold text-[var(--color-ink)]">
-                    Health & Preventive Guidance
-                  </h3>
-                  <p className="text-xs sm:text-sm text-[var(--color-muted)] font-ui">
-                    Curated clinical recommendations from certified specialists
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="rounded-2xl border border-[var(--color-line)] overflow-hidden group hover:shadow-md transition-all bg-[var(--color-surface)]">
-                <div className="aspect-video relative overflow-hidden bg-[var(--color-surface-subtle)]">
-                  <img
-                    src="https://images.unsplash.com/photo-1505751172107-573967a4dd29?auto=format&fit=crop&q=80&w=800"
-                    alt="Preventive Wellness"
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                  />
-                  <div className="absolute inset-0 bg-black/30 flex items-center justify-center">
-                    <div className="w-12 h-12 bg-white/90 rounded-full flex items-center justify-center text-[var(--color-primary)] shadow-md group-hover:scale-110 transition-transform">
-                      <Play size={20} className="ml-0.5" />
-                    </div>
-                  </div>
-                  <span className="absolute bottom-2 right-2 bg-black/70 text-white text-[10px] font-medium px-2 py-0.5 rounded">
-                    04:20
-                  </span>
-                </div>
-                <div className="p-4">
-                  <h4 className="font-display font-semibold text-[var(--color-ink)] text-sm group-hover:text-[var(--color-primary)] transition-colors">
-                    10 Principles for Cardiovascular Longevity
-                  </h4>
-                  <p className="text-xs text-[var(--color-muted)] mt-1">
-                    Cardiology department guidance on arterial wellness and lipid balance.
-                  </p>
-                </div>
-              </div>
-
-              <div className="rounded-2xl border border-[var(--color-line)] overflow-hidden group hover:shadow-md transition-all bg-[var(--color-surface)]">
-                <div className="aspect-video relative overflow-hidden bg-[var(--color-surface-subtle)]">
-                  <img
-                    src="https://images.unsplash.com/photo-1544367567-0f2fcb009e0b?auto=format&fit=crop&q=80&w=800"
-                    alt="Spinal Flexibility"
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                  />
-                  <div className="absolute inset-0 bg-black/30 flex items-center justify-center">
-                    <div className="w-12 h-12 bg-white/90 rounded-full flex items-center justify-center text-[var(--color-primary)] shadow-md group-hover:scale-110 transition-transform">
-                      <Play size={20} className="ml-0.5" />
-                    </div>
-                  </div>
-                  <span className="absolute bottom-2 right-2 bg-black/70 text-white text-[10px] font-medium px-2 py-0.5 rounded">
-                    12:15
-                  </span>
-                </div>
-                <div className="p-4">
-                  <h4 className="font-display font-semibold text-[var(--color-ink)] text-sm group-hover:text-[var(--color-primary)] transition-colors">
-                    Morning Posture & Spinal Mobility
-                  </h4>
-                  <p className="text-xs text-[var(--color-muted)] mt-1">
-                    Physical rehabilitation routines to reduce postural strain.
-                  </p>
-                </div>
-              </div>
             </div>
           </div>
         </div>
@@ -1590,29 +1534,18 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
                   </div>
                 ))
               ) : (
-                <div className="p-3 bg-[var(--color-surface-subtle)] rounded-xl border border-[var(--color-line)] flex items-center justify-between">
-                  <div>
-                    <p className="text-xs font-medium text-[var(--color-ink)]">Complete Blood Count (CBC)</p>
-                    <p className="text-[10px] text-[var(--color-primary)] font-medium mt-0.5">Normal • Verified by Pathologist</p>
-                  </div>
-                  <ChevronRight size={16} className="text-[var(--color-muted)]" />
+                <div className="p-4 bg-[var(--color-surface-subtle)] rounded-xl border border-dashed border-[var(--color-line)] text-center space-y-2">
+                  <p className="text-xs text-[var(--color-muted)]">No lab reports uploaded yet.</p>
+                  <button
+                    type="button"
+                    onClick={() => (window as any).setView('patient-medical-reports')}
+                    className="btn-outline min-h-[38px] px-4 text-xs font-semibold rounded-xl"
+                  >
+                    Upload Report
+                  </button>
                 </div>
               )}
             </div>
-          </div>
-
-          {/* Health Tip Widget */}
-          <div className="card p-6 bg-[var(--color-surface-subtle)] rounded-3xl border border-[var(--color-line)] space-y-3">
-            <div className="flex items-center gap-2 text-[var(--color-primary)] font-semibold text-xs uppercase tracking-wider">
-              <Sparkles size={16} />
-              <span>Physician Tip of the Day</span>
-            </div>
-            <p className="text-xs sm:text-sm text-[var(--color-ink)] leading-relaxed font-normal">
-              "Maintaining steady hydration (2.5 to 3 liters daily) directly relieves cardiovascular workload and supports metabolic equilibrium."
-            </p>
-            <p className="text-[11px] text-[var(--color-muted)]">
-              — {masterDoctors[0] ? `${masterDoctors[0].fullName}, ${masterDoctors[0].specialization} (${masterDoctors[0].hospitalName})` : 'Olmera Clinical Advisory'}
-            </p>
           </div>
 
           {/* Quick Hospital Services 4-Pills Grid */}
@@ -1713,7 +1646,7 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
       <EmergencySOSModal
         isOpen={showEmergencyModal}
         onClose={() => setShowEmergencyModal(false)}
-        patientId={user?.uid || 'demo-patient-uid'}
+        patientId={user?.uid || ''}
         patientName={patientName}
         onAmbulanceDispatched={(loc) => {
           console.info('Emergency ambulance dispatched to:', loc);
@@ -1726,7 +1659,7 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
           isOpen={!!navigatingAppointment}
           onClose={() => setNavigatingAppointment(null)}
           appointmentId={navigatingAppointment.id}
-          patientId={user?.uid || 'demo-patient-uid'}
+          patientId={user?.uid || ''}
           doctorName={navigatingAppointment.doctor?.name || 'Clinical Specialist'}
           hospitalName="Olmera Center for Health"
           hospitalId="hosp-center-01"
@@ -1742,7 +1675,7 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
       <PatientLocationPreferencesModal
         isOpen={showLocationPrefsModal}
         onClose={() => setShowLocationPrefsModal(false)}
-        userId={user?.uid || 'demo-patient-uid'}
+        userId={user?.uid || ''}
       />
 
       {/* Reschedule Modal */}
@@ -1824,7 +1757,7 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
           onClose={() => setShowIntakeModal(false)}
           doctorName={intakeAppointment?.doctor.name || 'Specialist Physician'}
           specialty={intakeAppointment?.doctor.specialization || 'Clinical Outpatient'}
-          appointmentId={intakeAppointment?.id || 'apt-intake-01'}
+          appointmentId={intakeAppointment?.id || ''}
         />
       )}
 
@@ -1852,7 +1785,10 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
         <WearableSyncModal
           isOpen={showWearableModal}
           onClose={() => setShowWearableModal(false)}
-          onVitalsSynced={(entry) => setExtendedVitals(entry)}
+          onVitalsSynced={(entry) => {
+            setExtendedVitals(entry);
+            void loadPatientVitals();
+          }}
         />
       )}
 
@@ -1861,6 +1797,10 @@ Note: Summary synthesized by Olmera Clinical Engine for physician sign-off.`);
         <PharmacyOrderModal
           isOpen={showPharmacyOrderModal}
           onClose={() => setShowPharmacyOrderModal(false)}
+          prescriptionItems={dashboardMedicationStatus.meds.map((m) => ({
+            name: m.name,
+            dosage: m.dosage,
+          }))}
         />
       )}
 

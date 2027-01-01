@@ -34,64 +34,20 @@ const STORAGE_DEVICES_KEY = 'olmera_wearable_devices';
 
 export class VitalsDeviceService {
   getVitalsHistory(patientId: string): VitalsEntry[] {
+    if (!patientId) return [];
     try {
-      const data = localStorage.getItem(`${STORAGE_VITALS_KEY}_${patientId}`);
-      if (data) return JSON.parse(data);
+      if (typeof localStorage !== 'undefined') {
+        const data = localStorage.getItem(`${STORAGE_VITALS_KEY}_${patientId}`);
+        if (data) {
+          const parsed = JSON.parse(data);
+          return Array.isArray(parsed) ? parsed : [];
+        }
+      }
     } catch (e) {
       console.warn('Vitals parsing warning:', e);
     }
 
-    // Default historical telemetry for demo patient
-    return [
-      {
-        bloodPressureSystolic: 122,
-        bloodPressureDiastolic: 80,
-        pulseBpm: 72,
-        spo2Percent: 98,
-        weightKg: 68.5,
-        bloodGlucoseFasting: 96,
-        bloodGlucosePostPrandial: 135,
-        dailySteps: 7850,
-        activeMinutes: 42,
-        sleepHours: 7.4,
-        sleepQualityScore: 88,
-        symptoms: ['Mild evening fatigue'],
-        recordedAt: new Date(Date.now() - 86400000).toISOString(),
-        source: 'health_connect'
-      },
-      {
-        bloodPressureSystolic: 128,
-        bloodPressureDiastolic: 82,
-        pulseBpm: 76,
-        spo2Percent: 97,
-        weightKg: 68.7,
-        bloodGlucoseFasting: 104,
-        bloodGlucosePostPrandial: 142,
-        dailySteps: 6200,
-        activeMinutes: 30,
-        sleepHours: 6.8,
-        sleepQualityScore: 78,
-        symptoms: ['Morning eye strain'],
-        recordedAt: new Date(Date.now() - 2 * 86400000).toISOString(),
-        source: 'apple_health'
-      },
-      {
-        bloodPressureSystolic: 120,
-        bloodPressureDiastolic: 78,
-        pulseBpm: 70,
-        spo2Percent: 99,
-        weightKg: 68.4,
-        bloodGlucoseFasting: 92,
-        bloodGlucosePostPrandial: 130,
-        dailySteps: 9400,
-        activeMinutes: 55,
-        sleepHours: 8.0,
-        sleepQualityScore: 92,
-        symptoms: [],
-        recordedAt: new Date(Date.now() - 3 * 86400000).toISOString(),
-        source: 'manual'
-      }
-    ];
+    return [];
   }
 
   saveVitalsEntry(patientId: string, entry: Omit<VitalsEntry, 'recordedAt'>): VitalsEntry {
@@ -103,7 +59,9 @@ export class VitalsDeviceService {
 
     list.unshift(newEntry);
     try {
-      localStorage.setItem(`${STORAGE_VITALS_KEY}_${patientId}`, JSON.stringify(list));
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(`${STORAGE_VITALS_KEY}_${patientId}`, JSON.stringify(list));
+      }
     } catch (e) {
       console.error('Failed to save vitals entry', e);
     }
@@ -111,30 +69,20 @@ export class VitalsDeviceService {
   }
 
   getConnectedDevices(patientId: string): WearableDeviceState[] {
+    if (!patientId) return [];
     try {
-      const data = localStorage.getItem(`${STORAGE_DEVICES_KEY}_${patientId}`);
-      if (data) return JSON.parse(data);
+      if (typeof localStorage !== 'undefined') {
+        const data = localStorage.getItem(`${STORAGE_DEVICES_KEY}_${patientId}`);
+        if (data) {
+          const parsed = JSON.parse(data);
+          return Array.isArray(parsed) ? parsed : [];
+        }
+      }
     } catch (e) {
       console.warn('Devices parsing warning:', e);
     }
 
-    return [
-      {
-        platform: 'apple_health',
-        deviceName: 'Apple Watch Series 9',
-        isConnected: true,
-        batteryLevel: 84,
-        lastSyncTimestamp: new Date(Date.now() - 3600000).toISOString(),
-        syncMetrics: ['Heart Rate', 'Blood Oxygen (SpO2)', 'Resting Energy', 'Daily Steps', 'Sleep Analysis']
-      },
-      {
-        platform: 'google_health_connect',
-        deviceName: 'Pixel Watch 2 / Health Connect',
-        isConnected: false,
-        lastSyncTimestamp: null,
-        syncMetrics: ['Continuous Heart Rate', 'Skin Temperature', 'Blood Glucose', 'Daily Exercise']
-      }
-    ];
+    return [];
   }
 
   toggleDeviceConnection(patientId: string, platform: 'apple_health' | 'google_health_connect' | 'fitbit', connect: boolean): WearableDeviceState[] {
@@ -143,9 +91,22 @@ export class VitalsDeviceService {
     if (dev) {
       dev.isConnected = connect;
       dev.lastSyncTimestamp = connect ? new Date().toISOString() : dev.lastSyncTimestamp;
-      if (connect && !dev.batteryLevel) dev.batteryLevel = 90;
+    } else if (connect) {
+      devices.push({
+        platform,
+        deviceName: platform === 'apple_health' ? 'Apple HealthKit' : platform === 'fitbit' ? 'Fitbit' : 'Google Health Connect',
+        isConnected: true,
+        lastSyncTimestamp: new Date().toISOString(),
+        syncMetrics: [],
+      });
     }
-    localStorage.setItem(`${STORAGE_DEVICES_KEY}_${patientId}`, JSON.stringify(devices));
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(`${STORAGE_DEVICES_KEY}_${patientId}`, JSON.stringify(devices));
+      }
+    } catch (e) {
+      console.warn('Wearable device persistence failed', e);
+    }
     return devices;
   }
 
@@ -156,92 +117,170 @@ export class VitalsDeviceService {
     bloodPressureDiastolic?: number;
     heartRate?: number;
     pulseBpm?: number;
+    spo2Percent?: number;
+    weightKg?: number;
     bloodGlucose?: number;
     bloodGlucoseFasting?: number;
     bloodGlucosePostPrandial?: number;
     sleepHours?: number;
+    sleepQualityScore?: number;
     stepCount?: number;
     dailySteps?: number;
+    activeMinutes?: number;
     symptoms?: string[];
-  }): any {
-    const systolic = params.systolicBp ?? params.bloodPressureSystolic ?? 120;
-    const diastolic = params.diastolicBp ?? params.bloodPressureDiastolic ?? 80;
-    const heartRate = params.heartRate ?? params.pulseBpm ?? 72;
-    const glucose = params.bloodGlucose ?? params.bloodGlucoseFasting ?? 95;
+  }): VitalsEntry & { systolicBp?: number; diastolicBp?: number; heartRate?: number; flags: string[] } {
+    const systolic = params.systolicBp ?? params.bloodPressureSystolic;
+    const diastolic = params.diastolicBp ?? params.bloodPressureDiastolic;
+    const heartRate = params.heartRate ?? params.pulseBpm;
+    const glucose = params.bloodGlucose ?? params.bloodGlucoseFasting;
+    const steps = params.stepCount ?? params.dailySteps;
     const flags: string[] = [];
 
-    if (systolic >= 130 || diastolic >= 85) flags.push('High Blood Pressure');
-    if (glucose > 140) flags.push('Elevated Blood Glucose');
-    if (heartRate > 100) flags.push('Tachycardia');
+    if ((systolic !== undefined && systolic >= 130) || (diastolic !== undefined && diastolic >= 85)) {
+      flags.push('High Blood Pressure');
+    }
+    if (glucose !== undefined && glucose > 140) {
+      flags.push('Elevated Blood Glucose');
+    }
+    if (heartRate !== undefined && heartRate > 100) {
+      flags.push('Tachycardia');
+    }
 
-    const entry: VitalsEntry = {
-      bloodPressureSystolic: systolic,
-      bloodPressureDiastolic: diastolic,
-      pulseBpm: heartRate,
-      bloodGlucoseFasting: glucose,
-      sleepHours: params.sleepHours ?? 7,
-      dailySteps: params.stepCount ?? params.dailySteps ?? 5000,
+    const entry: VitalsEntry & { systolicBp?: number; diastolicBp?: number; heartRate?: number; flags: string[] } = {
+      ...(systolic !== undefined ? { bloodPressureSystolic: systolic, systolicBp: systolic } : {}),
+      ...(diastolic !== undefined ? { bloodPressureDiastolic: diastolic, diastolicBp: diastolic } : {}),
+      ...(heartRate !== undefined ? { pulseBpm: heartRate, heartRate } : {}),
+      ...(params.spo2Percent !== undefined ? { spo2Percent: params.spo2Percent } : {}),
+      ...(params.weightKg !== undefined ? { weightKg: params.weightKg } : {}),
+      ...(glucose !== undefined ? { bloodGlucoseFasting: glucose } : {}),
+      ...(params.bloodGlucosePostPrandial !== undefined ? { bloodGlucosePostPrandial: params.bloodGlucosePostPrandial } : {}),
+      ...(params.sleepHours !== undefined ? { sleepHours: params.sleepHours } : {}),
+      ...(params.sleepQualityScore !== undefined ? { sleepQualityScore: params.sleepQualityScore } : {}),
+      ...(steps !== undefined ? { dailySteps: steps } : {}),
+      ...(params.activeMinutes !== undefined ? { activeMinutes: params.activeMinutes } : {}),
       symptoms: params.symptoms || [],
       source: 'manual',
-      recordedAt: new Date().toISOString()
+      recordedAt: new Date().toISOString(),
+      flags,
     };
-    (entry as any).systolicBp = systolic;
-    (entry as any).diastolicBp = diastolic;
-    (entry as any).heartRate = heartRate;
-    (entry as any).flags = flags;
 
-    return this.saveVitalsEntry(patientId, entry);
+    return this.saveVitalsEntry(patientId, entry) as VitalsEntry & {
+      systolicBp?: number;
+      diastolicBp?: number;
+      heartRate?: number;
+      flags: string[];
+    };
   }
 
-  syncWearableData(patientId: string, platform: 'apple_health' | 'google_health_connect' | string): any {
+  syncWearableData(
+    patientId: string,
+    platform: 'apple_health' | 'google_health_connect' | string,
+    payload?: Omit<VitalsEntry, 'recordedAt' | 'source'>
+  ): {
+    syncedCount: number;
+    supported: boolean;
+    latestEntry: VitalsEntry | null;
+    source: string;
+    message?: string;
+  } {
+    if (!payload || Object.keys(payload).length === 0) {
+      return {
+        syncedCount: 0,
+        supported: false,
+        latestEntry: null,
+        source: platform,
+        message: 'No live wearable bridge is connected in this browser session. Log your actual readings manually.',
+      };
+    }
+
     const devices = this.getConnectedDevices(patientId);
     const dev = devices.find(d => d.platform === platform);
     if (dev) {
       dev.lastSyncTimestamp = new Date().toISOString();
       try {
-        localStorage.setItem(`${STORAGE_DEVICES_KEY}_${patientId}`, JSON.stringify(devices));
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(`${STORAGE_DEVICES_KEY}_${patientId}`, JSON.stringify(devices));
+        }
       } catch (e) {
         console.warn('Wearable device persistence failed', e);
       }
     }
 
-    // Generate synced telemetry
-    const newEntry: VitalsEntry = {
-      bloodPressureSystolic: 119 + Math.floor(Math.random() * 8),
-      bloodPressureDiastolic: 78 + Math.floor(Math.random() * 6),
-      pulseBpm: 68 + Math.floor(Math.random() * 10),
-      spo2Percent: 98 + Math.floor(Math.random() * 2),
-      weightKg: 68.5,
-      bloodGlucoseFasting: 95 + Math.floor(Math.random() * 10),
-      bloodGlucosePostPrandial: 132 + Math.floor(Math.random() * 15),
-      dailySteps: 7500 + Math.floor(Math.random() * 2000),
-      activeMinutes: 35 + Math.floor(Math.random() * 25),
-      sleepHours: 7.2,
-      sleepQualityScore: 85,
-      symptoms: [],
-      recordedAt: new Date().toISOString(),
-      source: platform as any
-    };
+    const saved = this.saveVitalsEntry(patientId, {
+      ...payload,
+      source: platform as VitalsEntry['source'],
+    });
 
-    const list = this.getVitalsHistory(patientId);
-    list.unshift(newEntry);
-    try {
-      localStorage.setItem(`${STORAGE_VITALS_KEY}_${patientId}`, JSON.stringify(list));
-    } catch (e) {
-      console.warn('Vitals history persistence failed', e);
-    }
-
-    // Return hybrid response supporting both { latestEntry } and direct properties
-    const res: any = {
-      ...newEntry,
+    return {
       syncedCount: 1,
-      latestEntry: newEntry,
-      stepCount: newEntry.dailySteps,
-      heartRate: newEntry.pulseBpm,
-      source: platform
+      supported: true,
+      latestEntry: saved,
+      source: platform,
     };
-    return res;
   }
 }
 
 export const vitalsDeviceService = new VitalsDeviceService();
+
+async function loadVitalsFirestore() {
+  const [{ db, isFirebaseConfigured }, firestore] = await Promise.all([
+    import('../../lib/firebase'),
+    import('firebase/firestore'),
+  ]);
+  return { db, isFirebaseConfigured, firestore };
+}
+
+export async function persistVitalsEntryToFirestore(
+  patientId: string,
+  entry: VitalsEntry
+): Promise<void> {
+  if (!patientId) return;
+  const { db, isFirebaseConfigured, firestore } = await loadVitalsFirestore();
+  if (!isFirebaseConfigured) return;
+
+  const existing = vitalsDeviceService.getVitalsHistory(patientId).slice(0, 50);
+  const summary: Record<string, unknown> = {
+    updated_at: entry.recordedAt,
+    source: entry.source,
+    history: existing,
+  };
+  if (entry.bloodPressureSystolic !== undefined && entry.bloodPressureDiastolic !== undefined) {
+    summary.blood_pressure = `${entry.bloodPressureSystolic}/${entry.bloodPressureDiastolic}`;
+  }
+  if (entry.pulseBpm !== undefined) summary.pulse = entry.pulseBpm;
+  if (entry.spo2Percent !== undefined) summary.spo2 = entry.spo2Percent;
+  if (entry.bloodGlucoseFasting !== undefined) summary.blood_glucose_fasting = entry.bloodGlucoseFasting;
+  if (entry.weightKg !== undefined) summary.weight_kg = entry.weightKg;
+  if (entry.dailySteps !== undefined) summary.daily_steps = entry.dailySteps;
+  if (entry.activeMinutes !== undefined) summary.active_minutes = entry.activeMinutes;
+  if (entry.sleepHours !== undefined) summary.sleep_hours = entry.sleepHours;
+  if (entry.sleepQualityScore !== undefined) summary.sleep_quality_score = entry.sleepQualityScore;
+
+  await firestore.setDoc(
+    firestore.doc(db, 'patient_vitals', patientId),
+    summary,
+    { merge: true }
+  );
+}
+
+export async function hydrateVitalsFromFirestore(patientId: string): Promise<VitalsEntry[]> {
+  if (!patientId) return [];
+  try {
+    const { db, isFirebaseConfigured, firestore } = await loadVitalsFirestore();
+    if (!isFirebaseConfigured) return vitalsDeviceService.getVitalsHistory(patientId);
+    const snap = await firestore.getDoc(firestore.doc(db, 'patient_vitals', patientId));
+    if (snap.exists()) {
+      const data = snap.data() as Record<string, unknown>;
+      if (Array.isArray(data.history) && data.history.length > 0) {
+        const remoteHistory = data.history as VitalsEntry[];
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(`${STORAGE_VITALS_KEY}_${patientId}`, JSON.stringify(remoteHistory));
+        }
+        return remoteHistory;
+      }
+    }
+  } catch (e) {
+    console.warn('Firestore vitals hydration deferred:', e);
+  }
+  return vitalsDeviceService.getVitalsHistory(patientId);
+}

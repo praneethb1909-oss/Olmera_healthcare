@@ -39,8 +39,9 @@ html.dark, body.dark {
   --color-ink: #F2EFE8;          /* Warm parchment ink */
   --color-muted: #A7BBB6;
   --color-line: #264742;
-  --color-primary: #2D8A82;
-  --color-primary-hover: #24726B;
+  --color-primary: #14635C;      /* WCAG AA >= 6.8:1 with white text, >= 5.1:1 with mist */
+  --color-primary-hover: #0F514B;
+  --color-primary-text: #72CFC6; /* High-contrast teal text/icon on dark surfaces */
   --color-primary-subtle: #123C37; /* Subtle Deep Fern surface tint (dark theme) */
   --color-neon-cyan: #7BB5AE;
   --color-violet: #8D99BC;

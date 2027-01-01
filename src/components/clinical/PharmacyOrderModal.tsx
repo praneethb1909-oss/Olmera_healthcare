@@ -55,44 +55,41 @@ export function PharmacyOrderModal({
     return pharmacyOrderService.subscribeToMasterUpdates(syncMasterData);
   }, [syncMasterData]);
   const [address, setAddress] = useState({
-    street: 'Plot 42, Sunrise Colony',
-    city: 'Primary Zone',
-    postalCode: '532127',
-    landmark: 'Opposite GMR Care Gate'
+    street: '',
+    city: '',
+    postalCode: '',
+    landmark: ''
   });
-  const [phone, setPhone] = useState('+91 94401 23456');
+  const [phone, setPhone] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [placedOrder, setPlacedOrder] = useState<PharmacyOrder | null>(null);
 
   if (!isOpen) return null;
 
-  // Prepare ordered items from prescription
-  const items: OrderItem[] = (prescriptionItems.length > 0 ? prescriptionItems : [
-    { name: 'Telmisartan 40mg', dosage: '1 tab daily' },
-    { name: 'Metformin 500mg SR', dosage: '1 tab twice daily' }
-  ]).map((p, idx) => ({
+  // Prepare ordered items strictly from verified patient prescriptions
+  const items: OrderItem[] = prescriptionItems.map((p) => ({
     medicationName: p.name,
     dosage: p.dosage,
     quantity: 30,
-    unitPrice: 8 + (idx * 4),
-    totalPrice: (8 + (idx * 4)) * 30
+    unitPrice: 0,
+    totalPrice: 0
   }));
 
   const subtotal = items.reduce((sum, item) => sum + item.totalPrice, 0);
-  const deliveryFee = fulfillmentType === 'home_delivery' ? 40 : 0;
+  const deliveryFee = fulfillmentType === 'home_delivery' && items.length > 0 ? 40 : 0;
   const tax = Math.round(subtotal * 0.05 * 100) / 100;
   const total = subtotal + deliveryFee + tax;
 
   const handlePlaceOrder = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) return;
+    if (!user || items.length === 0) return;
 
     setIsSubmitting(true);
-    setTimeout(() => {
+    try {
       const order = pharmacyOrderService.createOrder({
         patientId: user.uid,
-        patientName: user.displayName || 'Demo Patient',
-        patientPhone: phone,
+        patientName: user.displayName || user.email?.split('@')[0] || 'Patient',
+        patientPhone: phone.trim(),
         prescribingDoctorId: selectedDoctorId || undefined,
         fulfillmentType,
         items,
@@ -100,10 +97,11 @@ export function PharmacyOrderModal({
         pickupPharmacyId: fulfillmentType !== 'home_delivery' ? selectedPharmacyId : undefined
       });
 
-      setIsSubmitting(false);
       setPlacedOrder(order);
       if (onOrderSuccess) onOrderSuccess(order);
-    }, 800);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -250,15 +248,21 @@ export function PharmacyOrderModal({
                   Prescription Items ({items.length})
                 </label>
                 <div className="p-3 bg-[var(--color-surface-subtle)] border border-[var(--color-line)] rounded-2xl space-y-2 max-h-40 overflow-y-auto">
-                  {items.map((item, i) => (
-                    <div key={i} className="flex justify-between items-center text-xs">
-                      <div>
-                        <span className="font-semibold text-[var(--color-ink)]">{item.medicationName}</span>
-                        <span className="text-[10px] text-[var(--color-muted)] block">Qty: {item.quantity} • {item.dosage}</span>
+                  {items.length === 0 ? (
+                    <p className="text-xs text-[var(--color-muted)] py-2">
+                      No approved prescription medications are available to order yet. Upload or receive a doctor-approved prescription first.
+                    </p>
+                  ) : (
+                    items.map((item, i) => (
+                      <div key={i} className="flex justify-between items-center text-xs">
+                        <div>
+                          <span className="font-semibold text-[var(--color-ink)]">{item.medicationName}</span>
+                          <span className="text-[10px] text-[var(--color-muted)] block">Qty: {item.quantity} • {item.dosage}</span>
+                        </div>
+                        <span className="font-semibold text-[var(--color-muted)]">Price at pharmacy</span>
                       </div>
-                      <span className="font-semibold text-[var(--color-ink)]">₹{item.totalPrice}</span>
-                    </div>
-                  ))}
+                    ))
+                  )}
                 </div>
               </div>
 
@@ -361,8 +365,8 @@ export function PharmacyOrderModal({
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmitting}
-                  className="btn-primary px-6 py-2.5 text-xs font-semibold shadow-sm flex items-center gap-1.5"
+                  disabled={isSubmitting || items.length === 0}
+                  className="btn-primary px-6 py-2.5 min-h-[44px] text-xs font-semibold shadow-sm flex items-center gap-1.5 disabled:opacity-50"
                 >
                   <CheckCircle2 size={14} />
                   <span>{isSubmitting ? 'Processing...' : 'Confirm Prescription Order'}</span>

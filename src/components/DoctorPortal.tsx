@@ -363,7 +363,6 @@ export function DoctorPortal() {
 
   const totalRevenue = stats.completed * 1200;
 
-  console.log('DoctorPortal is rendering its main content');
 
   return (
     <div className="space-y-8 relative min-h-screen pb-12">

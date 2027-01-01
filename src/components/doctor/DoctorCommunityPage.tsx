@@ -50,45 +50,7 @@ const CHANNELS = [
   'Diagnostics & Imaging',
 ];
 
-const SEED_POSTS: CommunityPost[] = [
-  {
-    id: 'comm-post-1',
-    authorName: 'Dr. Suresh',
-    authorEmail: 'suresh.a@olmera.health',
-    authorRole: 'Cardiology • Senior Consultant',
-    hospital: 'Olmera Institute of Medical Sciences',
-    createdAt: new Date(Date.now() - 3 * 3600000).toISOString(),
-    channel: 'Cardiology & Critical Care',
-    content:
-      'Updated outpatient hypertension titration protocol: review 24-hour ambulatory BP trends before adjusting ACEi/ARB dosing in elderly patients.',
-    attachmentLabel: 'Clinical Protocol Note',
-    likedBy: ['ablesh@olmera.health'],
-    bookmarkedBy: [],
-    comments: [
-      {
-        id: 'cmt-1',
-        authorName: 'Dr. Ablesh',
-        authorEmail: 'ablesh@olmera.health',
-        text: 'Aligned with our Internal Medicine outpatient follow-up checklist.',
-        createdAt: new Date(Date.now() - 2 * 3600000).toISOString(),
-      },
-    ],
-  },
-  {
-    id: 'comm-post-2',
-    authorName: 'Dr. Ablesh',
-    authorEmail: 'ablesh@olmera.health',
-    authorRole: 'Internal Medicine • Senior Consultant',
-    hospital: 'Olmera Center for Health',
-    createdAt: new Date(Date.now() - 8 * 3600000).toISOString(),
-    channel: 'Internal Medicine Rounds',
-    content:
-      'Grand rounds summary: early metabolic panel screening alongside fasting lipid profiles has improved pre-consultation triage accuracy.',
-    likedBy: [],
-    bookmarkedBy: [],
-    comments: [],
-  },
-];
+const SEED_POSTS: CommunityPost[] = [];
 
 function readPosts(): CommunityPost[] {
   if (typeof localStorage === 'undefined') return SEED_POSTS;

@@ -170,40 +170,6 @@ export function parsePrescriptionText(rawText: string, doctorName: string = 'Dr.
     }
   }
 
-  // Fallback defaults if parser finds nothing in rawText
-  if (parsedMeds.length === 0) {
-    parsedMeds.push(
-      {
-        id: 'med-default-1',
-        name: 'Metformin Hydrochloride',
-        dosage: '500 mg',
-        form: 'tablet',
-        frequency: 'Twice daily (1-0-1)',
-        timing: 'after_food',
-        scheduleSlots: ['morning', 'night'],
-        defaultTimes: ['08:30', '20:30'],
-        durationDays: 30,
-        instructions: 'Take immediately after breakfast and dinner to minimize GI upset.',
-        prescribingDoctor: doctorName,
-        prescribedDate: new Date().toISOString().split('T')[0]
-      },
-      {
-        id: 'med-default-2',
-        name: 'Telmisartan',
-        dosage: '40 mg',
-        form: 'tablet',
-        frequency: 'Once daily (Morning)',
-        timing: 'after_food',
-        scheduleSlots: ['morning'],
-        defaultTimes: ['08:00'],
-        durationDays: 30,
-        instructions: 'Take each morning at the same time. Check resting blood pressure weekly.',
-        prescribingDoctor: doctorName,
-        prescribedDate: new Date().toISOString().split('T')[0]
-      }
-    );
-  }
-
   return parsedMeds;
 }
 

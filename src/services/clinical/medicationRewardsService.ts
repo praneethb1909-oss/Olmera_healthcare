@@ -306,14 +306,57 @@ export function recordMedicationIntake(params: {
     notes: params.notes,
   };
 
-  // Replace previous entry for the same medication + slot + date so re-logging stays idempotent
-  const existing = getIntakeLogs(params.patientId).filter(
-    (e) => !(e.dateKey === dateKey && e.medicationId === params.medicationId && e.slot === params.slot)
+  // Prevent double-claiming / re-logging once a dose for this date + slot has been recorded
+  const allLogs = getIntakeLogs(params.patientId);
+  const alreadyLogged = allLogs.find(
+    (e) => e.dateKey === dateKey && e.medicationId === params.medicationId && e.slot === params.slot
   );
-  writeJson(`${LOGS_STORAGE_PREFIX}${params.patientId}`, [log, ...existing].slice(0, 500));
+  if (alreadyLogged) {
+    throw new Error(
+      `This ${params.slot} dose for ${params.medicationName} is already recorded (${alreadyLogged.status === 'taken' ? `+${alreadyLogged.pointsEarned} pt claimed` : 'missed'}). Points cannot be claimed twice.`
+    );
+  }
+
+  writeJson(`${LOGS_STORAGE_PREFIX}${params.patientId}`, [log, ...allLogs].slice(0, 500));
 
   emitSync({ scope: 'logs', patientId: params.patientId });
   return { log };
+}
+
+/**
+ * Returns remaining days for a medication course ("mission") based on
+ * prescribedDate + durationDays. Returns null if prescribedDate is absent.
+ * A 3-day course started on day 0 is active for days 0, 1, 2 and closed on day 3+.
+ */
+export function getMedicationDaysRemaining(
+  med: ParsedMedication,
+  now: Date = new Date()
+): number | null {
+  if (!med.prescribedDate || !med.durationDays || med.durationDays <= 0) return null;
+  const startMatch = String(med.prescribedDate).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!startMatch) return null;
+  const startLocal = new Date(
+    Number(startMatch[1]),
+    Number(startMatch[2]) - 1,
+    Number(startMatch[3])
+  );
+  const todayLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const elapsedDays = Math.floor((todayLocal.getTime() - startLocal.getTime()) / (24 * 60 * 60 * 1000));
+  if (elapsedDays < 0) return med.durationDays;
+  return Math.max(0, med.durationDays - elapsedDays);
+}
+
+/**
+ * True while a medication course is still within its prescribed duration.
+ * Once the duration (e.g., 3 days or 7 days) has elapsed, returns false so
+ * the course is automatically closed and hidden from active views.
+ */
+export function isMedicationActive(
+  med: ParsedMedication,
+  now: Date = new Date()
+): boolean {
+  const remaining = getMedicationDaysRemaining(med, now);
+  return remaining === null || remaining > 0;
 }
 
 function readScheduledByDay(): Record<string, number> {

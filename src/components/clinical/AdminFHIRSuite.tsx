@@ -6,8 +6,8 @@ import {
 import { fhirService, FHIRBundle } from '../../services/clinical/fhirService';
 
 export function AdminFHIRSuite() {
-  const [patientId, setPatientId] = useState('demo-patient-001');
-  const [patientName, setPatientName] = useState('Priya Sharma');
+  const [patientId, setPatientId] = useState('');
+  const [patientName, setPatientName] = useState('');
   const [activeTab, setActiveTab] = useState<'export' | 'ingest'>('export');
   const [exportedBundle, setExportedBundle] = useState<FHIRBundle | null>(null);
   const [importJson, setImportJson] = useState('');

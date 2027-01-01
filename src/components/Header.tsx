@@ -173,35 +173,35 @@ export function Header({ role, user, onToggleSidebar, setView }: HeaderProps) {
   };
 
   return (
-    <header className="h-20 lg:h-22 bg-[var(--color-surface)]/90 border-b border-[var(--color-line)] flex items-center justify-between px-4 sm:px-6 lg:px-8 sticky top-0 z-40 backdrop-blur-md transition-all duration-300 pt-[var(--safe-area-inset-top)]">
-      <div className="flex items-center gap-4">
+    <header className="h-16 sm:h-20 bg-[var(--color-surface)]/95 border-b border-[var(--color-line)] flex items-center justify-between gap-2 px-3 sm:px-6 lg:px-8 sticky top-0 z-40 backdrop-blur-md transition-all duration-300 pt-[var(--safe-area-inset-top)]">
+      <div className="flex items-center gap-2 sm:gap-4 min-w-0">
         <button
           onClick={onToggleSidebar}
-          className="lg:hidden p-2.5 hover:bg-[var(--color-surface-subtle)] rounded-xl text-[var(--color-muted)] hover:text-[var(--color-ink)] transition-colors min-h-[44px] min-w-[44px] flex items-center justify-center z-50 relative"
+          className="lg:hidden p-2 hover:bg-[var(--color-surface-subtle)] rounded-xl text-[var(--color-muted)] hover:text-[var(--color-ink)] transition-colors min-h-[44px] min-w-[44px] flex items-center justify-center shrink-0"
           aria-label="Toggle navigation menu"
           title="Toggle Navigation Menu"
         >
-          <Menu size={22} />
+          <Menu size={20} />
         </button>
 
         {/* Brand Wordmark in Header */}
-        <div 
-          className="flex items-center gap-4 cursor-pointer"
+        <div
+          className="flex items-center gap-3 cursor-pointer min-w-0"
           onClick={() => setView?.('dashboard')}
           title="Go to Dashboard Overview"
         >
-          <OlmeraWordmark className="h-7 w-auto" />
-          <div className="hidden sm:block h-5 w-[1px] bg-[var(--color-line)]"></div>
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-semibold text-[var(--color-muted)] font-sans">
+          <OlmeraWordmark className="h-6 sm:h-7 w-auto shrink-0" />
+          <div className="hidden sm:block h-5 w-[1px] bg-[var(--color-line)] shrink-0"></div>
+          <div className="hidden sm:flex items-center gap-2 min-w-0">
+            <span className="text-xs font-semibold text-[var(--color-muted)] font-sans truncate">
               {getRoleLabel()}
             </span>
-            <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-primary)] opacity-80"></span>
+            <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-primary)] opacity-80 shrink-0"></span>
           </div>
         </div>
       </div>
 
-      <div className="flex items-center gap-2 sm:gap-3 md:gap-4">
+      <div className="flex items-center gap-1.5 sm:gap-2.5 md:gap-3 shrink-0">
         {/* Search Input Bar */}
         <form 
           onSubmit={handleSearchSubmit}
@@ -264,7 +264,7 @@ export function Header({ role, user, onToggleSidebar, setView }: HeaderProps) {
         <button 
           type="button"
           onClick={handleNavigateSettings}
-          className="p-2.5 hover:bg-[var(--color-surface-subtle)] rounded-xl border border-[var(--color-line)] text-[var(--color-muted)] hover:text-[var(--color-ink)] transition-all min-h-[44px] min-w-[44px] flex items-center justify-center"
+          className="hidden sm:flex p-2.5 hover:bg-[var(--color-surface-subtle)] rounded-xl border border-[var(--color-line)] text-[var(--color-muted)] hover:text-[var(--color-ink)] transition-all min-h-[44px] min-w-[44px] items-center justify-center"
           title="Account & Portal Settings"
           aria-label="Account & Portal Settings"
         >

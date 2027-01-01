@@ -17,7 +17,10 @@ import {
 } from '../llm.js';
 
 const FIXED_TEMPERATURE = 0.1;
-export const OCR_PROVIDER_TIMEOUT_MS = 15_000;
+export const OCR_PROVIDER_TIMEOUT_MS = 18_000;
+// Total wall-clock budget for the Gemini OCR fallback across all candidate models.
+export const OCR_TOTAL_BUDGET_MS = 26_000;
+const DEPRECATED_GEMINI_OCR_MODELS = new Set(['gemini-2.0-flash', 'gemini-2.5-flash']);
 export const KUMO_REQUEST_TIMEOUT_MS = 30_000;
 
 const DEFAULT_KUMO_ENDPOINT =
@@ -204,41 +207,62 @@ async function handleOcrRequest(req: any, res: any) {
 
     const geminiKey = process.env.GEMINI_API_KEY;
     if (!extractedText && base64Data && geminiKey) {
-      const geminiModel = process.env.GEMINI_OCR_MODEL || 'gemini-2.0-flash';
-      const geminiResult = await fetchOcrProviderJson({
-        url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent?key=${encodeURIComponent(geminiKey)}`,
-        providerLabel: 'Gemini Vision',
-        init: {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [
-                  {
-                    text: 'Transcribe all visible medical text, lab test names, numeric values, units, reference ranges, medications, dosages, and physician notes accurately. Do not invent missing values.',
-                  },
-                  { inlineData: { mimeType, data: base64Data } },
-                ],
-              },
-            ],
-            generationConfig: { temperature: FIXED_TEMPERATURE, maxOutputTokens: 2048 },
-          }),
-        },
-      });
-      if (geminiResult.ok) {
-        const text = geminiResult.data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-        if (text.trim()) {
-          extractedText = text.trim();
-          ocrProvider = 'gemini_vision';
-        }
-      } else if (geminiResult.error) {
-        providerErrors.push({
-          provider: 'gemini_vision',
-          status: geminiResult.status,
-          timedOut: geminiResult.timedOut,
-          error: geminiResult.error,
+      const configuredModel = (process.env.GEMINI_OCR_MODEL || '').trim();
+      const validConfigured =
+        configuredModel && !DEPRECATED_GEMINI_OCR_MODELS.has(configuredModel)
+          ? configuredModel
+          : '';
+      const candidateModels = Array.from(
+        new Set(
+          [validConfigured, 'gemini-2.0-flash', 'gemini-2.5-flash'].filter(Boolean)
+        )
+      );
+      const geminiBudgetStart = Date.now();
+      for (const geminiModel of candidateModels) {
+        const remainingMs = OCR_TOTAL_BUDGET_MS - (Date.now() - geminiBudgetStart);
+        if (remainingMs < 3_000) break;
+        const perModelTimeout = Math.min(OCR_PROVIDER_TIMEOUT_MS, remainingMs);
+        const geminiResult = await fetchOcrProviderJson({
+          url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent?key=${encodeURIComponent(geminiKey)}`,
+          providerLabel: `Gemini Vision (${geminiModel})`,
+          timeoutMs: perModelTimeout,
+          init: {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [
+                {
+                  parts: [
+                    {
+                      text:
+                        'Transcribe ALL visible handwritten and printed text from this prescription accurately, preserving line breaks. ' +
+                        'For every numbered medication, keep the medicine name + strength on its own line (e.g. "1. Amoxicillin 500 mg") ' +
+                        'and its instructions directly below starting with "- " (e.g. "- Take 1 capsule thrice daily for 7 days."). ' +
+                        'Include the doctor name, date, and patient details. Do not invent or omit any medicine.',
+                    },
+                    { inlineData: { mimeType, data: base64Data } },
+                  ],
+                },
+              ],
+              generationConfig: { temperature: FIXED_TEMPERATURE, maxOutputTokens: 2048 },
+            }),
+          },
         });
+        if (geminiResult.ok) {
+          const text = geminiResult.data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          if (text.trim()) {
+            extractedText = text.trim();
+            ocrProvider = 'gemini_vision';
+            break;
+          }
+        } else if (geminiResult.error) {
+          providerErrors.push({
+            provider: `gemini_vision:${geminiModel}`,
+            status: geminiResult.status,
+            timedOut: geminiResult.timedOut,
+            error: geminiResult.error,
+          });
+        }
       }
     }
 

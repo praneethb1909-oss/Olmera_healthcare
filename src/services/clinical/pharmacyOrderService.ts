@@ -202,38 +202,7 @@ export class PharmacyOrderService {
       console.warn('Failed to parse orders store', e);
     }
 
-    // Default sample orders
-    return [
-      {
-        id: 'ord-89421',
-        patientId: 'demo-patient-uid',
-        patientName: 'Demo Patient',
-        patientPhone: '+91 98765 43210',
-        fulfillmentType: 'home_delivery',
-        status: 'out_for_delivery',
-        items: [
-          { medicationName: 'Telmisartan 40mg', dosage: '1 tablet daily', quantity: 30, unitPrice: 8, totalPrice: 240 },
-          { medicationName: 'Metformin 500mg SR', dosage: '1 tablet twice daily', quantity: 60, unitPrice: 3.5, totalPrice: 210 }
-        ],
-        subtotal: 450,
-        deliveryFee: 40,
-        tax: 22.5,
-        totalAmount: 512.5,
-        createdAt: new Date(Date.now() - 4 * 3600000).toISOString(),
-        updatedAt: new Date(Date.now() - 30 * 60000).toISOString(),
-        deliveryAddress: {
-          street: 'Plot 42, Sunrise Colony',
-          city: 'Primary Zone',
-          postalCode: '500001',
-          landmark: 'Near Main Gate'
-        },
-        courierTracking: {
-          carrierName: 'Olmera Health Fleet Delivery',
-          trackingId: 'OLM-DEL-89421',
-          estimatedDeliveryTime: 'Today by 5:30 PM'
-        }
-      }
-    ];
+    return [];
   }
 
   private saveStore(orders: PharmacyOrder[], notify = true): void {

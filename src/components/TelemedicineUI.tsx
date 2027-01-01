@@ -488,37 +488,44 @@ export function TelemedicineUI({
   }
 
   return (
-    <div className="max-w-3xl mx-auto animate-fadeIn pb-12">
-          <div className="card p-10 text-center border-t-8 border-t-emerald-500">
-        <div className="w-24 h-24 bg-emerald-50 dark:bg-emerald-900/20 rounded-[2.5rem] flex items-center justify-center mx-auto mb-8 text-emerald-600 shadow-xl shadow-emerald-100 dark:shadow-none">
-          <CheckCircle2 size={48} strokeWidth={2.5} />
+    <div className="max-w-3xl mx-auto animate-fadeIn pb-12 font-ui">
+      <div className="card-olmera p-8 sm:p-10 text-center border-t-4 border-t-[var(--color-primary)]">
+        <div className="w-20 h-20 bg-[var(--color-primary-subtle)] rounded-3xl flex items-center justify-center mx-auto mb-6 text-[var(--color-primary)] border border-[var(--color-line)]">
+          <CheckCircle2 size={40} strokeWidth={2} />
         </div>
-        <h1 className="text-4xl font-black text-slate-900 dark:text-white mb-4 tracking-tighter">Session Completed</h1>
-        <p className="text-slate-500 dark:text-slate-400 font-medium mb-10 text-lg">
-          Your consultation with <span className="text-[#1E88E5] font-black">{doctorName}</span> has ended successfully. A summary has been generated.
+        <h1 className="text-3xl font-display font-semibold text-[var(--color-ink)] mb-3 tracking-tight">Session Completed</h1>
+        <p className="text-[var(--color-muted)] mb-8 text-base">
+          Your consultation with <span className="text-[var(--color-primary)] font-semibold">{doctorName}</span> has ended.
         </p>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 mb-10 text-left">
-          <div className="p-6 bg-slate-50 dark:bg-slate-800/50 rounded-3xl border border-slate-100 dark:border-slate-800">
-            <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest block mb-4">Diagnosis Summary</span>
-            <p className="text-sm font-bold text-slate-700 dark:text-slate-300 leading-relaxed">Mild hypertension noted. Follow-up blood profile recommended in 14 days.</p>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-8 text-left">
+          <div className="p-5 bg-[var(--color-surface-subtle)] rounded-2xl border border-[var(--color-line)]">
+            <span className="text-[11px] font-semibold text-[var(--color-muted)] uppercase tracking-wider block mb-2">Clinical Summary</span>
+            <p className="text-sm text-[var(--color-ink)] leading-relaxed">
+              No clinician summary has been published for this session yet. Notes will appear in your medical records once signed by your doctor.
+            </p>
           </div>
-          <div className="p-6 bg-slate-50 dark:bg-slate-800/50 rounded-3xl border border-slate-100 dark:border-slate-800 flex flex-col justify-between">
-            <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest block mb-4">Duration</span>
-            <div className="flex items-end gap-2">
-              <span className="text-3xl font-black text-slate-900 dark:text-white">18:42</span>
-              <span className="text-xs font-bold text-slate-400 pb-1">MINUTES</span>
-            </div>
+          <div className="p-5 bg-[var(--color-surface-subtle)] rounded-2xl border border-[var(--color-line)] flex flex-col justify-between">
+            <span className="text-[11px] font-semibold text-[var(--color-muted)] uppercase tracking-wider block mb-2">Session Status</span>
+            <p className="text-lg font-display font-semibold text-[var(--color-ink)]">Ended</p>
+            <p className="text-xs text-[var(--color-muted)] mt-1">
+              Check Billing &amp; Records for invoice status once finalized.
+            </p>
           </div>
         </div>
 
-        <div className="flex flex-col sm:flex-row gap-4">
-          <button className="flex-1 btn-outline py-4 flex items-center justify-center gap-2">
-            <Download size={20} /> Download Invoice
+        <div className="flex flex-col sm:flex-row gap-3">
+          <button
+            type="button"
+            onClick={() => (window as any).setView?.('patient-billing')}
+            className="btn-outline flex-1 min-h-[44px] py-3 flex items-center justify-center gap-2 text-sm font-semibold rounded-xl"
+          >
+            <Download size={18} /> View Billing &amp; Records
           </button>
-          <button 
+          <button
+            type="button"
             onClick={onBack}
-            className="flex-1 btn-primary py-4 shadow-2xl shadow-blue-200 dark:shadow-none"
+            className="btn-primary flex-1 min-h-[44px] py-3 text-sm font-semibold rounded-xl"
           >
             Go to My Records
           </button>

@@ -1352,7 +1352,7 @@ export function DoctorAIAssistantPage() {
                         )}
 
                         {/* Provenance Footer + Copy */}
-                        {!msg.isError && (
+                        {!msg.isError && analysis?.generatedBy !== 'conversation' && (
                           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--color-line)]">
                             <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-[var(--color-muted)]">
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-[var(--color-line)] bg-[var(--color-surface-subtle)]">

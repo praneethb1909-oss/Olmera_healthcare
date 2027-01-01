@@ -55,18 +55,17 @@ export function DashboardLayout({ children, currentView, setView, role, user }: 
         <Footer setView={setView} />
       </main>
 
-      {/* Floating Olmera AI Assistant Trigger */}
-      {!isAIOpen && (
+      {/* Floating Olmera AI Assistant Trigger (hidden inside full-screen AI & Chat workspaces) */}
+      {!isAIOpen && currentView !== 'doctor-ai-assistant' && currentView !== 'patient-team-chat' && currentView !== 'doctor-team-chat' && (
         <button
+          type="button"
           onClick={() => setIsAIOpen(true)}
-          className="fixed bottom-20 md:bottom-8 right-5 z-40 flex items-center gap-2.5 px-4 py-3 bg-[var(--color-primary)] text-white rounded-full shadow-lg hover:shadow-xl hover:scale-105 active:scale-95 transition-all duration-200 border border-white/20 group"
+          className="fixed bottom-20 md:bottom-5 right-4 z-40 inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] text-white rounded-full shadow-sm hover:shadow-md active:scale-95 transition-all duration-150 border border-white/15 group"
           aria-label="Open Olmera AI Healthcare Assistant"
         >
-          <div className="w-7 h-7 rounded-full bg-white/15 flex items-center justify-center">
-            <Sparkles size={16} className="text-[var(--color-mist)] group-hover:rotate-12 transition-transform" />
-          </div>
-          <span className="font-ui font-semibold text-xs tracking-wide hidden sm:inline">Ask Olmera AI</span>
-          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+          <Sparkles size={13} className="text-[var(--color-mist)] shrink-0" aria-hidden="true" />
+          <span className="font-ui font-medium text-[11px] tracking-wide hidden sm:inline">Ask Olmera AI</span>
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" aria-hidden="true"></span>
         </button>
       )}
 

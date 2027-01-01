@@ -1,8 +1,8 @@
 (function () {
   try {
     var savedTheme = localStorage.getItem('olmera_theme');
-    var systemDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-    var isDark = savedTheme === 'dark' || (!savedTheme && systemDark);
+    // Default to calm Light Parchment theme for WCAG AA readability unless user explicitly chooses dark mode
+    var isDark = savedTheme === 'dark';
 
     document.documentElement.classList.toggle('dark', isDark);
 

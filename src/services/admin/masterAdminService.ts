@@ -105,6 +105,7 @@ export interface DoctorNotificationRecord {
 
 export interface MasterDoctorRecord {
   id: string;
+  user_id?: string;
   fullName: string;
   email: string;
   phone: string;
@@ -116,6 +117,8 @@ export interface MasterDoctorRecord {
   isCustomHospital?: boolean;
   customHospitalName?: string;
   hierarchyRole: 'senior_consultant' | 'junior_resident';
+  assignedSeniorDoctorId?: string;
+  assignedSeniorDoctorName?: string;
   status: 'active' | 'pending_approval' | 'rejected' | 'deactivated';
   licenseNumber?: string;
   uploadedDocuments?: DoctorDocumentItem[];
@@ -134,6 +137,156 @@ export interface MasterDoctorRecord {
   slot_windows?: DoctorSlotWindow[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CareTeamDoctorEntry {
+  uid: string;
+  docId: string;
+  name: string;
+  email: string;
+  role: 'senior_consultant' | 'junior_resident';
+  specialization: string;
+  department: string;
+  hospitalName: string;
+  assignedSeniorDoctorId?: string;
+  assignedSeniorDoctorName?: string;
+}
+
+export interface CareTeamDoctorDirectory {
+  seniors: CareTeamDoctorEntry[];
+  juniors: CareTeamDoctorEntry[];
+  juniorsBySeniorId: Record<string, CareTeamDoctorEntry[]>;
+  namesById: Record<string, string>;
+}
+
+const VALID_DOCTOR_STATUSES = new Set<MasterDoctorRecord['status']>([
+  'active',
+  'pending_approval',
+  'rejected',
+  'deactivated',
+]);
+
+/** Returns true for legacy seed-script doctor IDs (e.g. `doc-1`, `doc-12`). */
+export function isLegacySeedDoctorId(docId: string): boolean {
+  return /^doc-\d+$/i.test(String(docId || '').trim());
+}
+
+/**
+ * Strictly parses an explicitly stored doctor role.
+ * Returns `null` when missing or unrecognized instead of assuming Senior Doctor.
+ */
+export function normalizeExplicitDoctorRole(
+  raw: unknown
+): 'senior_consultant' | 'junior_resident' | null {
+  const clean = String(raw || '').trim().toLowerCase();
+  if (clean === 'senior_consultant' || clean === 'senior' || clean === 'senior_doctor') {
+    return 'senior_consultant';
+  }
+  if (clean === 'junior_resident' || clean === 'junior' || clean === 'junior_doctor') {
+    return 'junior_resident';
+  }
+  return null;
+}
+
+/**
+ * Verifies a Firestore `doctors` document represents an actual registered doctor
+ * managed via Master Data (excluding legacy seed entries).
+ */
+export function isVerifiedMasterDoctorDoc(docId: string, data: Record<string, unknown>): boolean {
+  if (!docId || isLegacySeedDoctorId(docId)) return false;
+  const role = normalizeExplicitDoctorRole(data.hierarchyRole);
+  const statusRaw = String(data.status || '').trim().toLowerCase();
+  const hasExplicitStatus = VALID_DOCTOR_STATUSES.has(statusRaw as MasterDoctorRecord['status']);
+  return Boolean(role || hasExplicitStatus);
+}
+
+/**
+ * Builds the Care Team Chat doctor directory exclusively from verified, active,
+ * non-deleted database records with explicit roles. Never fabricates entries.
+ */
+export function buildCareTeamDoctorDirectory(
+  rawDocs: Array<Record<string, unknown> & { id: string }>
+): CareTeamDoctorDirectory {
+  const seniors: CareTeamDoctorEntry[] = [];
+  const juniors: CareTeamDoctorEntry[] = [];
+  const namesById: Record<string, string> = {};
+  const seen = new Set<string>();
+
+  for (const data of rawDocs) {
+    const docId = String(data.id || '').trim();
+    if (!docId || isLegacySeedDoctorId(docId)) continue;
+    if (data.isDeleted === true) continue;
+
+    const status = String(data.status || '').trim().toLowerCase();
+    if (status !== 'active') continue;
+
+    const role = normalizeExplicitDoctorRole(data.hierarchyRole);
+    if (!role) continue;
+
+    const uid = String(data.user_id || data.userId || docId).trim();
+    if (!uid) continue;
+
+    const dedupeKey = String(data.email || '').trim().toLowerCase() || uid.toLowerCase();
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    const resolvedName = [
+      data.fullName,
+      data.full_name,
+      data.name,
+      data.displayName,
+    ].find((v): v is string => typeof v === 'string' && v.trim().length > 0);
+    const name = resolvedName ? resolvedName.trim() : '';
+    if (!name) continue;
+
+    const specialization = String(data.specialization || data.specialty || data.department || '').trim();
+    const department = String(data.department || specialization).trim();
+    const hospitalName = String(data.hospitalName || data.hospital_name || '').trim();
+    const assignedSeniorDoctorId = String(data.assignedSeniorDoctorId || '').trim() || undefined;
+    const assignedSeniorDoctorName = String(data.assignedSeniorDoctorName || '').trim() || undefined;
+
+    namesById[uid] = name;
+    namesById[docId] = name;
+
+    const entry: CareTeamDoctorEntry = {
+      uid,
+      docId,
+      name,
+      email: String(data.email || '').trim().toLowerCase(),
+      role,
+      specialization: specialization || 'General',
+      department: department || specialization || 'General',
+      hospitalName,
+      ...(role === 'junior_resident' && assignedSeniorDoctorId
+        ? { assignedSeniorDoctorId, assignedSeniorDoctorName }
+        : {}),
+    };
+
+    if (role === 'senior_consultant') {
+      seniors.push(entry);
+    } else {
+      juniors.push(entry);
+    }
+  }
+
+  seniors.sort((a, b) => a.name.localeCompare(b.name));
+  juniors.sort((a, b) => a.name.localeCompare(b.name));
+
+  const juniorsBySeniorId: Record<string, CareTeamDoctorEntry[]> = {};
+  for (const sr of seniors) {
+    juniorsBySeniorId[sr.uid] = [];
+  }
+  for (const jr of juniors) {
+    if (!jr.assignedSeniorDoctorId) continue;
+    const matchedSenior = seniors.find(
+      (sr) => sr.uid === jr.assignedSeniorDoctorId || sr.docId === jr.assignedSeniorDoctorId
+    );
+    if (matchedSenior) {
+      juniorsBySeniorId[matchedSenior.uid].push(jr);
+    }
+  }
+
+  return { seniors, juniors, juniorsBySeniorId, namesById };
 }
 
 export interface MasterHospitalRecord {
@@ -254,39 +407,6 @@ const DEFAULT_PATIENTS: MasterPatientRecord[] = [
   },
 ];
 
-const DEFAULT_DOCTORS: MasterDoctorRecord[] = [
-  {
-    id: 'doc-sr-01',
-    fullName: 'Dr. Suresh',
-    email: 'suresh.a@olmera.health',
-    phone: '+91 891 274 8810',
-    department: 'Cardiology',
-    specialization: 'Cardiology',
-    qualification: 'MBBS, MD, DM (Cardiology)',
-    experienceYears: 18,
-    hospitalName: 'Olmera Institute of Medical Sciences',
-    hierarchyRole: 'senior_consultant',
-    status: 'active',
-    createdAt: '2025-01-10T08:00:00.000Z',
-    updatedAt: '2026-11-20T09:30:00.000Z',
-  },
-  {
-    id: 'doc-sr-02',
-    fullName: 'Dr. Abhilash',
-    email: 'abhilash@olmera.health',
-    phone: '+91 98480 41209',
-    department: 'Internal Medicine',
-    specialization: 'Internal Medicine',
-    qualification: 'MBBS, MD (Internal Medicine)',
-    experienceYears: 12,
-    hospitalName: 'Olmera Center for Health',
-    hierarchyRole: 'senior_consultant',
-    status: 'active',
-    createdAt: '2026-02-14T10:00:00.000Z',
-    updatedAt: '2026-11-21T14:20:00.000Z',
-  },
-];
-
 const DEFAULT_HOSPITALS: MasterHospitalRecord[] = [
   {
     id: 'hosp-1',
@@ -404,8 +524,8 @@ export function buildDefaultDoctorSlotWindows(
 
 function normalizeDoctorRecord(item: MasterDoctorRecord): MasterDoctorRecord {
   const legacy = item as unknown as Record<string, any>;
-  const specialization = item.specialization || legacy.specialty || item.department || 'General Medicine';
-  const hospitalName = item.hospitalName || legacy.hospital_name || 'Olmera Network Facility';
+  const specialization = item.specialization || legacy.specialty || item.department || '';
+  const hospitalName = item.hospitalName || legacy.hospital_name || '';
   const duration = Number.isFinite(Number(item.slot_duration_minutes)) ? Number(item.slot_duration_minutes) : 20;
   const availableDays =
     Array.isArray(item.available_days) && item.available_days.length > 0
@@ -414,7 +534,12 @@ function normalizeDoctorRecord(item: MasterDoctorRecord): MasterDoctorRecord {
   const slotWindows =
     Array.isArray(item.slot_windows) && item.slot_windows.length > 0
       ? item.slot_windows
-      : buildDefaultDoctorSlotWindows(hospitalName, duration);
+      : buildDefaultDoctorSlotWindows(hospitalName || 'Olmera Network Facility', duration);
+  const explicitRole = normalizeExplicitDoctorRole(item.hierarchyRole);
+  const rawStatus = String(item.status || '').trim().toLowerCase();
+  const explicitStatus = VALID_DOCTOR_STATUSES.has(rawStatus as MasterDoctorRecord['status'])
+    ? (rawStatus as MasterDoctorRecord['status'])
+    : item.status;
   return {
     ...item,
     fullName: item.fullName || legacy.name || 'Specialist',
@@ -422,11 +547,11 @@ function normalizeDoctorRecord(item: MasterDoctorRecord): MasterDoctorRecord {
     phone: item.phone || '',
     department: item.department || specialization,
     specialization,
-    qualification: item.qualification || legacy.education || 'MBBS, MD',
+    qualification: item.qualification || legacy.education || '',
     experienceYears: Number.isFinite(Number(item.experienceYears)) ? Number(item.experienceYears) : 0,
     hospitalName,
-    hierarchyRole: item.hierarchyRole || 'senior_consultant',
-    status: item.status || 'active',
+    hierarchyRole: (explicitRole ?? ('' as MasterDoctorRecord['hierarchyRole'])),
+    status: explicitStatus,
     available_days: availableDays,
     available_hours_start: item.available_hours_start || '09:00',
     available_hours_end: item.available_hours_end || '17:00',
@@ -578,45 +703,19 @@ export class MasterAdminService {
 
     try {
       const drsSnap = await getDocs(collection(db, 'doctors'));
-      if (!drsSnap.empty) {
-        const rawDocs = drsSnap.docs.map(d => {
-          const data = d.data() as Record<string, any>;
-          return {
-            ...data,
-            id: d.id,
-            fullName: data.fullName || data.full_name || data.name || 'Doctor',
-            email: typeof data.email === 'string' ? data.email : '',
-          } as MasterDoctorRecord;
-        });
-        const verifiedDocs = rawDocs.filter(d => {
-          const isLegacySeedId = /^doc-\d+$/i.test(d.id || '');
-          const hasMasterRole = Boolean(d.hierarchyRole);
-          const hasExplicitStatus = Boolean(d.status);
-          const nameLower = (d.fullName || (d as any).name || '').toLowerCase();
-          const isBaselineVerified =
-            d.id === 'doc-sr-01' ||
-            d.id === 'doc-sr-02' ||
-            nameLower.includes('suresh') ||
-            nameLower.includes('abhilash');
-          return isBaselineVerified || (!isLegacySeedId && (hasMasterRole || hasExplicitStatus));
-        });
-        const mergedDocs = [...verifiedDocs];
-        for (const baseDoc of DEFAULT_DOCTORS) {
-          const baseKey = baseDoc.id === 'doc-sr-01' ? 'suresh' : 'abhilash';
-          const alreadyExists = mergedDocs.some(d => {
-            const nameLower = (d.fullName || (d as any).name || '').toLowerCase();
-            return (
-              d.id === baseDoc.id ||
-              (d.email && d.email.toLowerCase() === baseDoc.email.toLowerCase()) ||
-              nameLower.includes(baseKey)
-            );
-          });
-          if (!alreadyExists) {
-            mergedDocs.push(baseDoc);
-          }
-        }
-        writeStore(DOCTORS_KEY, mergedDocs);
-      }
+      const rawDocs = drsSnap.docs.map(d => {
+        const data = d.data() as Record<string, any>;
+        return {
+          ...data,
+          id: d.id,
+          fullName: data.fullName || data.full_name || data.name || 'Doctor',
+          email: typeof data.email === 'string' ? data.email : '',
+        } as MasterDoctorRecord;
+      });
+      const verifiedDocs = rawDocs.filter(d =>
+        isVerifiedMasterDoctorDoc(d.id, d as unknown as Record<string, unknown>)
+      );
+      writeStore(DOCTORS_KEY, verifiedDocs);
     } catch (e) {
       console.warn('Firestore doctors sync warning:', e);
     }
@@ -998,12 +1097,38 @@ export class MasterAdminService {
   }
 
   public getDoctors(includeArchived = false): MasterDoctorRecord[] {
-    const all = deduplicateDoctors(readStore<MasterDoctorRecord[]>(DOCTORS_KEY, DEFAULT_DOCTORS));
+    const all = deduplicateDoctors(readStore<MasterDoctorRecord[]>(DOCTORS_KEY, []));
     return includeArchived ? all : all.filter(d => !d.isDeleted);
   }
 
   public getActiveDoctors(): MasterDoctorRecord[] {
-    return this.getDoctors(false).filter(d => d.status === 'active' && !d.isDeleted);
+    return this.getDoctors(false).filter(
+      d =>
+        d.status === 'active' &&
+        !d.isDeleted &&
+        !isLegacySeedDoctorId(d.id) &&
+        normalizeExplicitDoctorRole(d.hierarchyRole) !== null
+    );
+  }
+
+  public getCareTeamDoctorDirectory(): CareTeamDoctorDirectory {
+    return buildCareTeamDoctorDirectory(
+      this.getActiveDoctors() as unknown as Array<Record<string, unknown> & { id: string }>
+    );
+  }
+
+  public syncDoctorsFromSnapshot(
+    rawDocs: Array<Record<string, unknown> & { id: string }>
+  ): CareTeamDoctorDirectory {
+    const verified = rawDocs
+      .filter(d => isVerifiedMasterDoctorDoc(d.id, d))
+      .map(d => ({
+        ...d,
+        fullName: String(d.fullName || d.full_name || d.name || d.displayName || '').trim(),
+        email: typeof d.email === 'string' ? d.email : '',
+      })) as MasterDoctorRecord[];
+    writeStore(DOCTORS_KEY, verified);
+    return this.getCareTeamDoctorDirectory();
   }
 
   public getSpecialityCounts(): SpecialityCount[] {
@@ -1035,23 +1160,31 @@ export class MasterAdminService {
   }
 
   public getHospitalDoctorCounts(): HospitalDoctorCount[] {
-    const hospitals = this.getHospitals().filter(h => h.status === 'operational');
+    const hospitals = this.getHospitals().filter(
+      h => !h.status || String(h.status).toLowerCase() === 'operational'
+    );
     const activeDoctors = this.getActiveDoctors();
     return hospitals.map(hospital => {
-      const hName = hospital.name.trim().toLowerCase();
+      const normalizedHospital: MasterHospitalRecord = {
+        ...hospital,
+        totalBeds: Number(hospital.totalBeds) || 0,
+        icuBeds: Number(hospital.icuBeds) || 0,
+        status: hospital.status || 'operational',
+      };
+      const hName = (normalizedHospital.name || '').trim().toLowerCase();
       const doctorCount = activeDoctors.filter(
         d => (d.hospitalName || '').trim().toLowerCase() === hName
       ).length;
       return {
-        hospital,
+        hospital: normalizedHospital,
         doctorCount,
-        label: `${hospital.name} – ${doctorCount}`,
+        label: `${normalizedHospital.name} – ${doctorCount}`,
       };
     });
   }
 
   public getArchivedDoctors(): MasterDoctorRecord[] {
-    return deduplicateDoctors(readStore<MasterDoctorRecord[]>(DOCTORS_KEY, DEFAULT_DOCTORS)).filter(
+    return deduplicateDoctors(readStore<MasterDoctorRecord[]>(DOCTORS_KEY, [])).filter(
       d => d.isDeleted === true
     );
   }
@@ -1082,6 +1215,15 @@ export class MasterAdminService {
       return { success: false, error: 'A doctor with this email is already registered.' };
     }
 
+    const assignedSenior =
+      (input.hierarchyRole || 'senior_consultant') === 'junior_resident' && input.assignedSeniorDoctorId
+        ? list.find(
+            d =>
+              !d.isDeleted &&
+              (d.id === input.assignedSeniorDoctorId || d.user_id === input.assignedSeniorDoctorId) &&
+              normalizeExplicitDoctorRole(d.hierarchyRole) === 'senior_consultant'
+          )
+        : undefined;
     const now = new Date().toISOString();
     const initialStatus = input.status || 'active';
     const record: MasterDoctorRecord = {
@@ -1095,6 +1237,12 @@ export class MasterAdminService {
       experienceYears: exp,
       hospitalName: hospitalName || 'Olmera Institute of Medical Sciences',
       hierarchyRole: input.hierarchyRole || 'senior_consultant',
+      ...(assignedSenior
+        ? {
+            assignedSeniorDoctorId: assignedSenior.user_id || assignedSenior.id,
+            assignedSeniorDoctorName: assignedSenior.fullName,
+          }
+        : {}),
       status: initialStatus,
       ...(licenseNumber ? { licenseNumber } : {}),
       ...(input.uploadedDocuments ? { uploadedDocuments: input.uploadedDocuments } : {}),
@@ -1728,6 +1876,21 @@ export class MasterAdminService {
     const prevStatus = list[idx].status;
     const nextStatus = updates.status ?? prevStatus;
     const statusChanged = nextStatus !== prevStatus;
+    const nextRole = updates.hierarchyRole ?? list[idx].hierarchyRole;
+    const nextSeniorId =
+      nextRole === 'junior_resident'
+        ? (updates.assignedSeniorDoctorId !== undefined
+            ? updates.assignedSeniorDoctorId
+            : list[idx].assignedSeniorDoctorId)
+        : undefined;
+    const matchedSenior = nextSeniorId
+      ? list.find(
+          d =>
+            !d.isDeleted &&
+            (d.id === nextSeniorId || d.user_id === nextSeniorId) &&
+            normalizeExplicitDoctorRole(d.hierarchyRole) === 'senior_consultant'
+        )
+      : undefined;
 
     list[idx] = {
       ...list[idx],
@@ -1742,6 +1905,14 @@ export class MasterAdminService {
       ...(updates.licenseNumber !== undefined ? { licenseNumber: sanitizePlainText(updates.licenseNumber, 60) } : {}),
       ...(updates.hierarchyRole !== undefined ? { hierarchyRole: updates.hierarchyRole } : {}),
       ...(updates.status !== undefined ? { status: updates.status } : {}),
+      assignedSeniorDoctorId:
+        nextRole === 'junior_resident'
+          ? (matchedSenior ? (matchedSenior.user_id || matchedSenior.id) : (nextSeniorId || undefined))
+          : undefined,
+      assignedSeniorDoctorName:
+        nextRole === 'junior_resident'
+          ? (matchedSenior?.fullName || updates.assignedSeniorDoctorName || list[idx].assignedSeniorDoctorName)
+          : undefined,
       ...(statusChanged
         ? {
             statusHistory: this.appendStatusHistory(

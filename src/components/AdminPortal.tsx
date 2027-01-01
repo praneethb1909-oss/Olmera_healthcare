@@ -15,7 +15,7 @@ import {
   CreditCard, ExternalLink, MoreVertical, Building,
   Mail, User, XCircle, Cpu, Eye, ShieldAlert, Lock, Unlock,
   RefreshCw, Play, CheckCircle2, Clock, Database, Copy, CheckCheck,
-  TestTube2, Pill, LogOut
+  TestTube2, Pill, LogOut, Menu
 } from 'lucide-react';
 import { MedicalBackground } from './MedicalBackground';
 import { MedicareWaveLoader } from './common/MedicareWaveLoader';
@@ -95,6 +95,7 @@ export function AdminPortal() {
   const [unlockTargetId, setUnlockTargetId] = useState('');
   const [unlockStatus, setUnlockStatus] = useState<{ success: boolean; message: string } | null>(null);
   const [copiedHash, setCopiedHash] = useState<string | null>(null);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   // Consistent pagination across all Admin Portal list/table views
   const filteredDoctorsList = doctors.filter((d) => {
@@ -418,7 +419,7 @@ export function AdminPortal() {
               <Activity size={24} className="text-blue-600" />
               Recent System Activity
             </h3>
-            <button onClick={() => setActiveTab('audit')} className="text-blue-600 font-bold text-xs hover:underline uppercase tracking-widest">System Audit Log</button>
+            <button onClick={() => setActiveTab('audit')} className="text-[var(--color-primary)] font-semibold text-xs hover:underline uppercase tracking-widest">System Audit Log</button>
           </div>
           <div className="space-y-4">
             {appointments.slice(0, 5).map((apt) => (
@@ -443,26 +444,29 @@ export function AdminPortal() {
         </div>
 
         <div className="space-y-8">
-          <div className="card p-8 bg-gradient-to-br from-indigo-600 to-blue-700 text-white border-none shadow-2xl relative overflow-hidden">
+          <div className="card-olmera p-8 bg-[var(--color-primary)] text-white border-transparent shadow-sm relative overflow-hidden">
             <div className="absolute -right-4 -top-4 opacity-10">
               <ShieldCheck size={120} />
             </div>
-            <h3 className="text-xl font-black mb-6 flex items-center gap-3 relative z-10">
-              <Settings size={24} className="text-indigo-200" />
+            <h3 className="text-xl font-display font-semibold mb-6 flex items-center gap-3 relative z-10 text-white">
+              <Settings size={22} className="text-[var(--color-mist)]" />
               Core Infrastructure
             </h3>
             <div className="space-y-4 relative z-10">
-              <div className="flex justify-between items-center text-sm font-bold">
+              <div className="flex justify-between items-center text-sm font-medium">
                 <span>Hospital Nodes</span>
-                <span className="bg-white/20 px-3 py-1 rounded-lg">{stats.activeHospitals} Active</span>
+                <span className="bg-white/15 px-3 py-1 rounded-lg">{stats.activeHospitals} Active</span>
               </div>
-              <div className="flex justify-between items-center text-sm font-bold">
-                <span>Security Posture</span>
-                <span className="text-emerald-300">{activeSession ? 'HIPAA Verified' : 'Authenticated'}</span>
+              <div className="flex justify-between items-center text-sm font-medium">
+                <span>Sync Status</span>
+                <span className="text-[var(--color-mist)]">
+                  {error ? 'Sync Failed' : activeSession ? 'Connected' : 'Pending Auth'}
+                </span>
               </div>
-              <button 
+              <button
+                type="button"
                 onClick={() => setActiveTab('hospitals')}
-                className="w-full bg-white text-indigo-600 py-3 rounded-2xl font-black uppercase tracking-widest text-[10px] shadow-xl hover:bg-indigo-50 transition-all mt-4"
+                className="w-full min-h-[44px] bg-white text-[var(--color-primary)] py-3 rounded-xl font-semibold text-xs shadow-sm hover:bg-[var(--color-surface-subtle)] transition-all mt-4"
               >
                 Manage Infrastructure
               </button>
@@ -477,7 +481,7 @@ export function AdminPortal() {
     <div className="space-y-8 animate-fadeIn">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div>
-          <h1 className="text-3xl font-black text-slate-900 dark:text-white tracking-tight mb-2">Medical <span className="text-blue-600">Practitioners</span></h1>
+          <h1 className="text-3xl font-display font-semibold text-[var(--color-ink)] tracking-tight mb-2">Medical <span className="text-[var(--color-primary)]">Practitioners</span></h1>
           <p className="text-slate-500 font-medium">Add, edit and manage credentials for clinical staff.</p>
         </div>
         <button 
@@ -763,21 +767,27 @@ export function AdminPortal() {
   const renderPayments = () => (
     <div className="space-y-8 animate-fadeIn">
       <div>
-        <h1 className="text-3xl font-black text-slate-900 dark:text-white tracking-tight mb-2">Billing & <span className="text-blue-600">Transactions</span></h1>
-        <p className="text-slate-500 font-medium">Financial audit log of all clinical consultations and invoices.</p>
+        <h1 className="text-3xl font-display font-semibold text-[var(--color-ink)] tracking-tight mb-2">Billing &amp; <span className="text-[var(--color-primary)]">Transactions</span></h1>
+        <p className="text-[var(--color-muted)] font-medium">Financial audit log of all clinical consultations and invoices.</p>
       </div>
-      <div className="card p-8">
+      <div className="card-olmera p-8">
         <div className="flex items-center justify-between mb-6">
           <div className="flex items-center gap-3">
-            <CreditCard className="text-blue-600" size={24} />
-            <h3 className="font-bold text-slate-800 dark:text-white">Transaction History</h3>
+            <CreditCard className="text-[var(--color-primary)]" size={22} />
+            <h3 className="font-semibold text-[var(--color-ink)]">Transaction History</h3>
           </div>
-          <span className="text-xs font-bold text-slate-400">Total: ₹{stats.revenue.toLocaleString()}</span>
+          <span className="text-xs font-semibold text-[var(--color-muted)] tabular-nums">Total: ₹{stats.revenue.toLocaleString('en-IN')}</span>
         </div>
-        <div className="text-center py-12 text-slate-400">
-          <DollarSign size={48} className="mx-auto mb-3 opacity-30 text-blue-500" />
-          <p className="font-semibold text-slate-600 dark:text-slate-300">All payment records reconciled.</p>
-          <p className="text-xs text-slate-400 mt-1">Live payment gateway integration active.</p>
+        <div className="text-center py-12 text-[var(--color-muted)]">
+          <DollarSign size={40} className="mx-auto mb-3 opacity-40 text-[var(--color-primary)]" />
+          <p className="font-semibold text-[var(--color-ink)]">
+            {error ? 'Unable to load payment records.' : 'No transaction records loaded yet.'}
+          </p>
+          <p className="text-xs text-[var(--color-muted)] mt-1">
+            {error
+              ? 'Check administrator Firestore permissions and try refreshing.'
+              : 'Verified payments and invoices will appear here once recorded.'}
+          </p>
         </div>
       </div>
     </div>
@@ -798,7 +808,7 @@ export function AdminPortal() {
     <div className="space-y-8 animate-fadeIn">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-3xl font-black text-slate-900 dark:text-white tracking-tight mb-2">Clinical <span className="text-blue-600">Vault</span></h1>
+          <h1 className="text-3xl font-display font-semibold text-[var(--color-ink)] tracking-tight mb-2">Clinical <span className="text-[var(--color-primary)]">Vault</span></h1>
           <p className="text-slate-500 font-medium">Secure storage for medical records and diagnostic documents.</p>
         </div>
         <div className="flex gap-4">
@@ -975,14 +985,16 @@ export function AdminPortal() {
               <Download size={14} />
               Export JSON
             </button>
-            <button
-              onClick={handleRunSecurityTests}
-              disabled={isRunningTests}
-              className="btn-accent px-5 py-2.5 text-xs font-bold flex items-center gap-2 rounded-xl shadow-md disabled:opacity-50"
-            >
-              {isRunningTests ? <RefreshCw size={14} className="animate-spin" /> : <ShieldCheck size={15} />}
-              {isRunningTests ? 'Running Suite...' : 'Run Security Suite'}
-            </button>
+            {import.meta.env.DEV && (
+              <button
+                onClick={handleRunSecurityTests}
+                disabled={isRunningTests}
+                className="btn-primary min-h-[44px] px-5 py-2.5 text-xs font-bold flex items-center gap-2 rounded-xl shadow-sm disabled:opacity-50"
+              >
+                {isRunningTests ? <RefreshCw size={14} className="animate-spin" /> : <ShieldCheck size={15} />}
+                {isRunningTests ? 'Running Suite...' : 'Run Security Suite'}
+              </button>
+            )}
           </div>
         </div>
 
@@ -1284,8 +1296,8 @@ export function AdminPortal() {
           </div>
         </div>
 
-        {/* Security Test Suite Modal */}
-        {showTestModal && testSuiteReport && (
+        {/* Security Test Suite Modal (DEV only — stripped from production builds) */}
+        {import.meta.env.DEV && showTestModal && testSuiteReport && (
           <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-[100] flex items-center justify-center p-4 sm:p-6 animate-fadeIn">
             <div className="bg-[var(--color-surface)] border border-[var(--color-line)] w-full max-w-3xl max-h-[90vh] rounded-[2rem] overflow-hidden flex flex-col shadow-2xl">
               {/* Modal Header */}
@@ -1372,16 +1384,43 @@ export function AdminPortal() {
   };
 
   return (
-    <div className="flex flex-col lg:flex-row min-h-screen bg-slate-50 dark:bg-slate-950 relative">
+    <div className="flex flex-col lg:flex-row min-h-screen bg-[var(--color-bg)] text-[var(--color-ink)] relative font-ui">
       <MedicalBackground />
-      
-      {/* Admin Sidebar */}
-      <div className="lg:w-72 bg-white/80 dark:bg-slate-900/80 backdrop-blur-xl border-r border-slate-100 dark:border-slate-800 p-8 flex flex-col relative z-20">
-        <div className="flex items-center gap-3 mb-12">
-          <div className="w-10 h-10 bg-blue-600 rounded-xl flex items-center justify-center text-white shadow-lg shadow-blue-200">
-            <ShieldCheck size={24} />
+
+      {/* Mobile Top Bar for Admin Vault */}
+      <div className="lg:hidden sticky top-0 z-30 flex items-center justify-between px-4 py-3 bg-[var(--color-surface)] border-b border-[var(--color-line)]">
+        <div className="flex items-center gap-2.5">
+          <div className="w-9 h-9 bg-[var(--color-primary)] rounded-xl flex items-center justify-center text-white shrink-0">
+            <ShieldCheck size={20} />
           </div>
-          <h2 className="text-xl font-black text-slate-900 dark:text-white tracking-tighter">Admin <span className="text-blue-600">Vault</span></h2>
+          <span className="text-lg font-display font-semibold text-[var(--color-ink)]">
+            Admin <span className="text-[var(--color-primary)]">Vault</span>
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setMobileNavOpen((open) => !open)}
+          aria-label={mobileNavOpen ? 'Close admin navigation' : 'Open admin navigation'}
+          aria-expanded={mobileNavOpen}
+          className="min-w-[44px] min-h-[44px] rounded-xl border border-[var(--color-line)] bg-[var(--color-surface-subtle)] inline-flex items-center justify-center text-[var(--color-ink)]"
+        >
+          {mobileNavOpen ? <X size={20} /> : <Menu size={20} />}
+        </button>
+      </div>
+
+      {/* Admin Sidebar (drawer on mobile, fixed rail on desktop) */}
+      <div
+        className={`${
+          mobileNavOpen ? 'flex' : 'hidden'
+        } lg:flex lg:w-72 bg-[var(--color-surface)] border-b lg:border-b-0 lg:border-r border-[var(--color-line)] p-6 lg:p-8 flex-col relative z-20 shrink-0`}
+      >
+        <div className="hidden lg:flex items-center gap-3 mb-10">
+          <div className="w-10 h-10 bg-[var(--color-primary)] rounded-xl flex items-center justify-center text-white shrink-0">
+            <ShieldCheck size={22} />
+          </div>
+          <h2 className="text-xl font-display font-semibold text-[var(--color-ink)] tracking-tight">
+            Admin <span className="text-[var(--color-primary)]">Vault</span>
+          </h2>
         </div>
 
         <nav className="space-y-2 flex-1">
@@ -1407,11 +1446,14 @@ export function AdminPortal() {
           ].map((item) => (
             <button
               key={item.id}
-              onClick={() => setActiveTab(item.id as AdminTab)}
-              className={`w-full flex items-center gap-3 px-6 py-4 rounded-2xl font-black uppercase tracking-widest text-[10px] transition-all ${
-                activeTab === item.id 
-                ? 'bg-[var(--color-primary)] text-white shadow-sm translate-x-2' 
-                : 'text-[var(--color-muted)] hover:text-[var(--color-primary)] hover:bg-[var(--color-surface-subtle)]'
+              onClick={() => {
+                setActiveTab(item.id as AdminTab);
+                setMobileNavOpen(false);
+              }}
+              className={`w-full flex items-center gap-3 px-4 py-3 min-h-[44px] rounded-xl font-semibold text-xs transition-all ${
+                activeTab === item.id
+                  ? 'bg-[var(--color-primary)] text-white shadow-sm'
+                  : 'text-[var(--color-muted)] hover:text-[var(--color-primary)] hover:bg-[var(--color-surface-subtle)]'
               }`}
             >
               <item.icon size={18} />

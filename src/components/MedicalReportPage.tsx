@@ -434,7 +434,12 @@ export function MedicalReportPage({ pageLabel = 'Medical Reports' }: { pageLabel
   };
 
   const syncShares = useCallback(() => {
-    const uid = user?.uid || 'demo-patient-uid';
+    const uid = user?.uid;
+    if (!uid) {
+      setOutgoingShares([]);
+      setReceivedSharedRecords([]);
+      return;
+    }
     setOutgoingShares(recordSharingService.getOutgoingShares(uid));
     setReceivedSharedRecords(recordSharingService.getSharedRecordsForRecipient(uid));
   }, [user]);
@@ -497,7 +502,11 @@ export function MedicalReportPage({ pageLabel = 'Medical Reports' }: { pageLabel
   const handleCreateShareCodes = async (e: React.FormEvent) => {
     e.preventDefault();
     setShareError('');
-    const uid = user?.uid || 'demo-patient-uid';
+    const uid = user?.uid;
+    if (!uid) {
+      setShareError('Please sign in to share medical records.');
+      return;
+    }
     const chosen = reports
       .filter((r) => selectedShareReportIds.includes(r.id))
       .map((r) => ({
@@ -527,7 +536,11 @@ export function MedicalReportPage({ pageLabel = 'Medical Reports' }: { pageLabel
   const handleAcceptSharedCodes = async (e: React.FormEvent) => {
     e.preventDefault();
     setReceiveError('');
-    const uid = user?.uid || 'demo-patient-uid';
+    const uid = user?.uid;
+    if (!uid) {
+      setReceiveError('Please sign in to accept shared records.');
+      return;
+    }
     const res = await recordSharingService.verifyAndAcceptShare({
       recipientPatientId: uid,
       recipientName: user?.displayName || user?.email || 'Patient',
@@ -1169,7 +1182,7 @@ export function MedicalReportPage({ pageLabel = 'Medical Reports' }: { pageLabel
                     {s.status !== 'revoked' && (
                       <button
                         type="button"
-                        onClick={() => recordSharingService.revokeShare(s.id, user?.uid || 'demo-patient-uid')}
+                        onClick={() => user?.uid && recordSharingService.revokeShare(s.id, user.uid)}
                         className="px-3 py-1.5 rounded-lg border border-rose-300 text-rose-600 font-semibold"
                       >
                         Revoke Access

@@ -18,45 +18,20 @@ interface LongitudinalProgressChartProps {
 
 export function LongitudinalProgressChart({ 
   patientName,
-  history = [
-    {
-      visitDate: '2026-08-15',
-      doctorName: 'Dr. A Suresh',
-      systolicBp: 138,
-      diastolicBp: 88,
-      fastingGlucose: 118,
-      weightKg: 71.2,
-      clinicalNote: 'Initial diagnosis of borderline stage 1 hypertension; commenced lifestyle modification and 40mg Telmisartan.'
-    },
-    {
-      visitDate: '2026-09-20',
-      doctorName: 'Dr. A Suresh',
-      systolicBp: 130,
-      diastolicBp: 84,
-      fastingGlucose: 108,
-      weightKg: 70.0,
-      clinicalNote: 'Improved dietary sodium compliance; morning BP trended down.'
-    },
-    {
-      visitDate: '2026-10-25',
-      doctorName: 'Dr. Anita Tripathy',
-      systolicBp: 124,
-      diastolicBp: 82,
-      fastingGlucose: 102,
-      weightKg: 69.1,
-      clinicalNote: 'Good medication adherence. Added 30-min evening brisk walking.'
-    },
-    {
-      visitDate: '2026-11-20',
-      doctorName: 'Dr. A Suresh',
-      systolicBp: 120,
-      diastolicBp: 80,
-      fastingGlucose: 96,
-      weightKg: 68.5,
-      clinicalNote: 'Target clinical thresholds achieved. Vitals stable at optimal 120/80 mmHg and normal glycemic index.'
-    }
-  ]
+  history = []
 }: LongitudinalProgressChartProps) {
+  if (history.length === 0) {
+    return (
+      <div className="p-6 rounded-2xl border border-dashed border-[var(--color-line)] bg-[var(--color-surface-subtle)] text-center space-y-1 font-ui">
+        <TrendingUp size={22} className="mx-auto text-[var(--color-muted)]" />
+        <p className="text-sm font-semibold text-[var(--color-ink)]">No clinical progress entries yet</p>
+        <p className="text-xs text-[var(--color-muted)]">
+          Recorded visit vitals and physician notes for {patientName} will appear here once added.
+        </p>
+      </div>
+    );
+  }
+
   const latest = history[history.length - 1];
   const initial = history[0];
 

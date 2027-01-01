@@ -175,108 +175,9 @@ const DEFAULT_DOCTORS: DoctorAccount[] = [
   },
 ];
 
-const DEFAULT_SUBMISSIONS: ClinicalSubmission[] = [
-  {
-    id: 'sub-201',
-    submissionType: 'prescription',
-    patientId: 'demo-patient-uid',
-    patientName: 'Demo Patient',
-    title: 'Hypertension & Lipid Control Regimen Adjustment',
-    clinicalDetails:
-      'Patient reports mild morning dizziness after starting evening dose. Recommend shifting Telmisartan to 08:00 AM and continuing Atorvastatin 20mg at night.',
-    medicationList: [
-      { name: 'Telmisartan', dosage: '40 mg', frequency: 'Once daily (Morning 1-0-0)', duration: '30 days' },
-      { name: 'Atorvastatin Calcium', dosage: '20 mg', frequency: 'Once daily (Night 0-0-1)', duration: '30 days' },
-    ],
-    juniorDoctorId: 'doc-jr-01',
-    juniorDoctorName: 'Dr. Rahul Varma',
-    seniorDoctorId: 'doc-sr-01',
-    seniorDoctorName: 'Dr. A Suresh',
-    status: 'pending_review',
-    isOfficialDecision: false,
-    visibleToPatient: false,
-    createdAt: new Date(Date.now() - 3 * 3600000).toISOString(),
-    updatedAt: new Date(Date.now() - 3 * 3600000).toISOString(),
-    history: [
-      {
-        id: 'hist-201-1',
-        action: 'submitted',
-        actorId: 'doc-jr-01',
-        actorName: 'Dr. Rahul Varma',
-        actorRole: 'junior_resident',
-        notes: 'Submitted prescription timing adjustment for Senior Consultant review.',
-        timestamp: new Date(Date.now() - 3 * 3600000).toISOString(),
-      },
-    ],
-  },
-  {
-    id: 'sub-202',
-    submissionType: 'diagnosis',
-    patientId: 'pt-102',
-    patientName: 'Ananya Rao',
-    title: 'Post-Viral Reactive Airway Assessment',
-    clinicalDetails:
-      'Spirometry shows mild reversible bronchospasm (FEV1/FVC 72%). Suggest short-course inhaled budesonide and follow-up PFT in 14 days.',
-    juniorDoctorId: 'doc-jr-02',
-    juniorDoctorName: 'Dr. Sneha Reddy',
-    seniorDoctorId: 'doc-sr-01',
-    seniorDoctorName: 'Dr. A Suresh',
-    status: 'approved',
-    isOfficialDecision: true,
-    visibleToPatient: true,
-    seniorReviewNotes: 'Approved. Confirmed mild reactive airway pattern; proceed with 14-day follow-up.',
-    createdAt: new Date(Date.now() - 26 * 3600000).toISOString(),
-    updatedAt: new Date(Date.now() - 22 * 3600000).toISOString(),
-    reviewedAt: new Date(Date.now() - 22 * 3600000).toISOString(),
-    history: [
-      {
-        id: 'hist-202-1',
-        action: 'submitted',
-        actorId: 'doc-jr-02',
-        actorName: 'Dr. Sneha Reddy',
-        actorRole: 'junior_resident',
-        notes: 'Submitted provisional diagnosis and inhaler plan.',
-        timestamp: new Date(Date.now() - 26 * 3600000).toISOString(),
-      },
-      {
-        id: 'hist-202-2',
-        action: 'approved',
-        actorId: 'doc-sr-01',
-        actorName: 'Dr. A Suresh',
-        actorRole: 'senior_consultant',
-        notes: 'Approved. Confirmed mild reactive airway pattern; proceed with 14-day follow-up.',
-        timestamp: new Date(Date.now() - 22 * 3600000).toISOString(),
-      },
-    ],
-  },
-];
+const DEFAULT_SUBMISSIONS: ClinicalSubmission[] = [];
 
-const DEFAULT_ACTIVITY: DoctorActivityEntry[] = [
-  {
-    id: 'act-1',
-    doctorId: 'doc-jr-01',
-    doctorName: 'Dr. Rahul Varma',
-    doctorRole: 'junior_resident',
-    seniorDoctorId: 'doc-sr-01',
-    actionType: 'clinical_submission',
-    patientId: 'demo-patient-uid',
-    patientName: 'Demo Patient',
-    summary: 'Submitted prescription adjustment for Hypertension & Lipid Control (Pending Senior Review).',
-    timestamp: new Date(Date.now() - 3 * 3600000).toISOString(),
-  },
-  {
-    id: 'act-2',
-    doctorId: 'doc-jr-02',
-    doctorName: 'Dr. Sneha Reddy',
-    doctorRole: 'junior_resident',
-    seniorDoctorId: 'doc-sr-01',
-    actionType: 'follow_up_updated',
-    patientId: 'pt-102',
-    patientName: 'Ananya Rao',
-    summary: 'Scheduled 14-day PFT follow-up check and confirmed patient inhaler technique.',
-    timestamp: new Date(Date.now() - 20 * 3600000).toISOString(),
-  },
-];
+const DEFAULT_ACTIVITY: DoctorActivityEntry[] = [];
 
 export class DoctorManagementService {
   private getDoctorsStore(): DoctorAccount[] {
@@ -704,6 +605,8 @@ export class DoctorManagementService {
     experienceYears: number;
     hospitalName: string;
     hierarchyRole: DoctorHierarchyRole;
+    assignedSeniorDoctorId?: string;
+    assignedSeniorDoctorName?: string;
     status: DoctorAccount['status'];
     licenseNumber?: string;
   }): void {
@@ -723,6 +626,10 @@ export class DoctorManagementService {
         experienceYears: record.experienceYears,
         hospitalName: record.hospitalName,
         hierarchyRole: record.hierarchyRole,
+        assignedSeniorDoctorId:
+          record.hierarchyRole === 'junior_resident' ? record.assignedSeniorDoctorId : undefined,
+        assignedSeniorDoctorName:
+          record.hierarchyRole === 'junior_resident' ? record.assignedSeniorDoctorName : undefined,
         status: record.status,
         ...(record.licenseNumber ? { licenseNumber: record.licenseNumber } : {}),
         updatedAt: now,
@@ -732,8 +639,12 @@ export class DoctorManagementService {
         id: record.id,
         fullName: record.fullName,
         email: cleanEmail,
-        accessCode: record.hierarchyRole === 'senior_consultant' ? 'senior123' : 'junior123',
+        accessCode: '',
         hierarchyRole: record.hierarchyRole,
+        assignedSeniorDoctorId:
+          record.hierarchyRole === 'junior_resident' ? record.assignedSeniorDoctorId : undefined,
+        assignedSeniorDoctorName:
+          record.hierarchyRole === 'junior_resident' ? record.assignedSeniorDoctorName : undefined,
         qualification: record.qualification || 'MBBS, MD',
         specialization: record.specialization,
         experienceYears: record.experienceYears,
@@ -743,7 +654,7 @@ export class DoctorManagementService {
         phone: record.phone,
         bio: `${record.hierarchyRole === 'senior_consultant' ? 'Senior Consultant' : 'Junior Resident'} in ${record.specialization}.`,
         status: record.status,
-        assignedPatientIds: ['demo-patient-uid'],
+        assignedPatientIds: [],
         createdAt: now,
         updatedAt: now,
       });
